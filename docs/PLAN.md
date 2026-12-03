@@ -1,0 +1,757 @@
+# lean-chat — Project Plan
+
+A simple but fully working end-to-end-encrypted chat **server + client**, written almost entirely
+in Lean 4. It uses **OpenPGP (PGP) keys** to sign and encrypt messages over HTTP/HTTPS, and comes with a
+**machine-checked proof**. Under an explicit Dolev–Yao assumption about the cryptography, the proof shows:
+
+1. **Confidentiality:** a chat message can only be read by its intended recipient.
+2. **Authenticity:** a signed message cannot be forged. If Bob's client accepts a message as coming from
+   Alice, then Alice really sent that exact message, to Bob.
+
+Every assumption about code or systems outside Lean is stated as a Lean definition and kept in **one
+place** (`LeanChat/Trust/`), and a tool checks this mechanically.
+
+> Toolchain is pinned to `leanprover/lean4:v4.36.0` (see `lean-toolchain`).
+
+**Progress**
+
+| Stage | Status | Notes |
+|---|---|---|
+| S01 Project skeleton & CI | ✅ done | The trust-boundary audit already enforces rules 1–3 of §6.4 and is tested against a violation fixture |
+| S02 Bytes, encodings, ASCII armor | ✅ done | `dev dearmor` and `dev armor` match gpg in both directions; roundtrip proofs for hex, base64 and big-endian |
+| S03 C build pipeline + first primitive | next | |
+
+---
+
+## 0. Decisions to confirm before Stage 1
+
+These are my recommendations. Each one can be changed, but changing it later costs more.
+
+| # | Decision | Recommendation | Alternative | Why |
+|---|----------|----------------|-------------|-----|
+| D1 | OpenPGP profile | **v4 keys: Ed25519 signing primary key (EdDSALegacy, algo 22) + Curve25519 ECDH subkey (algo 18), AES‑256, SEIPDv1 + MDC, no compression** | RFC 9580 v6 keys + SEIPDv2 (AES‑OCB AEAD) | v4 is what users' existing PGP keys are. GnuPG 2.2/2.4 (installed here) supports exactly this, so every stage can be checked against `gpg`. v6/AEAD maps onto the formal model more cleanly but cannot be tested against the local gpg. It is listed as a stretch goal (§10). |
+| D2 | Crypto library | **Vendored Monocypher 4.x (Ed25519, X25519) + vendored BearSSL 0.6 (AES, SHA‑1/256/512, TLS 1.2 engine)**, compiled by Lake with Lean's bundled clang | System OpenSSL 3 (`libcrypto`/`libssl`) | Needs no system dependencies on Windows, Linux or macOS. Both libraries are small, portable C with permissive licences (CC0/BSD‑2, MIT). BearSSL's TLS engine is sans‑IO, so it fits Lean's `Std.Async` sockets. OpenSSL is better maintained but painful to build on Windows; we can switch later because every binding sits behind `LeanChat/Trust/FFI.lean`. |
+| D3 | Server trust | **The server is untrusted.** It is modelled as part of the attacker. | Trusted server | This makes the theorems strong and the server simple: it is just a key directory and mailbox relay. |
+| D4 | Key authenticity | **Out-of-band fingerprint verification (pinning).** The server's key directory is only a convenience. | TOFU, web of trust | This is the only option that keeps D3 meaningful. The "pinned key is genuine" premise becomes an explicit assumption. |
+| D5 | Proof technique | **Paulson's inductive method** (`parts` / `analz` / `synth` over a trace semantics), ported to Lean 4 | Rank functions, Tamarin/ProVerif + manual link | Well understood, fully in Lean, and it covers both secrecy (`analz`) and origin authentication (`parts`). |
+| D6 | Not in the 30 stages | Passphrase-protected secret keys, groups, key revocation/rotation, forward secrecy | — | They don't serve the core goal. They are listed as stretch goals (§10). |
+
+---
+
+## 1. Goals and non-goals
+
+**Goals**
+- `lean-chat-server`: an HTTP/HTTPS service with user registration (publish a public key), key lookup and
+  per-recipient mailboxes (post and poll).
+- `lean-chat`: a CLI client with key generation, contact pinning, send, inbox and an interactive chat mode.
+- All protocol logic, OpenPGP packet handling, encodings, HTTP, the client and the server are written in Lean.
+  C is limited to cryptographic primitives (Monocypher, BearSSL) and a thin shim. Sockets come from Lean's
+  own runtime (libuv).
+- Interoperability with GnuPG at the OpenPGP level: our keys import into gpg, gpg can decrypt and verify our
+  messages, and we can decrypt and verify gpg's.
+- A Lean proof of confidentiality and authenticity, with all assumptions explicit and centralized.
+
+**Non-goals (explicitly out of scope, documented in `docs/THREAT_MODEL.md`)**
+- Metadata privacy (the server sees who messages whom, when, and how large the messages are), traffic
+  analysis and availability/DoS.
+- Forward secrecy and post-compromise security (OpenPGP has neither).
+- Compromised endpoints, side channels and timing. Exception: we use constant-time primitives where the
+  library provides them.
+- Message ordering or delivery guarantees. The attacker may drop, delay or reorder messages, and the
+  theorems don't claim otherwise.
+- Using one key from several devices. Replay protection relies on a single client state per key (§2.3).
+
+---
+
+## 2. Architecture
+
+```
+┌──────────────────────── lean-chat (client exe) ─────────────────────────┐
+│ CLI / chat REPL           (LeanChat/Client)       IO shell, thin        │
+│ Client store              contacts, pinned fprs, seen-ids, inbox (JSON) │
+│ ── pure core ────────────────────────────────────────────────────────── │
+│ Protocol.Core             compose / receive, generic over `Scheme`  ◄───┼── proofs run on THIS code
+│ Protocol.Concrete         Scheme instance built from OpenPGP            │   (instantiated symbolically)
+│ OpenPGP                   packets, keys, sigs, PKESK, SEIPD, armor      │
+│ Crypto (Lean)             CFB mode, AES key wrap, ECDH KDF, ct-compare  │
+│ ── trust boundary ───────────────────────────────────────────────────── │
+│ Trust.FFI                 @[extern] → c/shim → Monocypher / BearSSL     │
+└───────────────┬─────────────────────────────────────────────────────────┘
+                │ HTTP/1.1 (+ optional TLS: BearSSL engine driven from Lean)
+┌───────────────▼──────── lean-chat-server (exe) ─────────────────────────┐
+│ Std.Http.Server handler → routes → Store (in-memory + append-only log)  │
+│ Untrusted: never sees plaintext or secret keys                          │
+└─────────────────────────────────────────────────────────────────────────┘
+```
+
+**Pure core, IO shell.** Everything security-relevant is a pure function that takes its randomness as
+an argument. `Protocol.Core.compose` gets a pre-generated session key and message id; it does not call the
+RNG. The IO shell only reads files, talks to the network, and calls `IO.getRandomBytes`. This is what lets
+the proof reason about the code that actually runs.
+
+**One protocol, two instances.** `Protocol.Core` is written once, against an abstract interface
+`Scheme`, a structure of types and operations: seal/unseal, sign/verify, envelope encode/decode. It is
+instantiated twice:
+- `Protocol.Concrete`: bytes and real OpenPGP. This is what the executables use.
+- `Model.Symbolic`: Dolev–Yao terms. This is what the theorems are about.
+
+The bridge between the two is the single named assumption `DolevYaoSound` (§6.4).
+
+### 2.1 HTTP API (server)
+
+All bodies are JSON (`Lean.Json`). Keys and messages are carried as ASCII-armored OpenPGP.
+
+| Method | Path | Body / query | Result |
+|---|---|---|---|
+| `POST` | `/v1/users` | `{name, publicKey}` | `201`, or `409` if the name is taken. The server checks self-signatures as a convenience only. |
+| `GET`  | `/v1/users/{name}` | — | `{name, fingerprint, publicKey}` |
+| `POST` | `/v1/mailbox/{recipientFpr}` | `{message}` (armored OpenPGP) | `201 {id}` |
+| `GET`  | `/v1/mailbox/{recipientFpr}?after={id}&limit={n}` | — | `{messages:[{id, message}], next}` |
+| `GET`  | `/v1/health` | — | `200` |
+
+Reading a mailbox needs no authentication. That only exposes ciphertext and metadata, both of which are
+already out of scope. Signed mailbox requests are a stretch goal.
+
+### 2.2 Chat message format (inside OpenPGP)
+
+The wire message is the standard OpenPGP sign-then-encrypt structure:
+
+```
+PKESKv3(recipient Cv25519 subkey)
+  SEIPDv1{ OnePassSig  Literal(envelope)  Signature(sender primary Ed25519; hashed notation chat tag) }
+```
+
+`envelope` is a canonical binary record with a proven decode/encode roundtrip and injectivity:
+
+```
+"LCv1" | fromFpr[20] | toFpr[20] | msgId[16] | timestamp:u64 | bodyLen:u32 | body (UTF-8)
+```
+
+**Chat tag (domain separation).** Every chat signature carries the notation `protocol@lean-chat` = `v1`
+in its **hashed** subpacket area, so the signature covers it. Without the tag, a signature Alice made for
+any other purpose could be replayed into chat. For example, if she runs `gpg --sign` on bytes someone else
+prepared, and those bytes happen to form a valid envelope, the attacker could present that signature as a
+chat message from her. The `"LCv1"` magic doesn't prevent this, because those are just bytes the attacker
+can choose.
+- The tag must be a signature subpacket, not the literal packet's filename, because v4 signatures don't
+  cover literal-packet metadata.
+- It is marked **non-critical**. GnuPG rejects signatures with critical notations it doesn't recognise,
+  which would break interop. Criticality doesn't affect security here, because our receiver requires the
+  tag to be present.
+
+The receiver accepts a message only if **all** of these hold:
+1. It unseals with our secret key (the MDC check passes).
+2. The signature verifies under the **pinned** key of the contact whose fingerprint is `fromFpr`.
+3. The signature carries the chat tag in its hashed area. This blocks *cross-context replay*.
+4. `fromFpr` equals the signer's primary fingerprint.
+5. `toFpr` is **our** fingerprint. This blocks *surreptitious forwarding*, where Bob re-encrypts Alice's
+   signed message to Carol.
+6. `(fromFpr, msgId)` is not in the seen-set. This blocks replay (§2.3).
+
+The proof treats checks 3–6 as load-bearing. Stage 25 includes two Lean demonstrations, each an explicit
+attack trace: removing check 5, or removing check 3, makes the authenticity theorem false.
+
+### 2.3 Replay protection
+
+Check 6 is only as strong as the seen-set behind it. The model's seen-set is the full trace history, so it
+never forgets anything. The client must match that:
+
+- **Save before showing.** The id is written to disk durably before the message is displayed or
+  acknowledged. Writes go to a temp file, which is flushed and then renamed over the old one, so a crash
+  can never leave a corrupt or partial seen-set.
+- **Check and insert as one step.** Each profile has a lock file, so only one process writes to it at a
+  time. In the chat REPL (S22), concurrent polling goes through the same `Store.accept`. Two readers
+  therefore can't both accept the same message.
+- **Don't prune.** At about 36 bytes per message, a million messages is 36 MB. Dropping old entries would
+  reopen replay for those messages. A bounded seen-set needs a signed-timestamp cutoff and a
+  clock-monotonicity assumption, so it is a stretch goal (§10).
+- **Prove the link.** `Store.accept` is a pure function `State → Message → State × Decision`. A lemma
+  shows that the stored seen-set always contains every `(from, msgId)` the client has delivered. That links
+  the model's seen-set to the file on disk.
+- **State the rest.** What the code can't guarantee becomes the assumption
+  `Environment.localStateIntegrity` (§6.4): the seen-set is never rolled back (for example by restoring a
+  backup or reinstalling), and each key has exactly one client state (one device).
+
+Replay protection does **not** detect messages that are dropped or reordered (§1 non-goals). Per-
+conversation sequence numbers or a hash chain could do that later (§10).
+
+---
+
+## 3. Repository layout (target)
+
+```
+lakefile.lean                 -- replaces lakefile.toml (custom C targets need the Lean DSL)
+lean-toolchain
+c/
+  vendor/monocypher/          -- pinned release, unmodified
+  vendor/bearssl/             -- pinned release, unmodified
+  VENDORED.md                 -- upstream URL, version, SHA-256 of each release archive
+  shim/lc_crypto.c            -- ByteArray <-> C wrappers for primitives (thin, no logic)
+  shim/lc_tls.c               -- BearSSL engine wrappers (Stage 20)
+LeanChat/
+  Trust/                      -- ★ THE trust boundary: every external assumption lives here
+    FFI.lean                  -- every @[extern] declaration in the project, and nothing else
+    Contracts.lean            -- functional contracts of the externs, as Props
+    Environment.lean          -- RNG freshness, key binding (pinning), local storage integrity
+    DolevYao.lean             -- the symbolic-abstraction assumption DolevYaoSound
+    Assumptions.lean          -- `structure Assumptions` bundling all of the above
+  Util/                       -- Bytes, Hex, BigEndian, Base64, CRC24, constant-time compare
+  Crypto/                     -- Lean wrappers + Lean-implemented modes: Cfb, KeyWrap, EcdhKdf
+  OpenPGP/                    -- Header, Mpi, Oid, Armor, Key, Fingerprint, Subpacket, Signature,
+                              --   Literal, OnePass, Pkesk, Seipd, Message (strict grammar), KeyGen
+  Protocol/                   -- Scheme, Envelope, Core, Concrete
+  Net/                        -- HttpClient, Tls, TlsTransport
+  Client/                     -- Store, Commands, Chat
+  Server/                     -- Store, Routes, Config
+  Model/                      -- Msg, Closure, ClosureLemmas, Symbolic, Trace,
+                              --   KeySecrecy, SessionKeys, Confidentiality, Authenticity
+  Security.lean               -- the final theorem statements (the "read me first" of the proof)
+Main.lean                     -- `lean-chat` client
+ServerMain.lean               -- `lean-chat-server`
+TrustReport.lean              -- `trust-report` exe: audits the trust boundary + axioms
+Audit/TrustBoundary.lean      -- the audit logic (shared by trust-report and the tests)
+Test/                         -- `lake test` driver: Framework, Unit/, Vectors/, Protocol/, E2E/,
+                              --   Fixtures/ (deliberately bad modules the audit must catch)
+scripts/interop-gpg.sh        -- gpg interop matrix (isolated GNUPGHOME)
+scripts/gen-dev-cert.sh       -- self-signed dev TLS cert via openssl CLI
+docs/  PLAN.md BUILD.md TESTING.md THREAT_MODEL.md ASSUMPTIONS.md SECURITY_PROOF.md
+```
+
+---
+
+## 4. Cryptography and the C boundary
+
+| Need | Source | Where |
+|---|---|---|
+| Ed25519 sign/verify/keypair | Monocypher `crypto_ed25519_*` (RFC 8032) | C |
+| X25519 | Monocypher `crypto_x25519` | C |
+| SHA‑1 (fingerprints, MDC), SHA‑256, SHA‑512 | BearSSL `br_sha*` | C |
+| AES‑256 single-block encrypt/decrypt | BearSSL `br_aes_ct64_*` (constant-time) | C |
+| OpenPGP CFB mode (SEIPDv1) | written by us | **Lean**, with a proof that decrypt∘encrypt = id |
+| AES Key Wrap (RFC 3394) | written by us | **Lean**, with a proof that unwrap∘wrap = some |
+| ECDH KDF (RFC 6637 §7) | written by us | **Lean** |
+| Randomness | `IO.getRandomBytes` (Lean runtime → OS CSPRNG) | Lean runtime |
+| TLS 1.2 (HTTPS) | BearSSL engine, sans-IO, driven from Lean sockets | C engine, Lean I/O |
+| TCP, HTTP/1.1 | `Std.Async.TCP`, `Std.Http` (server, and H1 `Direction.sending` for the client) | Lean |
+
+Rules for the shim:
+- One C function per primitive. It does no parsing, no allocation policy beyond output buffers, and has
+  no state.
+- Inputs are length-checked in Lean *before* the call. Each extern's docstring states its preconditions.
+- Every `@[extern]` declaration lives in `LeanChat/Trust/FFI.lean`. The `trust-report` tool fails the build
+  otherwise (Stage 4).
+
+TLS is defence-in-depth only. It hides metadata from passive observers. The security theorems assume an
+attacker who fully controls the network and the server, so they **do not depend on TLS at all**.
+
+---
+
+## 5. Threat model (summary — full version in `docs/THREAT_MODEL.md`)
+
+The attacker (Dolev–Yao) controls the network and the server. It can read, drop, replay, redirect and
+inject any message. It can register any keys and users. It fully controls an arbitrary set `bad` of
+compromised users, whose secret keys it knows. It can also get honest users to sign **arbitrary data
+outside lean-chat**, as happens when they use the same key with gpg. It cannot break the primitives: it
+can only decrypt with keys it knows and sign with keys it knows.
+
+Honest users' clients run our code faithfully. Honest users:
+- keep their secret keys private;
+- pin genuine keys for their contacts;
+- never let their client's seen-set be rolled back, and use each key from one client state only;
+- never produce chat-tagged signatures outside lean-chat.
+
+---
+
+## 6. Formal model and proof plan
+
+### 6.1 Symbolic messages (Paulson style)
+
+```lean
+inductive Key
+  | pubEK (a : Agent) | priEK (a : Agent)   -- encryption keypair (Cv25519 subkey)
+  | pubSK (a : Agent) | priSK (a : Agent)   -- signing keypair (Ed25519 primary)
+  | sess  (n : Nat)                          -- symmetric session key (fresh per message)
+
+inductive Tag
+  | chat                           -- the lean-chat notation (§2.2)
+  | other (n : Nat)                -- any other signing context (gpg documents, other apps, ...)
+
+inductive Msg
+  | agent (a : Agent) | nonce (n : Nat) | text (n : Nat) | key (k : Key) | tag (t : Tag)
+  | mpair (x y : Msg)
+  | crypt (k : Key) (x : Msg)      -- PKESK when k = pubEK b; SEIPD when k = sess n
+  | sign  (a : Agent) (x : Msg)    -- signature; conservatively reveals x.
+                                   -- Chat signatures are `sign a (mpair (tag .chat) envelope)`:
+                                   -- the hashed notation is part of the signed data.
+
+-- closure operators (inductive sets), with the standard lemma library:
+-- parts H  : every subterm reachable without keys
+-- analz H  : what can be extracted using keys in analz H
+-- synth H  : what can be built from H
+```
+
+### 6.2 Traces
+
+```lean
+inductive Event
+  | says      (a b : Agent) (x : Msg)                 -- on the wire (the spy sees it)
+  | sent      (a b : Agent) (id : Nat) (t : Nat)      -- honest a composed body t for b
+  | delivered (b a : Agent) (id : Nat) (t : Nat)      -- honest b's client accepted & displayed
+
+inductive Trace : List Event → Prop
+  | nil   : Trace []
+  | fake  : Trace evs → X ∈ synth (analz (spies evs)) → Trace (.says Spy B X :: evs)
+  | send  : Trace evs → A ∉ bad → Fresh evs [nonce n, key (sess k), text t] →
+            Trace (.says A B (Core.compose Sym (me A) (contact B) n k (text t))
+                   :: .sent A B n t :: evs)
+  | recv  : Trace evs → B ∉ bad → X ∈ synth (analz (spies evs)) →
+            Core.receive Sym (me B) contactsOf (seenIn evs B) X = .ok (A, n, text t) →
+            Trace (.delivered B A n t :: evs)
+  | oracle : Trace evs → A ∉ bad → X ∈ synth (analz (spies evs)) →
+            Trace (.says A Spy (sign A (mpair (tag (.other k)) X)) :: evs)
+            -- honest users sign anything the attacker asks for, in any context except chat
+```
+
+`Core.compose` and `Core.receive` are **the same definitions** that `lean-chat` executes. Here they are
+instantiated with the symbolic `Scheme`.
+- The replay check reads the seen-set from the trace (`seenIn evs B`, i.e. everything B has delivered).
+  This matches the real client because of the `Store.accept` lemma and `localStateIntegrity` (§2.3).
+- The `oracle` rule gives the attacker honest signatures on arbitrary data outside chat. The theorems must
+  hold anyway, which proves the chat tag is sufficient domain separation.
+
+### 6.3 Theorems (`LeanChat/Security.lean`)
+
+```lean
+/-- Only the intended recipient can read a message. -/
+theorem confidentiality (asm : Assumptions) (h : Trace evs)
+    (hs : .sent A B n t ∈ evs) (hA : A ∉ bad) (hB : B ∉ bad) :
+    Msg.text t ∉ analz (spies evs) ∧
+    ∀ C a m, .delivered C a m t ∈ evs → C = B
+
+/-- Signed messages cannot be forged: acceptance implies the claimed sender really sent
+    exactly this body, with this id, to this recipient. -/
+theorem authenticity (asm : Assumptions) (h : Trace evs)
+    (hd : .delivered B A n t ∈ evs) (hA : A ∉ bad) :
+    .sent A B n t ∈ evs
+
+/-- Injective agreement: no message is accepted twice. -/
+theorem no_replay (asm : Assumptions) (h : Trace evs) :
+    (evs.filter (· = .delivered B A n t)).length ≤ 1
+
+/-- Non-vacuity: the model allows a successful honest run (so the theorems are not trivially true). -/
+theorem honest_run_possible : ∃ evs, Trace evs ∧ .delivered Bob Alice n t ∈ evs
+```
+
+Supporting lemmas: honest long-term private keys never appear in `analz (spies evs)`. Session keys of
+honest-to-honest messages stay secret. Any **chat-tagged** `sign A (mpair (tag .chat) x) ∈ parts (spies evs)`
+with `A ∉ bad` comes from an honest `send` event. Signatures from the `oracle` rule are never chat-tagged,
+so they cannot be accepted.
+
+### 6.4 Assumptions: formalized and centralized
+
+Nothing in the project uses the `axiom` keyword. Every assumption is a **named `Prop` or structure in
+`LeanChat/Trust/`**, and the main theorems take it as an explicit hypothesis `(asm : Assumptions)`.
+`#print axioms` on every theorem in `Security.lean` must show only `propext`, `Classical.choice` and
+`Quot.sound`. CI enforces this, so `sorry` and `native_decide` are excluded as well.
+
+| Assumption (Lean name) | Content | How it is justified |
+|---|---|---|
+| `Trust.FFI.*` | The exact list of externs and their C symbols | Trust-boundary lint |
+| `Contracts.aesInverse` | `aesDec k (aesEnc k b) = b` for 32-byte `k` and 16-byte `b` | FIPS‑197 vectors; used in the CFB/KW proofs |
+| `Contracts.ed25519Correct` | `verify (pub sk) m (sign sk m) = true` | RFC 8032 vectors |
+| `Contracts.x25519Agree` | `x25519 a (x25519 b G) = x25519 b (x25519 a G)` | RFC 7748 vectors |
+| `Contracts.hashLengths` | SHA output sizes | NIST vectors |
+| `Environment.rngFresh` | Generated keys and nonces are fresh and unpredictable (symbolically: fresh atoms) | OS CSPRNG via Lean runtime |
+| `Environment.keyBinding` | The key an honest user pinned for B is B's genuine key | Out-of-band fingerprint check (UX in Stage 18) |
+| `Environment.localSecrecy` | Honest users' secret-key files are not read by the attacker | OS file permissions; out of scope |
+| `Environment.localStateIntegrity` | An honest client's seen-set is never rolled back or deleted, and each key has exactly one client state (one device) | Durable atomic writes and a profile lock (§2.3). The proved `Store.accept` lemma covers what the code itself does; this assumption covers the rest (backups, reinstalls, multiple devices) |
+| `Environment.signatureDomain` | Honest users never produce signatures carrying the lean-chat tag outside lean-chat | The tag is a dedicated notation that ordinary gpg signing never adds. The `oracle` rule (§6.2) models every other use of the key |
+| `DolevYao.DolevYaoSound` | Every execution of the **concrete** client code against an arbitrary network/server corresponds, under an abstraction relation `α : Bytes → Msg`, to a symbolic `Trace`. Equivalently, the attacker learns only what `synth ∘ analz` allows. | The cryptographic assumption. It cannot be proved in Lean. It is justified by the security of Ed25519 (EUF‑CMA), X25519/ECDH + AES‑KW and SEIPDv1 with a strict MDC check (treated as authenticated encryption), plus computational-soundness literature. Partly discharged by proofs: codec roundtrip and injectivity, so no confusion between message fields or packet types. |
+| Runtime TCB (prose only, `docs/ASSUMPTIONS.md`) | Lean kernel and compiler, Lean runtime/libuv, the bundled clang, the OS | Standard |
+
+In Stage 30, `Security.lean` derives concrete-level corollaries:
+`DolevYaoSound → (symbolic theorem) → (statement about concrete executions)`. That makes it a formal fact
+that the theorems apply to the shipped code under exactly the listed assumptions.
+
+`lake exe trust-report` prints this table from the actual environment. It lists every extern, opaque
+constant and assumption Prop, plus the axioms of each top-level theorem. It **fails** if any `@[extern]`,
+`opaque` or `axiom` appears outside `LeanChat.Trust`.
+
+---
+
+## 7. Stages
+
+There are 30 stages, each roughly 1/30 of the total effort. Each one ends with something that can be
+**run or checked**, and leaves `lake build && lake test` green on Windows and Linux CI. "Demo" lists the
+commands that show progress.
+
+### Phase A — Foundations
+
+**S01 · Project skeleton & CI**
+- Replace `lakefile.toml` with `lakefile.lean`. Add libraries `LeanChat` and `Test`; executables
+  `lean-chat`, `lean-chat-server` and `trust-report` (stubs); and the `lake test` driver.
+- CI: a matrix of `ubuntu-latest` and `windows-latest` running `lake build`, `lake test` and
+  `lake exe trust-report`.
+- Add stub docs: `BUILD.md`, `TESTING.md`, `ASSUMPTIONS.md`.
+- *Demo:* `lake exe lean-chat --version`, `lake exe lean-chat-server --version`, `lake test` → "0 failures".
+
+**S02 · Bytes, encodings, ASCII armor**
+- `Util`: hex, big-endian integers, base64 (RFC 4648), CRC‑24, constant-time equality, and a tiny test
+  framework (`check`, `checkEq`, grouped reports).
+- OpenPGP ASCII armor: encode, decode and CRC check.
+- Proofs: `Base64.decode (encode b) = some b`, and the big-endian roundtrip.
+- *Demo:* `lean-chat dev dearmor key.asc | sha256sum` matches `gpg --dearmor`. Tests use the RFC 4648
+  vectors.
+
+**S03 · C build pipeline + first primitive**
+- Vendor Monocypher and BearSSL, recording version and archive SHA‑256 in `c/VENDORED.md`.
+- `extern_lib` target in `lakefile.lean`: compile `c/**/*.c` with Lake's `buildO` and the bundled clang,
+  then `buildStaticLib`.
+- Bind SHA‑256 in `Trust/FFI.lean`.
+- *Demo:* `lake exe lean-chat dev sha256 README.md` equals `sha256sum README.md`. NIST vectors pass on both
+  OSes.
+- *Risk:* the bundled clang on Windows needs the right flags. Fix those here, once.
+
+**S04 · All primitives + trust boundary tooling**
+- Bind SHA‑1, SHA‑512, AES‑256 block encrypt/decrypt, X25519 and Ed25519 (keypair from seed, sign,
+  verify). Wrap `IO.getRandomBytes`.
+- `Trust/Contracts.lean`: the contracts as Props.
+- `trust-report`: enumerate `@[extern]`, `opaque` and `axiom` constants by module; fail on any outside
+  `LeanChat.Trust`; print axioms of listed theorems.
+- *Demo:* `lake exe trust-report` prints the boundary table. Vectors pass: FIPS 180‑4, FIPS‑197 Appendix C,
+  RFC 7748 §5.2/§6.1, RFC 8032 §7.1.
+- **Milestone M1: all primitives verified against official vectors.**
+
+### Phase B — OpenPGP in Lean (profile D1)
+
+**S05 · Block-cipher modes in Lean**
+- OpenPGP CFB as used by SEIPDv1: zero IV, random prefix plus 2 repeat bytes, no resync.
+- AES Key Wrap (RFC 3394) with PKCS#5 padding as used by OpenPGP ECDH.
+- Proofs, from `aesInverse`: `cfbDecrypt k (cfbEncrypt k iv m) = m` and `unwrap k (wrap k m) = some m`.
+- *Demo/tests:* RFC 3394 §4 vectors, plus CFB cross-checked with the `openssl enc -aes-256-cfb` CLI.
+
+**S06 · Packet framing, MPIs, OIDs, packet dump**
+- New and old packet headers. All length encodings, including partial body lengths, which gpg emits when
+  streaming.
+- MPI and curve OID codecs.
+- Proofs: header and length encode/decode roundtrip.
+- *Demo:* `lean-chat dev pgp-dump msg.gpg` lists packets (tag, length, nested) the way
+  `gpg --list-packets` does, on files produced by gpg.
+
+**S07 · Public key packets & fingerprints**
+- v4 public key and subkey packets for EdDSALegacy (22) and ECDH Cv25519 (18), including KDF parameters.
+- v4 fingerprint (SHA‑1) and key ID.
+- *Demo:* for a key exported from gpg, `lean-chat dev pgp-dump` prints the same primary and subkey
+  fingerprints as `gpg --with-subkey-fingerprints --fingerprint`.
+
+**S08 · Signatures (parse, hash, verify)**
+- v4 signature packets and subpackets: creation time, issuer fingerprint, key flags, features, preferred
+  algorithms, **notation data**. The parser records whether each subpacket is in the hashed or unhashed
+  area; only hashed subpackets count for the chat tag.
+- Hashing rules for signature types 0x00/0x01 (documents), 0x13 (user ID certification) and 0x18 (subkey
+  binding).
+- EdDSALegacy verification.
+- *Demo:* our tool reports "good" for all self-signatures of a gpg-generated ed25519/cv25519 key, and
+  verifies a `gpg --detach-sign` signature. It rejects a 1-bit-flipped signature. RFC 9580 Appendix A v4
+  Ed25519Legacy sample key and signature pass.
+
+**S09 · Key generation & transferable keys**
+- Generate a primary Ed25519 key (certify + sign), a Cv25519 subkey (encrypt), a user ID, a positive
+  certification and a subkey binding.
+- Preferences: AES‑256, SHA‑256/512, **compression: none**, MDC feature flag.
+- Serialize public and (unprotected) secret transferable keys.
+- *Demo:* `lean-chat keygen alice` → `gpg --import` accepts both keys; `gpg --check-sigs` reports all good.
+
+**S10 · Signed messages**
+- Literal data packet, one-pass signature and signature: sign and verify.
+- Our signatures carry the chat tag as a hashed, non-critical notation (§2.2).
+- *Demo:* our signed message passes `gpg --verify`, which shows the notation and still accepts the
+  signature. A `gpg --sign -z0` message passes our *signature* verification, and our tag check reports it
+  as untagged.
+
+**S11 · Encryption & decryption**
+- ECDH Cv25519 PKESKv3: ephemeral X25519, KDF, AES-KW of the session key with checksum.
+- SEIPDv1 with MDC (SHA‑1). The MDC is checked **before any plaintext is released**.
+- *Demo:* `gpg --decrypt` reads our ciphertext; we decrypt `gpg --encrypt -z0 -r alice`. Tampered
+  ciphertext is rejected.
+
+**S12 · Strict message grammar + codec proofs**
+- `OpenPGP.Message`: a parser that accepts **exactly** the profile grammar
+  `PKESK⁺ SEIPD{ OPS Literal Sig }` and rejects everything else (compression, unknown critical packets,
+  trailing data). Encoder for the same.
+- Proofs: `parse (serialize m) = some m` for profile messages, so `serialize` is injective.
+- *Demo:* `lean-chat dev seal/open` (sign+encrypt / decrypt+verify) round trips with gpg in both directions.
+- **Milestone M2: full OpenPGP interoperability with GnuPG for our profile.**
+
+**S13 · Interop matrix & mutation testing**
+- `scripts/interop-gpg.sh`: in a temporary `GNUPGHOME`, run every direction of {keygen, sign, encrypt,
+  sign+encrypt} × {us→gpg, gpg→us}.
+- **Cross-context replay:** gpg signs and encrypts the bytes of a valid envelope from Alice to Bob, with
+  Alice's key but without the chat tag. Bob's client must reject it at check 3. A second case puts the tag
+  in the *unhashed* area (`gpg` cannot do this, so the test patches the packet directly); it must also be
+  rejected.
+- Mutation tests: every single-byte change and truncation of sample messages must produce an error, never
+  a crash or acceptance.
+- Property tests (Plausible) for the codecs.
+- *Demo:* `bash scripts/interop-gpg.sh` prints the matrix, all green. `lake test` runs a few thousand
+  mutations.
+
+### Phase C — Application
+
+**S14 · Protocol core (generic) + concrete instance**
+- `Protocol.Scheme` (the interface), `Protocol.Envelope` (codec + roundtrip proof), `Protocol.Core`
+  (`compose`, `receive` with checks 1–6 from §2.2) and `Protocol.Concrete`.
+- In-process tests: Alice→Bob succeeds. Each of these is rejected with its specific reason:
+  - tampering;
+  - wrong recipient;
+  - a forwarded message (Bob→Carol re-encryption);
+  - an unknown sender;
+  - a key mismatch;
+  - a missing chat tag, or a tag only in the unhashed area;
+  - a replay, both in the same session and after saving and reloading the seen-set.
+- *Demo:* `lake test` shows the attack suite with each rejection reason.
+
+**S15 · Client store & offline mode**
+- `~/.lean-chat/<profile>/`: `secret.asc` (created with 0600 permissions), `contacts.json` (name →
+  pinned fingerprint + key), `seen.json`, `inbox.jsonl`, `lock`.
+- Seen-set handling as in §2.3:
+  - pure `Store.accept`, with a proved lemma that the seen-set contains every delivered id;
+  - durable temp-file-and-rename writes, completed before a message is displayed;
+  - an exclusive profile lock, so only one process writes at a time;
+  - no pruning.
+- CLI: `keygen`, `whoami`, `export-key`, `contact add <name> <key.asc> --fingerprint <fpr>`,
+  `seal <name>`, `open <file>`.
+- Tests:
+  - opening the same file twice shows the message once, then reports a replay;
+  - fault injection: a simulated crash at each step of `accept` never leaves a state that would accept
+    the message again;
+  - a second process on a locked profile is refused.
+- *Demo:* **Alice and Bob chat by exchanging files**, with no server. Their keys can come from gpg.
+  Running `open` on the same file twice is rejected as a replay.
+
+**S16 · HTTP server**
+- `lean-chat-server` on `Std.Http.Server`: router, JSON, the API from §2.1, an in-memory store, request
+  size limits and structured logging.
+- *Demo:* `lake exe lean-chat-server --port 8080`, then `curl` registers a key, posts to a mailbox and
+  polls it.
+
+**S17 · HTTP client**
+- A small HTTP/1.1 client over `Std.Async.TCP`. It reuses the H1 machine in `Direction.sending` if that
+  works out; otherwise it is a minimal Content-Length-only client written by hand. Includes URL parsing,
+  timeouts and JSON.
+- *Demo:* `lean-chat dev http-get http://127.0.0.1:8080/v1/health`.
+
+**S18 · Online chat (MVP)**
+- Client commands:
+  - `register --server URL`
+  - `contact fetch <name>`: shows the fingerprint and requires `--fingerprint` to match or an explicit
+    interactive confirmation. This is the key-binding UX.
+  - `send <name> <text>`
+  - `inbox`
+- *Demo:* **two terminals, Alice and Bob chatting through the server.**
+- **Milestone M3: working encrypted chat over HTTP.**
+
+**S19 · Server hardening & automated end-to-end tests**
+- Server: append-only JSON-lines persistence that survives a restart; names, fingerprints and armor are
+  validated; mailbox caps; pagination.
+- `Test/E2E`: spawns the server on an ephemeral port in a temp directory and creates three client
+  profiles. Scenarios:
+  - the happy path;
+  - a server that injects or modifies messages (a test-only "evil server" mode);
+  - forwarding;
+  - **replay:** the evil server re-delivers old messages, both within a session and after the client
+    restarts;
+  - **concurrent clients:** two `inbox` processes on the same profile; exactly one shows each message, and
+    the other waits for the lock or is refused.
+- *Demo:* `lake test` includes E2E. Restart the server and the mailboxes are still there.
+
+**S20 · TLS: engine bindings + HTTPS server**
+- Bind the BearSSL engine API (sans-IO buffers) in `Trust/FFI.lean`.
+- `Net.Tls`: drive the engine from Lean sockets. `TlsTransport` instance for `Std.Http.Transport`.
+- Server flags `--tls-cert`/`--tls-key`. `scripts/gen-dev-cert.sh` uses the openssl CLI to make an EC P‑256
+  self-signed certificate.
+- *Demo:* `curl --cacert dev-cert.pem https://localhost:8443/v1/health`.
+
+**S21 · HTTPS client with pinning**
+- Client TLS with BearSSL `x509_knownkey`, which pins the server's public key from
+  `--server-pin <sha256>`, or with trust anchors loaded from a PEM file.
+- *Demo:* the S18 scenario over `https://`. A mismatched pin is refused.
+- **Milestone M4: chat over HTTPS.**
+
+**S22 · Interactive chat & polish**
+- `lean-chat chat <name>`: a REPL that sends typed lines and polls concurrently (`Std.Async` tasks).
+  Shows timestamps and verification status, and handles errors clearly. It holds the profile lock for the
+  whole session, and every received message goes through `Store.accept`.
+- `docs/BUILD.md` and `docs/TESTING.md` finalized, plus a user guide.
+- *Demo:* a live two-party chat session.
+
+### Phase D — Security proof
+
+**S23 · Dolev–Yao message algebra & closures**
+- `Model.Msg` and `Key` (§6.1); `invKey`; `parts`, `analz`, `synth` as inductive sets.
+- Basic lemmas: monotonicity, idempotence, `analz ⊆ parts`, and the behaviour of `parts` and `analz` on
+  `insert` for atoms and pairs.
+- *Check:* `lake build LeanChat.Model.Closure`, with no `sorry` (trust-report).
+
+**S24 · Closure lemma library**
+- Paulson's core results: `parts (synth H)`, `analz (synth H)`, `synth (analz H)` interactions; `analz`
+  under insertion of `crypt` and `sign` terms (key known or not known); `parts_insert_*` rewrite set.
+- *Check:* all lemmas proved. Small `example`s document typical use.
+
+**S25 · Symbolic instance & trace semantics**
+- `Model.Symbolic : Scheme`, then `Trace` (§6.2), using `Core.compose`/`Core.receive` instantiated
+  symbolically.
+- Unfolding lemmas for the Core functions at the symbolic instance.
+- The trace includes the `oracle` rule (§6.2), so honest keys also sign arbitrary data outside chat.
+- `honest_run_possible` (non-vacuity).
+- **Attack demos**, each an `example` with an explicit trace:
+  - *Forwarding:* a copy of Core *without* the `to = me` check (check 5) admits a trace in which Carol
+    accepts a message from Alice that Alice sent to Bob.
+  - *Cross-context replay:* a copy *without* the tag check (check 3) admits a trace in which the attacker
+    uses the `oracle` rule to get Alice's signature on an envelope, and Bob accepts it.
+- *Check:* `#eval` prints an honest trace; both attack examples compile.
+- *Risk control:* this stage validates the Scheme/Core design against the model **early**. Do it right
+  after S14 (see the recommended order).
+
+**S26 · Long-term key secrecy & regularity**
+- Honest private keys never appear in `parts (spies evs)`.
+- *Chat-tagged* signatures by honest agents in traffic originate from `send` events. Signatures from
+  `oracle` are never chat-tagged.
+- Freshness lemmas (fresh atoms are unused in earlier events).
+- *Check:* lemmas proved.
+
+**S27 · Session-key secrecy**
+- For `send A B` with `B ∉ bad`, `key (sess k) ∉ analz (spies evs)`. This is the analogue of Paulson's
+  `analz_image_freshK` / session-key compromise argument, and it is the hardest proof in the project.
+- *Check:* proved. If it overruns, split it into "single-message lemma" and "trace induction".
+
+**S28 · Confidentiality theorem**
+- `confidentiality` (§6.3): text secrecy from session-key secrecy, plus "delivered only to B", from the
+  unseal semantics and the `to = me` check.
+- *Check:* `#print axioms confidentiality` → standard axioms only.
+
+**S29 · Authenticity & no-replay**
+- `authenticity`: origin from `parts` and the signature lemma, plus agreement on sender, recipient, id and
+  body via the envelope checks.
+- `no_replay`: from the seen-set check (check 6) and the definition of `seenIn`.
+- Both theorems hold with the `oracle` rule in the model.
+- *Check:* `#print axioms` clean for all three.
+
+**S30 · Assumption consolidation, concrete corollaries, release**
+- Finalize `Trust/Assumptions.lean`. State `DolevYaoSound` precisely over executions of the concrete Core.
+- Connect the `Store.accept` lemma (S15) and `localStateIntegrity` to the model's `seenIn`, so that
+  `no_replay` carries over to the concrete client.
+- Derive the concrete-level corollaries in `Security.lean`.
+- `docs/SECURITY_PROOF.md`: an English rendering of each theorem and assumption, and what is *not* claimed.
+- `docs/ASSUMPTIONS.md`, generated or checked against `trust-report` output.
+- *Demo:* `lake exe trust-report` prints the final TCB plus axiom audit, and CI enforces it.
+- **Milestone M5: machine-checked security theorems with audited assumptions.**
+
+### Recommended execution order and dependencies
+
+```
+S01 → S02 → S03 → S04 → S05 → S06 → S07 → S08 → S09 → S10 → S11 → S12 → S14
+                                                                          │
+           ┌──────────────────────────────────────────────────────────────┤
+           ▼                                                              ▼
+   S23 → S24 → S25  (de-risk proof/Core fit)             S15 → S16 → S17 → S18 → S19
+           │                                                              │
+           ▼                                                              ▼
+   S26 → S27 → S28 → S29                                   S13, S20 → S21 → S22
+           └──────────────────────────────► S30 ◄─────────────────────────┘
+```
+
+S23–S24 depend on nothing else and can start at any time, for example alongside Phase B.
+S25 needs S14. If S25 shows that the `Scheme` interface is awkward to reason about, change S14 *before*
+the client and server are built on it.
+
+---
+
+## 8. Building and testing (target state — maintained in `docs/BUILD.md` / `docs/TESTING.md`)
+
+**Prerequisites**
+- Git and [elan](https://github.com/leanprover/elan). The toolchain is installed automatically from
+  `lean-toolchain`.
+- **No system C compiler is needed.** Lake compiles the vendored C with the clang that ships with Lean.
+- Optional: GnuPG ≥ 2.2 (interop tests; Git for Windows ships one), the `openssl` CLI (dev TLS
+  certificates), and `curl`.
+
+**Build**
+```bash
+lake build                         # library, lean-chat, lean-chat-server, trust-report, all proofs
+lake build LeanChat.Security       # just the security theorems (and everything they depend on)
+```
+
+**Test**
+```bash
+lake test                          # vectors + unit + protocol attack suite + E2E (spawns a server)
+lake exe trust-report              # trust-boundary + axiom audit; non-zero exit on violation
+bash scripts/interop-gpg.sh        # GnuPG interop matrix (uses a throwaway GNUPGHOME)
+```
+
+**Run**
+```bash
+# server (HTTP, or HTTPS with a dev cert)
+lake exe lean-chat-server --port 8080 --data ./server-data
+bash scripts/gen-dev-cert.sh ./dev-tls
+lake exe lean-chat-server --port 8443 --data ./server-data \
+    --tls-cert ./dev-tls/cert.pem --tls-key ./dev-tls/key.pem
+
+# clients (each profile is a separate key + store)
+lake exe lean-chat --profile alice keygen --name alice
+lake exe lean-chat --profile alice register --server http://127.0.0.1:8080
+lake exe lean-chat --profile bob   keygen --name bob
+lake exe lean-chat --profile bob   register --server http://127.0.0.1:8080
+lake exe lean-chat --profile alice whoami          # prints fingerprint, give it to Bob out of band
+lake exe lean-chat --profile bob   contact fetch alice --fingerprint <ALICE_FPR>
+lake exe lean-chat --profile alice contact fetch bob   --fingerprint <BOB_FPR>
+lake exe lean-chat --profile alice send bob "hello"
+lake exe lean-chat --profile bob   inbox
+lake exe lean-chat --profile bob   chat alice          # interactive
+```
+
+**What each test layer covers**
+
+| Layer | Location | Covers |
+|---|---|---|
+| Known-answer vectors | `Test/Vectors` | Every primitive and mode (NIST, RFC 3394/7748/8032/9580) |
+| Unit/property | `Test/Unit` | Codecs, armor, packets, envelope; Plausible roundtrips |
+| Mutation | `Test/Unit/Mutation` | Every byte flip and truncation is rejected cleanly |
+| Protocol attacks | `Test/Protocol` | Tamper, forward, replay (including after reloading the store), impersonation, unknown sender, missing or unhashed chat tag |
+| Store | `Test/Unit/Store` | Seen-set durability under simulated crashes, profile lock |
+| End-to-end | `Test/E2E` | Real server process + clients, including "evil server" mode, replay across client restarts, concurrent clients |
+| Interop | `scripts/interop-gpg.sh` | Bidirectional compatibility with GnuPG; cross-context replay of gpg signatures is rejected |
+| Proof audit | `trust-report` | No `sorry`/axioms; externs only in `LeanChat.Trust` |
+
+---
+
+## 9. Risks and mitigations
+
+| Risk | Impact | Mitigation |
+|---|---|---|
+| Compiling vendored C with the bundled clang on Windows | Blocks S03 | Kept to one stage; fallback is MSYS2 clang/mingw. BearSSL and Monocypher are plain C99. |
+| `Std.Http` is new and its API may change on toolchain bumps | Rework of S16/S17 | Toolchain is pinned; HTTP code stays behind a thin adapter; fallback is our own minimal H1 (small). |
+| OpenPGP encoding details (0x40-prefixed points, reversed Cv25519 secret, KDF param layout, MPI bit counts) | Interop failures | gpg on every stage from S06, and RFC 9580 sample data. |
+| Session-key secrecy proof (S27) is long | Schedule | S25 early to fix the shape of the model; Paulson's Isabelle proofs as a blueprint; split the stage if needed. |
+| Generic `Core` turns out awkward to reason about | Proof friction | Keep Core tiny (≈100 lines), first-order, with no IO; S25 directly after S14. |
+| SEIPDv1 (CFB + MDC) is a weaker basis for "ideal authenticated encryption" than AEAD | Strength of `DolevYaoSound` | Strict MDC-before-release and reject-all-errors; documented caveat; v6/SEIPDv2 stretch goal. |
+| The seen-set is lost or rolled back (crash, backup restore, second device) | Replays accepted | Durable atomic writes, profile lock and crash fault-injection tests (S15). What remains is stated as `localStateIntegrity`; the user guide (S22) warns against restoring old profiles or sharing a key across devices |
+| BearSSL is no longer actively released | TLS maintenance | TLS is outside the proof's trust base; alternatives are a TLS-terminating reverse proxy, or swapping to OpenSSL behind the same FFI module. |
+
+---
+
+## 10. Stretch goals (after S30)
+
+- RFC 9580 v6 profile (Ed25519/X25519 algorithms 27/25, SEIPDv2 with AES‑OCB, OCB mode in Lean), which
+  makes `DolevYaoSound` cleaner.
+- Passphrase-protected secret keys (S2K iterated+salted, or Argon2 via Monocypher).
+- Authenticated mailbox access (signed requests) and server-side deletion.
+- Group messages (multi-recipient PKESK) with a corresponding multi-party theorem.
+- Detecting dropped or reordered messages: per-conversation sequence numbers or a hash chain, with a
+  theorem that the delivered sequence is a prefix of the sent one.
+- Bounded seen-set: reject messages whose signed timestamp is older than a cutoff, and prune ids older
+  than that cutoff. Needs a clock-monotonicity assumption and time in the model.
+- Multi-device support: a seen-set synchronized between devices, or per-device subkeys.
+- Key rotation and revocation, and a theorem about accepting only non-revoked keys.
+- Proving more of `DolevYaoSound`'s simulation half for the concrete Scheme (functional correctness
+  of `open ∘ seal` from the primitive contracts).

@@ -1,0 +1,33 @@
+import Test.Framework
+import Test.Unit.Cli
+import Test.Unit.TrustBoundary
+import Test.Unit.Encoding
+import Test.Unit.Armor
+
+/-!
+# `lake test` driver
+
+Usage: `lake test` runs every suite; `lake test -- <substring>...` runs only suites whose name
+contains one of the substrings.
+
+To add a suite: create a module under `Test/`, import it here, and add it to `allSuites`.
+-/
+
+open LeanChat.Test
+
+/-- Every registered suite, in execution order. -/
+def allSuites : List Suite := [
+  LeanChat.Test.Unit.Cli.suite,
+  LeanChat.Test.Unit.TrustBoundary.suite,
+  LeanChat.Test.Unit.Encoding.hexSuite,
+  LeanChat.Test.Unit.Encoding.base64Suite,
+  LeanChat.Test.Unit.Encoding.bigEndianSuite,
+  LeanChat.Test.Unit.Encoding.crc24Suite,
+  LeanChat.Test.Unit.Encoding.ctEqSuite,
+  LeanChat.Test.Unit.Armor.gpgSuite,
+  LeanChat.Test.Unit.Armor.robustnessSuite,
+  LeanChat.Test.Unit.Armor.rejectionSuite
+]
+
+def main (args : List String) : IO UInt32 :=
+  runAll allSuites args

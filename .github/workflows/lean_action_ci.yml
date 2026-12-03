@@ -1,4 +1,4 @@
-name: Lean Action CI
+name: CI
 
 on:
   push:
@@ -7,8 +7,24 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    name: build & test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
 
     steps:
       - uses: actions/checkout@v7
+
+      # Installs elan + the toolchain from `lean-toolchain`, then runs `lake build` and `lake test`.
       - uses: leanprover/lean-action@v1
+        with:
+          build-args: "--wfail"
+          test: true
+
+      # Fails if any extern/implemented_by/opaque lives outside LeanChat.Trust, if any `axiom` is
+      # declared, or if any declaration depends on `sorry` or other non-standard axioms.
+      - name: Trust-boundary audit
+        shell: bash
+        run: lake exe trust-report

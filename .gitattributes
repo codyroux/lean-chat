@@ -1,0 +1,3 @@
+# Test fixtures are compared byte-for-byte (and signed data must not change), so never convert
+# their line endings on checkout, whatever core.autocrlf says.
+Test/Fixtures/** -text

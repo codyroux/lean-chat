@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Regenerate the GnuPG-produced test fixtures in Test/Fixtures/gpg/.
+#
+# Uses a throwaway GNUPGHOME, so it never touches your own keyring. The key is a test-only identity
+# (alice@example.org) with no passphrase; its SECRET key is not exported.
+#
+# Outputs, each in armored (.asc) and binary (.gpg) form, where the binary form is produced by gpg itself:
+#   alice-pub        transferable public key: Ed25519 primary (sign, certify) + Cv25519 subkey (encrypt)
+#   hello-signed     inline-signed message of hello.txt (no compression)
+#   hello-sig        detached signature of hello.txt
+# plus hello.txt and alice-fpr.txt (primary fingerprint, uppercase hex).
+#
+# Usage: bash scripts/gen-gpg-fixtures.sh
+set -euo pipefail
+
+out="$(cd "$(dirname "$0")/.." && pwd)/Test/Fixtures/gpg"
+mkdir -p "$out"
+GNUPGHOME="$(mktemp -d)"
+export GNUPGHOME
+trap 'gpgconf --kill gpg-agent >/dev/null 2>&1 || true; rm -rf "$GNUPGHOME"' EXIT
+
+gpg_() { gpg --batch --yes --quiet --pinentry-mode loopback --passphrase '' "$@"; }
+
+gpg_ --quick-gen-key 'Alice Example <alice@example.org>' ed25519 sign,cert never
+fpr="$(gpg --with-colons --list-keys alice@example.org | awk -F: '/^fpr:/ { print $10; exit }')"
+gpg_ --quick-add-key "$fpr" cv25519 encr never
+
+cd "$out"
+printf 'hello, lean-chat\n' > hello.txt
+printf '%s\n' "$fpr" > alice-fpr.txt
+
+gpg_ --armor --export "$fpr" > alice-pub.asc
+gpg_ --export "$fpr" > alice-pub.gpg
+
+gpg_ --armor -z 0 --local-user "$fpr" --output hello-signed.asc --sign hello.txt
+gpg_ --armor --local-user "$fpr" --output hello-sig.asc --detach-sign hello.txt
+
+# Binary forms of the armored messages, as gpg itself decodes them.
+for f in hello-signed hello-sig; do
+  gpg_ --output "$f.gpg" --dearmor "$f.asc"
+done
+
+echo "fixtures written to $out (primary fingerprint $fpr)"
