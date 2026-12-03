@@ -42,14 +42,26 @@ and append it to `allSuites`.
 | `c-guards` | `Test/Unit/Contracts.lean` | Wrong input lengths give empty results or `false` from C, never a crash |
 | `borrowing` | `Test/Unit/Contracts.lean` | C functions never modify their inputs. The test was checked against a shim that wipes the seed (it fails) |
 | `random` | `Test/Unit/Contracts.lean` | OS randomness: sizes, multiple OS calls, distinct draws, bit balance, size limit |
+| `cfb` | `Test/Vectors/Modes.lean` | SP 800-38A F.3.13/F.3.17 and a 37-byte partial-block vector (checked with OpenSSL); roundtrips at lengths 0..100; CFB's bit-flip behaviour |
+| `cfb-openpgp` | `Test/Vectors/Modes.lean` | SEIPDv1 framing: prefix structure, roundtrip, too-short input rejected |
+| `aes-keywrap` | `Test/Vectors/Modes.lean` | RFC 3394 §4.1–4.6 wrap and unwrap; every single-byte change, truncation, extension and wrong key is rejected |
+| `pkcs5` | `Test/Vectors/Modes.lean` | Padding lengths and values; unpad ∘ pad = id; malformed padding rejected |
 
 Proofs checked by `lake build` (not runtime tests): `Hex.decode_encode`, `Base64.decode_encode`,
 `BigEndian.decode_encode`, `BigEndian.decodeList_encodeList` and `BigEndian.encodeList_decodeList`.
 The following hold under the contracts, taken as a hypothesis: `Aes.decryptBlock_encryptBlock`,
 `Aes.encryptBlock_decryptBlock`, `X25519.agree` and `Ed25519.verify_sign`.
 
-The test vectors for RFC 7748 and RFC 8032 are in `Test/Vectors/RfcData.lean`. They were extracted
-mechanically from the RFC texts rather than typed in.
+Stage 5 adds:
+- **Unconditional:** `Bytes.ctEqList_iff` and `Bytes.ctEq_iff` (the constant-time comparison is
+  equality); `Cfb.decryptList_encryptList`, `Cfb.decrypt_encrypt` and
+  `Cfb.openpgpDecrypt_openpgpEncrypt` (CFB decryption inverts encryption for *any* block function, so
+  no contract is needed); `KeyWrap.pkcs5Unpad_pkcs5Pad`.
+- **Under the contracts:** `Cfb.encryptList_isSome` (encryption never fails), and
+  `KeyWrap.unwrapList_wrapList` and `KeyWrap.unwrap_wrap` (unwrapping inverts wrapping).
+
+The test vectors for RFC 7748, RFC 8032 and RFC 3394 are in `Test/Vectors/RfcData.lean` and
+`Test/Vectors/KeyWrapData.lean`. They were extracted mechanically from the RFC texts rather than typed in.
 
 ## Cross-checking against OpenSSL by hand
 

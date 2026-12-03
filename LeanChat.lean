@@ -6,6 +6,8 @@ import LeanChat.Crypto.Hash
 import LeanChat.Crypto.Aes
 import LeanChat.Crypto.Curve25519
 import LeanChat.Crypto.Random
+import LeanChat.Crypto.Cfb
+import LeanChat.Crypto.KeyWrap
 import LeanChat.Util.Bytes
 import LeanChat.Util.Hex
 import LeanChat.Util.BigEndian
@@ -25,7 +27,8 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
 * `LeanChat.Util.*` — bytes, hex, big-endian integers, base64, CRC-24 (with roundtrip proofs).
 * `LeanChat.Trust.FFI` — every `@[extern]` (the C trust boundary).
 * `LeanChat.Trust.Contracts` — functional contracts of the C primitives (stated assumptions).
-* `LeanChat.Crypto.*` — typed wrappers: hashes, AES, X25519/Ed25519, OS randomness.
+* `LeanChat.Crypto.*` — typed wrappers: hashes, AES, X25519/Ed25519, OS randomness; CFB mode and
+  AES Key Wrap written in Lean (with inverse proofs).
 * `LeanChat.OpenPGP.Armor` — ASCII armor.
 * `LeanChat.Dev` — `lean-chat dev` developer tools.
 -/

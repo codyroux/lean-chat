@@ -7,6 +7,8 @@ import LeanChat.OpenPGP.Armor
 import LeanChat.Crypto.Hash
 import LeanChat.Crypto.Curve25519
 import LeanChat.Crypto.Random
+import LeanChat.Crypto.Cfb
+import LeanChat.Crypto.KeyWrap
 
 /-!
 # `lean-chat dev` — developer tools
@@ -173,6 +175,40 @@ def x25519 (args : List String) : IO UInt32 :=
       | none => pure Crypto.X25519.basePoint
     printHex (← orFail "x25519" (Crypto.X25519.scalarMult s p)).val
 
+def aesKeyArg (s : String) : IO Crypto.Aes.Key :=
+  match (Hex.decode s).bind Crypto.Aes.Key.ofBytes? with
+  | some k => pure k
+  | none => throw (IO.userError "KEY must be 16, 24 or 32 bytes of hex")
+
+def aesCfb (args : List String) : IO UInt32 :=
+  withArgs "aes-cfb" 4 args fun a => do
+    let (mode, keyHex, ivHex, file) ← match a.positional with
+      | m :: k :: iv :: rest => pure (m, k, iv, rest.head?)
+      | _ => throw (IO.userError "usage: aes-cfb encrypt|decrypt KEY_HEX IV_HEX [FILE] [-o OUT]")
+    let k ← aesKeyArg keyHex
+    let iv ← hexArg "IV" 16 ivHex
+    let data ← readInput file
+    let out ← match mode with
+      | "encrypt" => orFail "aes-cfb" (Crypto.Cfb.encrypt k iv data)
+      | "decrypt" => orFail "aes-cfb" (Crypto.Cfb.decrypt k iv data)
+      | m => throw (IO.userError s!"unknown mode '{m}' (encrypt or decrypt)")
+    writeOutput a.output out
+
+def aesKw (args : List String) : IO UInt32 :=
+  withArgs "aes-kw" 3 args fun a => do
+    let (mode, kekHex, dataHex) ← match a.positional with
+      | [m, k, d] => pure (m, k, d)
+      | _ => throw (IO.userError "usage: aes-kw wrap|unwrap KEK_HEX DATA_HEX")
+    let k ← aesKeyArg kekHex
+    let some data := Hex.decode dataHex | throw (IO.userError "DATA must be hex")
+    let out := match mode with
+      | "wrap" => Crypto.KeyWrap.wrap k data
+      | "unwrap" => Crypto.KeyWrap.unwrap k data
+      | _ => none
+    match out with
+    | some r => printHex r
+    | none => throw (IO.userError s!"{mode} failed (malformed input, bad length, or integrity check failed)")
+
 def spec : Cli.Spec where
   prog := "lean-chat dev"
   summary := "developer tools; FILE defaults to stdin, -o FILE redirects output"
@@ -198,6 +234,10 @@ def spec : Cli.Spec where
       handler := some ed25519Sign },
     { name := "ed25519-verify", summary := "verify:  ed25519-verify PUBLIC_HEX SIGNATURE_HEX [FILE]",
       stage := 4, handler := some ed25519Verify },
+    { name := "aes-cfb", summary := "CFB-128:  aes-cfb encrypt|decrypt KEY_HEX IV_HEX [FILE] [-o OUT]",
+      stage := 5, handler := some aesCfb },
+    { name := "aes-kw", summary := "RFC 3394 key wrap:  aes-kw wrap|unwrap KEK_HEX DATA_HEX", stage := 5,
+      handler := some aesKw },
     { name := "x25519", summary := "X25519:  x25519 SCALAR_HEX [POINT_HEX, default: base point]", stage := 4,
       handler := some x25519 }
   ]

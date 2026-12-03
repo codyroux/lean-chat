@@ -47,7 +47,11 @@ checked on random inputs by the `contracts` suite, in a check of the same name.
 | `Ed25519Correct` | Honest signatures verify under the matching public key |
 
 Theorems currently using them: `Crypto.Aes.decryptBlock_encryptBlock`,
-`Crypto.Aes.encryptBlock_decryptBlock`, `Crypto.X25519.agree`, `Crypto.Ed25519.verify_sign`.
+`Crypto.Aes.encryptBlock_decryptBlock`, `Crypto.X25519.agree`, `Crypto.Ed25519.verify_sign`,
+`Crypto.Cfb.encryptList_isSome`, `Crypto.KeyWrap.unwrapList_wrapList` and `Crypto.KeyWrap.unwrap_wrap`.
+
+CFB decryption's correctness (`Crypto.Cfb.decryptList_encryptList`) needs no contract. CFB uses only
+the cipher's encryption direction, and only needs it to be a function.
 
 ## Planned entries
 

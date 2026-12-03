@@ -21,7 +21,8 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S02 Bytes, encodings, ASCII armor | ✅ done | `dev dearmor` and `dev armor` match gpg in both directions; roundtrip proofs for hex, base64 and big-endian |
 | S03 C build pipeline + first primitive | ✅ done | Monocypher 4.0.3 + BearSSL 0.6 vendored with verified hashes; compiled freestanding with the bundled clang (`c/VENDORED.md`); `dev sha256` matches `sha256sum` |
 | S04 All primitives + trust boundary tooling | ✅ done | **M1 reached:** every primitive passes official vectors, and Ed25519/X25519 agree with OpenSSL both ways. Contracts stated and used in proofs. `trust-report` lists externs and stated assumptions. OS CSPRNG bound directly (see §4) |
-| S05 Block-cipher modes in Lean | next | |
+| S05 Block-cipher modes in Lean | ✅ done | CFB-128 + SEIPDv1 framing, AES-KW + PKCS#5, constant-time compare, all with inverse proofs (CFB's needs no contract). Match OpenSSL and RFC 3394 |
+| S06 Packet framing, MPIs, OIDs, packet dump | next | |
 
 ---
 
@@ -434,7 +435,8 @@ commands that show progress.
 **S05 · Block-cipher modes in Lean**
 - OpenPGP CFB as used by SEIPDv1: zero IV, random prefix plus 2 repeat bytes, no resync.
 - AES Key Wrap (RFC 3394) with PKCS#5 padding as used by OpenPGP ECDH.
-- Proofs, from `aesInverse`: `cfbDecrypt k (cfbEncrypt k iv m) = m` and `unwrap k (wrap k m) = some m`.
+- Proofs: `cfbDecrypt k (cfbEncrypt k iv m) = m` (needs no contract) and `unwrap k (wrap k m) = some m`
+  (from `AesInverse`).
 - *Demo/tests:* RFC 3394 §4 vectors, plus CFB cross-checked with the `openssl enc -aes-256-cfb` CLI.
 
 **S06 · Packet framing, MPIs, OIDs, packet dump**
