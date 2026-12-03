@@ -1,5 +1,6 @@
 import LeanChat.OpenPGP.Packet
 import LeanChat.OpenPGP.Key
+import LeanChat.OpenPGP.Signature
 import LeanChat.OpenPGP.Armor
 import LeanChat.Util.Hex
 import LeanChat.Util.Time
@@ -9,7 +10,7 @@ import LeanChat.Util.Time
 
 Used by `lean-chat dev pgp-dump`. `gpgLines` reproduces what `gpg --list-packets` prints for a packet:
 the header line for every packet, and the detail lines too for the packets we decode so far (keys,
-subkeys, user IDs). Our parser can therefore be compared with gpg's line by line; `Test/Unit/Packet.lean`
+subkeys, user IDs, signatures). Our parser can therefore be compared with gpg's line by line; `Test/Unit/Packet.lean`
 and `Test/Unit/Key.lean` do this for every gpg fixture.
 -/
 
@@ -43,6 +44,63 @@ def gpgKeyLines (subkey : Bool) (k : PublicKey) : List String :=
     | .ed25519 _ => []) ++
   [s!"	keyid: {upperHex k.keyId}"]
 
+/-- gpg's `strtimevalue`: a duration as `1y2d3h4m`, leaving out leading zero units. -/
+def gpgDuration (seconds : Nat) : String :=
+  let m := seconds / 60
+  let (minutes, h) := (m % 60, m / 60)
+  let (hours, d) := (h % 24, h / 24)
+  let (days, years) := (d % 365, d / 365)
+  if years > 0 then s!"{years}y{days}d{hours}h{minutes}m"
+  else if days > 0 then s!"{days}d{hours}h{minutes}m"
+  else s!"{hours}h{minutes}m"
+
+/-- What gpg prints inside the parentheses of a subpacket line. -/
+def gpgSubpacketText (sp : RawSubpacket) : String :=
+  let d := sp.data
+  let nums (label : String) := label ++ String.join (d.map fun b => s!" {b.toNat}")
+  let hexes (label : String) := label ++ String.join (d.map fun b => s!" {(hexByte b).toUpper}")
+  let text (l : List UInt8) := (String.fromUTF8? (Bytes.ofList l)).getD "?"
+  match sp.type.toNat with
+  | 2 => match Subpacket.time? d with
+    | some t => s!"sig created {Time.utcDate t}"
+    | none => "sig created ?"
+  | 3 => match Subpacket.time? d with
+    | some 0 => "sig does not expire"
+    | some t => s!"sig expires after {gpgDuration t}"
+    | none => "sig expires ?"
+  | 9 => match Subpacket.time? d with
+    | some 0 => "key does not expire"
+    | some t => s!"key expires after {gpgDuration t}"
+    | none => "key expires ?"
+  | 11 => nums "pref-sym-algos:"
+  | 16 => s!"issuer key ID {upperHex (Bytes.ofList d)}"
+  | 20 => match Notation.decode? d with
+    | some n =>
+      "notation: " ++ text n.name ++ "=" ++ (if n.humanReadable then text n.value else "[not human readable]")
+    | none => "notation: [error]"
+  | 21 => nums "pref-hash-algos:"
+  | 22 => nums "pref-zip-algos:"
+  | 23 => hexes "keyserver preferences:"
+  | 27 => hexes "key flags:"
+  | 30 => hexes "features:"
+  | 33 => match d with
+    | v :: fpr => s!"issuer fpr v{v.toNat} {upperHex (Bytes.ofList fpr)}"
+    | [] => "issuer fpr ?"
+  | _ => "?"
+
+/-- The detail lines `gpg --list-packets` prints for a signature. -/
+def gpgSignatureLines (sig : Signature) : List String :=
+  let keyId := (sig.issuerKeyId?.map (upperHex ∘ Bytes.ofList)).getD "0000000000000000"
+  let sub (hashed : Bool) (sp : RawSubpacket) :=
+    s!"\t{if sp.critical then "critical " else ""}{if hashed then "hashed " else ""}subpkt " ++
+      s!"{sp.type.toNat} len {sp.data.length} ({gpgSubpacketText sp})"
+  [s!":signature packet: algo {algoEdDsaLegacy.toNat}, keyid {keyId}",
+    s!"\tversion 4, created {sig.creationTime?.getD 0}, md5len 0, sigclass 0x{hexByte sig.sigType}",
+    s!"\tdigest algo {sig.hashAlgo.toNat}, begin of digest " ++
+      " ".intercalate (sig.hashPrefix.map hexByte)] ++
+  sig.hashed.map (sub true) ++ sig.unhashed.map (sub false) ++
+  [s!"\tdata: [{bitLength sig.r} bits]", s!"\tdata: [{bitLength sig.s} bits]"]
+
 /-- The detail lines gpg prints after the header, for the packets we decode; `[]` for the others. -/
 def gpgDetails (p : Packet) : List String :=
   match p.tag with
@@ -51,6 +109,10 @@ def gpgDetails (p : Packet) : List String :=
     | .ok k => gpgKeyLines (p.tag == 14) k
     | .error _ => []
   | 13 => [s!":user ID packet: \"{userIdText p.body}\""]
+  | 2 =>
+    match parseSignature p.body with
+    | .ok sig => gpgSignatureLines sig
+    | .error _ => []
   | _ => []
 
 /-- Header line and details, as `gpg --list-packets` prints them. -/
@@ -84,17 +146,35 @@ def details (p : Packet) : List String :=
       [s!"    not a lean-chat key: {e.msg}",
         s!"    fingerprint {formatFingerprint (fingerprintOfBody p.body)}"]
   | 13 => [s!"    \"{userIdText p.body}\""]
+  | 2 =>
+    match parseSignature p.body with
+    | .ok sig =>
+      let issuer := (sig.issuerKeyId?.map fun i => s!", issuer {upperHex (Bytes.ofList i)}").getD ""
+      let created := (sig.creationTime?.map fun t => s!", created {Time.utcDate t}").getD ""
+      [s!"    {sigTypeName sig.sigType} signature, {hashAlgoName sig.hashAlgo}{created}{issuer}"] ++
+        (notations sig.hashed).map (fun n => s!"    hashed notation {userIdText n.name}={userIdText n.value}") ++
+        (notations sig.unhashed).map (fun n => s!"    unhashed notation {userIdText n.name}={userIdText n.value}") ++
+        (if sig.hasChatTag then ["    carries the lean-chat tag"] else [])
+    | .error e => [s!"    not a lean-chat signature: {e.msg}"]
   | _ => []
 
-/-- A transferable public key in the layout of `gpg --fingerprint --with-subkey-fingerprints`, without
-    the usage flags (`[SC]`, `[E]`), which come from signatures (Stage 8). -/
+/-- A transferable public key in the layout of `gpg --fingerprint --with-subkey-fingerprints`. Usage
+    flags (`[SC]`, `[E]`) come from the newest valid self-signature. -/
 def keyBlockLines (b : KeyBlock) : List String :=
-  let keyLines (label : String) (k : PublicKey) :=
-    [s!"{label}   {k.material.gpgName} {Time.utcDate k.created}",
+  let flags (f : Option UInt8) := (f.map fun x => s!" [{usageLetters x}]").getD ""
+  let keyLines (label : String) (k : PublicKey) (f : Option UInt8) :=
+    [s!"{label}   {k.material.gpgName} {Time.utcDate k.created}{flags f}",
       s!"      {formatFingerprint k.fingerprint}"]
-  keyLines "pub" b.primary ++
+  keyLines "pub" b.primary (flagsFrom (userIdReports b)) ++
     b.userIds.map (fun (u, _) => s!"uid                      {userIdText u}") ++
-    b.subkeys.flatMap (fun (k, _) => keyLines "sub" k)
+    b.subkeys.flatMap (fun (k, sigs) => keyLines "sub" k (flagsFrom (subkeyReports b k sigs)))
+
+/-- One line per self-signature: good or BAD, with the reason. -/
+def selfSignatureLines (b : KeyBlock) : List String :=
+  (selfSignatureReports b).map fun r =>
+    match r.result with
+    | .ok () => s!"  good  {sigTypeName r.sigType} of {r.target}"
+    | .error e => s!"  BAD   {sigTypeName r.sigType} of {r.target}: {e}"
 
 /-- Bytes of a packet stream given as binary or as ASCII armor (detected by its BEGIN line). -/
 def binaryOrArmored (input : ByteArray) : Except String ByteArray :=

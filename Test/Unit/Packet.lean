@@ -18,7 +18,8 @@ namespace LeanChat.Test.Unit.Packet
 open LeanChat LeanChat.Test LeanChat.OpenPGP
 
 def gpgFixtureStems : List String :=
-  ["alice-pub", "hello-signed", "hello-sig", "hello-enc", "hello-signenc", "big-enc"]
+  ["alice-pub", "hello-signed", "hello-sig", "hello-sig-text", "hello-sig-tag", "hello-sig-crit",
+    "hello-enc", "hello-signenc", "big-enc"]
 
 def parseOk (bs : List UInt8) : Option (List PacketInfo) :=
   match parsePackets bs with

@@ -4,6 +4,7 @@ import LeanChat.OpenPGP.Armor
 import LeanChat.Util.Time
 import Test.Framework
 import Test.Util
+import Test.Unit.Packet
 
 /-!
 Tests for v4 public keys, fingerprints and transferable keys (Stage 7).
@@ -36,7 +37,7 @@ def gpgBlocks (listing : String) : List (List String) :=
 
 def gpgSuite : Suite := .mk "keys-vs-gpg" do
   -- Every packet we decode must be listed exactly as gpg lists it.
-  for stem in ["alice-pub", "hello-signed", "hello-sig", "hello-enc", "hello-signenc"] do
+  for stem in LeanChat.Test.Unit.Packet.gpgFixtureStems do
     let infos := packetsOf (← IO.FS.readBinFile (fixture s!"gpg/{stem}.gpg"))
     let blocks := gpgBlocks (← IO.FS.readFile (fixture s!"gpg/{stem}.packets"))
     checkEq s!"{stem}: packet count" infos.length blocks.length
@@ -64,12 +65,11 @@ def gpgSuite : Suite := .mk "keys-vs-gpg" do
     checkEq "subkey KDF: SHA256, AES128" (b.subkeys.map (fun (k, _) => match k.material with
       | .cv25519 _ h c => some (h.toNat, c.toNat)
       | _ => none)) [some (8, 7)]
-    -- gpg's `--fingerprint` listing, minus the usage flags we do not derive yet (Stage 8).
+    -- gpg's `--fingerprint` listing, including the usage flags taken from the self-signatures.
     let listing ← IO.FS.readFile (fixture "gpg/alice-pub.fingerprint")
-    let dropFlags (l : String) : String := (l.splitOn " [").headD l
-    checkEq "listing equals gpg --fingerprint (without usage flags)" (Dump.keyBlockLines b)
-      (((listing.splitOn "
-").filter (· ≠ "")).map dropFlags)
+    checkEq "listing equals gpg --fingerprint" (Dump.keyBlockLines b)
+      ((listing.splitOn "
+").filter (· ≠ ""))
   | .ok bs => check s!"one key block (got {bs.length})" false
   | .error e => check "alice-pub is a transferable key" false e
 

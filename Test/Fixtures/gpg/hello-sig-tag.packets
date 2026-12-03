@@ -1,0 +1,10 @@
+# off=0 ctb=88 tag=2 hlen=2 plen=147
+:signature packet: algo 22, keyid 3C72A6294B1F0DB6
+	version 4, created 1796336411, md5len 0, sigclass 0x00
+	digest algo 8, begin of digest 27 50
+	hashed subpkt 33 len 21 (issuer fpr v4 424C296C90370B2400C73EB13C72A6294B1F0DB6)
+	hashed subpkt 2 len 4 (sig created 2026-12-03)
+	hashed subpkt 20 len 28 (notation: protocol@lean-chat=v1)
+	subpkt 16 len 8 (issuer key ID 3C72A6294B1F0DB6)
+	data: [256 bits]
+	data: [256 bits]

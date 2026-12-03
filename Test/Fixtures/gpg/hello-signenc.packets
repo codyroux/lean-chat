@@ -1,5 +1,5 @@
 # off=0 ctb=84 tag=1 hlen=2 plen=94
-:pubkey enc packet: version 3, algo 18, keyid 590FBE8E7688032F
+:pubkey enc packet: version 3, algo 18, keyid 488F904323318267
 	data: [263 bits]
 	data: [392 bits]
 # off=96 ctb=d2 tag=18 hlen=3 plen=200 new-ctb

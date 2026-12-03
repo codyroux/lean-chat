@@ -24,7 +24,8 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S05 Block-cipher modes in Lean | ✅ done | CFB-128 + SEIPDv1 framing, AES-KW + PKCS#5, constant-time compare, all with inverse proofs (CFB's needs no contract). Match OpenSSL and RFC 3394 |
 | S06 Packet framing, MPIs, OIDs, packet dump | ✅ done | Both header formats, all length forms incl. partial chunks; `pgp-dump` header lines identical to `gpg --list-packets` on every fixture; packet-stream, MPI and OID roundtrip proofs |
 | S07 Public key packets & fingerprints | ✅ done | Profile keys (EdDSALegacy, ECDH Cv25519 + KDF) parsed fail-closed; fingerprints, key IDs and `--list-packets` key details identical to gpg's; RFC 9580 §A.1 sample key; parse/encode proofs (a parsed key re-encodes to its input, so its fingerprint is that of the input) |
-| S08 Signatures (parse, hash, verify) | next | |
+| S08 Signatures (parse, hash, verify) | ✅ done | Subpackets (hashed/unhashed, critical, notations, chat tag), hashing for document, certification and subkey-binding signatures, EdDSALegacy sign and verify. gpg's self-signatures, detached, inline and text-mode signatures verify; signature listings identical to gpg's; RFC 9580 §A.2 passes; bit-flip sweep. Proofs: subpacket and signature roundtrips, canonical re-encoding, honest signatures verify (under the Ed25519 contract) |
+| S09 Key generation & transferable keys | next | |
 
 ---
 
@@ -532,6 +533,8 @@ commands that show progress.
   - no pruning.
 - CLI: `keygen`, `whoami`, `export-key`, `contact add <name> <key.asc> --fingerprint <fpr>`,
   `seal <name>`, `open <file>`.
+- Key import (`contact add`) requires valid self-signatures (S08) and enforces key and signature
+  expiration times, which S08 parses but does not yet check.
 - Tests:
   - opening the same file twice shows the message once, then reports a replay;
   - fault injection: a simulated crash at each step of `accept` never leaves a state that would accept

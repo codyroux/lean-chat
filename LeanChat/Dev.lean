@@ -236,8 +236,53 @@ def pgpDump (args : List String) : IO UInt32 := do
           | .ok blocks =>
             for b in blocks do
               for l in Dump.keyBlockLines b do IO.println l
+              IO.println "self-signatures:"
+              for l in Dump.selfSignatureLines b do IO.println l
               IO.println ""
           | .error e => IO.println s!"not a lean-chat public key: {e}"
+
+/-- The packets of a file given as binary or armored OpenPGP data. -/
+def readPackets (file : String) : IO (List Packet) := do
+  let data ← match Dump.binaryOrArmored (← IO.FS.readBinFile file) with
+    | .ok d => pure d
+    | .error e => throw (IO.userError s!"{file}: {e}")
+  match parsePackets (Bytes.toList data) with
+  | .ok infos => pure (infos.map (·.packet))
+  | .error e => throw (IO.userError s!"{file}: malformed packet stream {e}")
+
+/-- `pgp-verify KEY SIGNATURE [FILE]`: check a detached signature made by KEY's primary key. -/
+def pgpVerify (args : List String) : IO UInt32 := do
+  match args with
+  | keyFile :: sigFile :: rest =>
+    if rest.length > 1 then
+      IO.eprintln "usage: lean-chat dev pgp-verify KEY SIGNATURE [FILE]"; return 2
+    try
+      let blocks ← match keyBlocks (← readPackets keyFile) with
+        | .ok bs => pure bs
+        | .error e => throw (IO.userError s!"{keyFile}: not a lean-chat public key: {e}")
+      let [b] := blocks | throw (IO.userError s!"{keyFile}: expected one key, found {blocks.length}")
+      if !(userIdReports b).any (·.result matches .ok ()) then
+        throw (IO.userError s!"{keyFile}: no user ID self-signature verifies")
+      let sigPacket ← match (← readPackets sigFile).filter (·.tag == 2) with
+        | [p] => pure p
+        | ps => throw (IO.userError s!"{sigFile}: expected one signature packet, found {ps.length}")
+      let sig ← match parseSignature sigPacket.body with
+        | .ok sig => pure sig
+        | .error e => throw (IO.userError s!"{sigFile}: {e}")
+      let doc ← readInput rest.head?
+      let uid := (b.userIds.head?.map (Dump.userIdText ·.1)).getD ""
+      match verifyDocument b.primary sig (Bytes.toList doc) with
+      | .ok () =>
+        IO.println s!"Good signature from \"{uid}\""
+        IO.println s!"  key {formatFingerprint b.primary.fingerprint}"
+        IO.println s!"  {sigTypeName sig.sigType} signature, {hashAlgoName sig.hashAlgo}, made {
+          (sig.creationTime?.map Time.utcDate).getD "?"}{if sig.hasChatTag then ", lean-chat tag" else ""}"
+        return 0
+      | .error e =>
+        IO.println s!"BAD signature: {e}"
+        return 1
+    catch e => IO.eprintln s!"lean-chat dev pgp-verify: {e}"; return 2
+  | _ => IO.eprintln "usage: lean-chat dev pgp-verify KEY SIGNATURE [FILE]"; return 2
 
 def spec : Cli.Spec where
   prog := "lean-chat dev"
@@ -266,6 +311,8 @@ def spec : Cli.Spec where
       stage := 4, handler := some ed25519Verify },
     { name := "pgp-dump", summary := "list OpenPGP packets:  pgp-dump [--gpg] [FILE] (binary or armored; --gpg: gpg --list-packets format)",
       stage := 6, handler := some pgpDump },
+    { name := "pgp-verify", summary := "check a detached OpenPGP signature:  pgp-verify KEY SIGNATURE [FILE] (exit 0 good, 1 bad)",
+      stage := 8, handler := some pgpVerify },
     { name := "aes-cfb", summary := "CFB-128:  aes-cfb encrypt|decrypt KEY_HEX IV_HEX [FILE] [-o OUT]",
       stage := 5, handler := some aesCfb },
     { name := "aes-kw", summary := "RFC 3394 key wrap:  aes-kw wrap|unwrap KEK_HEX DATA_HEX", stage := 5,

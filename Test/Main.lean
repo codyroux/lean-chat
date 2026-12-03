@@ -9,6 +9,7 @@ import Test.Unit.Contracts
 import Test.Vectors.Modes
 import Test.Unit.Packet
 import Test.Unit.Key
+import Test.Unit.Signature
 
 /-!
 # `lake test` driver
@@ -53,6 +54,11 @@ def allSuites : List Suite := [
   LeanChat.Test.Unit.Key.rfcSuite,
   LeanChat.Test.Unit.Key.rejectSuite,
   LeanChat.Test.Unit.Key.roundtripSuite,
+  LeanChat.Test.Unit.Signature.gpgSuite,
+  LeanChat.Test.Unit.Signature.verifySuite,
+  LeanChat.Test.Unit.Signature.bitFlipSuite,
+  LeanChat.Test.Unit.Signature.rfcSuite,
+  LeanChat.Test.Unit.Signature.signSuite,
   LeanChat.Test.Unit.Packet.mpiSuite
 ]
 

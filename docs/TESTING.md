@@ -50,10 +50,15 @@ and append it to `allSuites`.
 | `packet-headers` | `Test/Unit/Packet.lean` | Legacy 1/2/4-octet and indeterminate lengths; partial chunks; rejection of short first chunks, partial lengths on non-data packets, bit 7 clear, tag 0, truncation; error positions |
 | `packet-serialize` | `Test/Unit/Packet.lean` | Header sizes at the length boundaries (191/192, 8383/8384); roundtrips |
 | `mpi-oid` | `Test/Unit/Packet.lean` | MPI encoding, leading-zero and bit-count rejection; OID names and dotted form; the real key material in Alice's gpg key |
-| `keys-vs-gpg` | `Test/Unit/Key.lean` | gpg's `--list-packets` detail lines for every key, subkey and user ID packet equal ours; fingerprints, key IDs, algorithms and creation times equal gpg's `--with-colons` listing; our key listing equals gpg's `--fingerprint` output (apart from usage flags, which need Stage 8) |
+| `keys-vs-gpg` | `Test/Unit/Key.lean` | gpg's `--list-packets` detail lines for every key, subkey and user ID packet equal ours; fingerprints, key IDs, algorithms and creation times equal gpg's `--with-colons` listing; our key listing, including usage flags, equals gpg's `--fingerprint` output |
 | `keys-rfc9580` | `Test/Unit/Key.lean` | RFC 9580 §A.1 sample Ed25519Legacy key: fingerprint, key ID, date, point; re-encodes to the packet body |
 | `keys-reject` | `Test/Unit/Key.lean` | Other versions, algorithms (RSA, v6 Ed25519), curves, point shapes and KDF choices; truncation and trailing bytes; packet orders that are not a transferable public key |
 | `keys-roundtrip` | `Test/Unit/Key.lean` | Encode/parse roundtrip on generated keys; our encoding equals a hand-built body; UTC date conversion |
+| `sigs-vs-gpg` | `Test/Unit/Signature.lean` | gpg's `--list-packets` lines for every signature in the fixtures (7) equal ours, including hashed and critical notations |
+| `sigs-verify` | `Test/Unit/Signature.lean` | gpg's self-signatures, detached, inline-signed and text-mode signatures verify (text over LF and CRLF); the chat tag is detected; changed data, the wrong key, an encryption key, a critical unknown notation and a certification used as a document signature are rejected |
+| `sigs-bitflip` | `Test/Unit/Signature.lean` | All 936 single-bit changes of a gpg signature packet: every accepted one lies in the unhashed area (which no signature covers) and leaves all signed parts unchanged |
+| `sigs-rfc9580` | `Test/Unit/Signature.lean` | RFC 9580 §A.2: hash input, digest, r and s of the sample signature; it verifies, and fails on other data |
+| `sigs-sign` | `Test/Unit/Signature.lean` | Our signatures (SHA-256, SHA-512) verify and roundtrip; only the hashed area counts (moving the tag to the unhashed area drops it, unhashed additions are not signed); critical unknown subpackets, missing creation times and non-canonical lengths are rejected; subpacket length boundaries; notations |
 
 Proofs checked by `lake build` (not runtime tests): `Hex.decode_encode`, `Base64.decode_encode`,
 `BigEndian.decode_encode`, `BigEndian.decodeList_encodeList` and `BigEndian.encodeList_decodeList`.
@@ -77,6 +82,14 @@ back from its encoding), `OpenPGP.serialize_of_parsePublicKey` (a parsed key re-
 input), `OpenPGP.fingerprint_of_parsePublicKey` (so its fingerprint is the fingerprint of the bytes it
 was parsed from) and `OpenPGP.serialize_injective`.
 
+Stage 8 adds:
+- **Unconditional:** `OpenPGP.subLength_encodeSubLength`, `OpenPGP.parseSubpackets_encodeSubpackets`,
+  `OpenPGP.parseSignature_serialize` and `OpenPGP.serialize_of_parseSignature` (a parsed signature
+  re-encodes to exactly its input, so the hashed area we hash is the one received);
+  `OpenPGP.padLeft_stripZeros`.
+- **Under the contracts:** `OpenPGP.verifyCrypto_sign` (a signature made by `sign` passes the
+  cryptographic check under the signer's public key).
+
 The test vectors for RFC 7748, RFC 8032 and RFC 3394 are in `Test/Vectors/RfcData.lean` and
 `Test/Vectors/KeyWrapData.lean`. They were extracted mechanically from the RFC texts rather than typed in.
 
@@ -89,6 +102,10 @@ lines of the packets we decode so far (keys, subkeys, user IDs).
 F=Test/Fixtures/gpg/big-enc.gpg
 diff <(lake exe lean-chat dev pgp-dump --gpg $F) <(gpg --list-packets --list-only $F | grep '^# off=')
 lake exe lean-chat dev pgp-dump $F          # readable listing (also accepts armored input)
+
+# Signatures: our verdict, and gpg's listing next to ours
+lake exe lean-chat dev pgp-verify Test/Fixtures/gpg/alice-pub.asc Test/Fixtures/gpg/hello-sig.asc Test/Fixtures/gpg/hello.txt
+diff <(lake exe lean-chat dev pgp-dump --gpg Test/Fixtures/gpg/hello-sig-tag.gpg) Test/Fixtures/gpg/hello-sig-tag.packets
 
 # Keys: fingerprints as gpg shows them (use a temporary GNUPGHOME, see Fixtures below)
 K=Test/Fixtures/gpg/alice-pub.asc
@@ -116,7 +133,8 @@ openssl pkeyutl -verify -pubin -inkey pub.der -keyform DER -rawin -in msg.txt -s
 throwaway `GNUPGHOME` and a test-only identity, `alice@example.org`, with no passphrase. Only her
 *public* key is exported. The fixtures are:
 - her public key;
-- a signed message and a detached signature;
+- a signed message and detached signatures: binary, text-mode, with the lean-chat notation, and with a
+  critical notation lean-chat does not know;
 - messages encrypted to her (`hello-enc`), signed and encrypted (`hello-signenc`), and a 21 KB
   message gpg streams with partial lengths (`big-enc`);
 - for each binary file, `gpg --list-packets` output (`*.packets`);

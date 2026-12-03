@@ -8,6 +8,9 @@
 #   alice-pub        transferable public key: Ed25519 primary (sign, certify) + Cv25519 subkey (encrypt)
 #   hello-signed     inline-signed message of hello.txt (no compression)
 #   hello-sig        detached signature of hello.txt
+#   hello-sig-text   detached text-mode signature (type 0x01: line endings hashed as CRLF)
+#   hello-sig-tag    detached signature carrying the lean-chat notation protocol@lean-chat=v1
+#   hello-sig-crit   detached signature carrying a critical notation lean-chat does not know
 # and, binary only (encrypted from a pipe):
 #   hello-enc        hello.txt encrypted to alice (no compression)
 #   hello-signenc    hello.txt signed by alice and encrypted to her (no compression)
@@ -42,9 +45,14 @@ gpg_ --export "$fpr" > alice-pub.gpg
 
 gpg_ --armor -z 0 --local-user "$fpr" --output hello-signed.asc --sign hello.txt
 gpg_ --armor --local-user "$fpr" --output hello-sig.asc --detach-sign hello.txt
+gpg_ --armor --textmode --local-user "$fpr" --output hello-sig-text.asc --detach-sign hello.txt
+gpg_ --armor --sig-notation protocol@lean-chat=v1 --local-user "$fpr" --output hello-sig-tag.asc \
+  --detach-sign hello.txt
+gpg_ --armor --sig-notation '!critical@example.org=yes' --local-user "$fpr" --output hello-sig-crit.asc \
+  --detach-sign hello.txt
 
 # Binary forms of the armored messages, as gpg itself decodes them.
-for f in hello-signed hello-sig; do
+for f in hello-signed hello-sig hello-sig-text hello-sig-tag hello-sig-crit; do
   gpg_ --output "$f.gpg" --dearmor "$f.asc"
 done
 
