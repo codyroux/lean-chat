@@ -29,6 +29,10 @@ theorem size_eq_length (b : ByteArray) : b.size = (toList b).length := by
 /-- The UTF-8 encoding of a string (for ASCII strings: one byte per character). -/
 @[inline] def ofString (s : String) : ByteArray := s.toUTF8
 
+/-- `UInt8.ofNat` then `toNat` is the identity below 256. -/
+theorem toNat_ofNat_of_lt {n : Nat} (h : n < 256) : (UInt8.ofNat n).toNat = n :=
+  UInt8.toNat_ofNat_of_lt' h
+
 /-! ## XOR -/
 
 /-- Bytewise XOR, truncated to the shorter list. -/

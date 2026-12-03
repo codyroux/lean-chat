@@ -22,7 +22,8 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S03 C build pipeline + first primitive | ✅ done | Monocypher 4.0.3 + BearSSL 0.6 vendored with verified hashes; compiled freestanding with the bundled clang (`c/VENDORED.md`); `dev sha256` matches `sha256sum` |
 | S04 All primitives + trust boundary tooling | ✅ done | **M1 reached:** every primitive passes official vectors, and Ed25519/X25519 agree with OpenSSL both ways. Contracts stated and used in proofs. `trust-report` lists externs and stated assumptions. OS CSPRNG bound directly (see §4) |
 | S05 Block-cipher modes in Lean | ✅ done | CFB-128 + SEIPDv1 framing, AES-KW + PKCS#5, constant-time compare, all with inverse proofs (CFB's needs no contract). Match OpenSSL and RFC 3394 |
-| S06 Packet framing, MPIs, OIDs, packet dump | next | |
+| S06 Packet framing, MPIs, OIDs, packet dump | ✅ done | Both header formats, all length forms incl. partial chunks; `pgp-dump --gpg-headers` identical to `gpg --list-packets` on every fixture; packet-stream, MPI and OID roundtrip proofs |
+| S07 Public key packets & fingerprints | next | |
 
 ---
 

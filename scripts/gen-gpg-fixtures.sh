@@ -8,7 +8,13 @@
 #   alice-pub        transferable public key: Ed25519 primary (sign, certify) + Cv25519 subkey (encrypt)
 #   hello-signed     inline-signed message of hello.txt (no compression)
 #   hello-sig        detached signature of hello.txt
-# plus hello.txt and alice-fpr.txt (primary fingerprint, uppercase hex).
+# and, binary only (encrypted from a pipe):
+#   hello-enc        hello.txt encrypted to alice (no compression)
+#   hello-signenc    hello.txt signed by alice and encrypted to her (no compression)
+#   big-enc          about 20 KB encrypted to alice: large enough that gpg streams it with partial
+#                    body lengths
+# plus hello.txt, alice-fpr.txt (primary fingerprint, uppercase hex), and for every .gpg file a
+# <name>.packets file holding `gpg --list-packets` output, which the tests compare with our parser.
 #
 # Usage: bash scripts/gen-gpg-fixtures.sh
 set -euo pipefail
@@ -38,6 +44,17 @@ gpg_ --armor --local-user "$fpr" --output hello-sig.asc --detach-sign hello.txt
 # Binary forms of the armored messages, as gpg itself decodes them.
 for f in hello-signed hello-sig; do
   gpg_ --output "$f.gpg" --dearmor "$f.asc"
+done
+
+enc() { gpg_ -z 0 --trust-model always --recipient "$fpr" "$@"; }
+enc --encrypt < hello.txt > hello-enc.gpg
+enc --local-user "$fpr" --sign --encrypt < hello.txt > hello-signenc.gpg
+for _ in $(seq 1 700); do printf 'lean-chat streaming test line\n'; done | enc --encrypt > big-enc.gpg
+
+# gpg's own view of each packet stream. Decryption is not attempted (--list-only), so the encrypted
+# fixtures list only their outer packets. The tests compare only the "# off=..." header lines.
+for f in *.gpg; do
+  gpg --batch --list-only --list-packets "$f" > "${f%.gpg}.packets" 2>/dev/null || true
 done
 
 echo "fixtures written to $out (primary fingerprint $fpr)"

@@ -1,0 +1,9 @@
+# off=0 ctb=88 tag=2 hlen=2 plen=117
+:signature packet: algo 22, keyid 267C380801A6D33E
+	version 4, created 1796318348, md5len 0, sigclass 0x00
+	digest algo 8, begin of digest 54 0b
+	hashed subpkt 33 len 21 (issuer fpr v4 1E28B469CF9F85574FB4B35F267C380801A6D33E)
+	hashed subpkt 2 len 4 (sig created 2026-12-03)
+	subpkt 16 len 8 (issuer key ID 267C380801A6D33E)
+	data: [254 bits]
+	data: [256 bits]

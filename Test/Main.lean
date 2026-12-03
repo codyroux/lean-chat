@@ -7,6 +7,7 @@ import Test.Vectors.Hash
 import Test.Vectors.Primitives
 import Test.Unit.Contracts
 import Test.Vectors.Modes
+import Test.Unit.Packet
 
 /-!
 # `lake test` driver
@@ -43,7 +44,11 @@ def allSuites : List Suite := [
   LeanChat.Test.Vectors.Modes.cfbSuite,
   LeanChat.Test.Vectors.Modes.openpgpCfbSuite,
   LeanChat.Test.Vectors.Modes.kwSuite,
-  LeanChat.Test.Vectors.Modes.pkcs5Suite
+  LeanChat.Test.Vectors.Modes.pkcs5Suite,
+  LeanChat.Test.Unit.Packet.gpgSuite,
+  LeanChat.Test.Unit.Packet.headerSuite,
+  LeanChat.Test.Unit.Packet.serializeSuite,
+  LeanChat.Test.Unit.Packet.mpiSuite
 ]
 
 def main (args : List String) : IO UInt32 :=

@@ -14,6 +14,10 @@ import LeanChat.Util.BigEndian
 import LeanChat.Util.Base64
 import LeanChat.Util.Crc24
 import LeanChat.OpenPGP.Armor
+import LeanChat.OpenPGP.Parser
+import LeanChat.OpenPGP.Packet
+import LeanChat.OpenPGP.Mpi
+import LeanChat.OpenPGP.Dump
 import LeanChat.Dev
 
 /-!
@@ -30,5 +34,7 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
 * `LeanChat.Crypto.*` — typed wrappers: hashes, AES, X25519/Ed25519, OS randomness; CFB mode and
   AES Key Wrap written in Lean (with inverse proofs).
 * `LeanChat.OpenPGP.Armor` — ASCII armor.
+* `LeanChat.OpenPGP.{Parser,Packet,Mpi,Dump}` — binary parser, packet framing, MPIs/OIDs (with
+  roundtrip proofs), packet listings.
 * `LeanChat.Dev` — `lean-chat dev` developer tools.
 -/

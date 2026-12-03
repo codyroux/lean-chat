@@ -9,6 +9,7 @@ import LeanChat.Crypto.Curve25519
 import LeanChat.Crypto.Random
 import LeanChat.Crypto.Cfb
 import LeanChat.Crypto.KeyWrap
+import LeanChat.OpenPGP.Dump
 
 /-!
 # `lean-chat dev` — developer tools
@@ -209,6 +210,23 @@ def aesKw (args : List String) : IO UInt32 :=
     | some r => printHex r
     | none => throw (IO.userError s!"{mode} failed (malformed input, bad length, or integrity check failed)")
 
+def pgpDump (args : List String) : IO UInt32 := do
+  let gpgStyle := args.contains "--gpg-headers"
+  let args := args.filter (· != "--gpg-headers")
+  withArgs "pgp-dump" 1 args fun a => do
+    let raw ← readInput a.positional.head?
+    let data ← match Dump.binaryOrArmored raw with
+      | .ok d => pure d
+      | .error e => throw (IO.userError e)
+    match parsePackets (Bytes.toList data) with
+    | .error e => throw (IO.userError s!"malformed packet stream {e}")
+    | .ok infos =>
+      if gpgStyle then
+        for i in infos do IO.println (Dump.gpgHeaderLine i)
+      else
+        IO.println s!"{infos.length} packets, {data.size} bytes"
+        for i in infos do IO.println (Dump.describe i)
+
 def spec : Cli.Spec where
   prog := "lean-chat dev"
   summary := "developer tools; FILE defaults to stdin, -o FILE redirects output"
@@ -234,6 +252,8 @@ def spec : Cli.Spec where
       handler := some ed25519Sign },
     { name := "ed25519-verify", summary := "verify:  ed25519-verify PUBLIC_HEX SIGNATURE_HEX [FILE]",
       stage := 4, handler := some ed25519Verify },
+    { name := "pgp-dump", summary := "list OpenPGP packets:  pgp-dump [--gpg-headers] [FILE] (binary or armored)",
+      stage := 6, handler := some pgpDump },
     { name := "aes-cfb", summary := "CFB-128:  aes-cfb encrypt|decrypt KEY_HEX IV_HEX [FILE] [-o OUT]",
       stage := 5, handler := some aesCfb },
     { name := "aes-kw", summary := "RFC 3394 key wrap:  aes-kw wrap|unwrap KEK_HEX DATA_HEX", stage := 5,

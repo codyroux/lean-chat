@@ -46,6 +46,10 @@ and append it to `allSuites`.
 | `cfb-openpgp` | `Test/Vectors/Modes.lean` | SEIPDv1 framing: prefix structure, roundtrip, too-short input rejected |
 | `aes-keywrap` | `Test/Vectors/Modes.lean` | RFC 3394 §4.1–4.6 wrap and unwrap; every single-byte change, truncation, extension and wrong key is rejected |
 | `pkcs5` | `Test/Vectors/Modes.lean` | Padding lengths and values; unpad ∘ pad = id; malformed padding rejected |
+| `packets-vs-gpg` | `Test/Unit/Packet.lean` | For every gpg fixture, our packet headers equal `gpg --list-packets` line for line, including a message gpg streamed in partial chunks |
+| `packet-headers` | `Test/Unit/Packet.lean` | Legacy 1/2/4-octet and indeterminate lengths; partial chunks; rejection of short first chunks, partial lengths on non-data packets, bit 7 clear, tag 0, truncation; error positions |
+| `packet-serialize` | `Test/Unit/Packet.lean` | Header sizes at the length boundaries (191/192, 8383/8384); roundtrips |
+| `mpi-oid` | `Test/Unit/Packet.lean` | MPI encoding, leading-zero and bit-count rejection; OID names and dotted form; the real key material in Alice's gpg key |
 
 Proofs checked by `lake build` (not runtime tests): `Hex.decode_encode`, `Base64.decode_encode`,
 `BigEndian.decode_encode`, `BigEndian.decodeList_encodeList` and `BigEndian.encodeList_decodeList`.
@@ -60,8 +64,20 @@ Stage 5 adds:
 - **Under the contracts:** `Cfb.encryptList_isSome` (encryption never fails), and
   `KeyWrap.unwrapList_wrapList` and `KeyWrap.unwrap_wrap` (unwrapping inverts wrapping).
 
+Stage 6 adds codec proofs, all unconditional: `OpenPGP.newLength_encodeNewLength`,
+`OpenPGP.packet_serialize`, `OpenPGP.parsePackets_serializeAll` (parsing a serialized packet sequence
+gives it back), `OpenPGP.mpi_encodeMpi` and `OpenPGP.oid_encodeOid`.
+
 The test vectors for RFC 7748, RFC 8032 and RFC 3394 are in `Test/Vectors/RfcData.lean` and
 `Test/Vectors/KeyWrapData.lean`. They were extracted mechanically from the RFC texts rather than typed in.
+
+## Comparing packet parsing with gpg by hand
+
+```bash
+F=Test/Fixtures/gpg/big-enc.gpg
+diff <(lake exe lean-chat dev pgp-dump --gpg-headers $F) <(gpg --list-packets --list-only $F | grep '^# off=')
+lake exe lean-chat dev pgp-dump $F          # readable listing (also accepts armored input)
+```
 
 ## Cross-checking against OpenSSL by hand
 
@@ -81,7 +97,12 @@ openssl pkeyutl -verify -pubin -inkey pub.der -keyform DER -rawin -in msg.txt -s
 
 `Test/Fixtures/gpg/` holds GnuPG output, made by `bash scripts/gen-gpg-fixtures.sh`. The script uses a
 throwaway `GNUPGHOME` and a test-only identity, `alice@example.org`, with no passphrase. Only her
-*public* key is exported. Regenerating the fixtures creates a new key, so expected fingerprints in later
+*public* key is exported. The fixtures are:
+- her public key;
+- a signed message and a detached signature;
+- messages encrypted to her (`hello-enc`), signed and encrypted (`hello-signenc`), and a 21 KB
+  message gpg streams with partial lengths (`big-enc`);
+- for each binary file, `gpg --list-packets` output (`*.packets`). Regenerating the fixtures creates a new key, so expected fingerprints in later
 tests come from `alice-fpr.txt`, never from literals.
 
 `.gitattributes` marks `Test/Fixtures/**` as `-text`, so Git never changes line endings in them.
