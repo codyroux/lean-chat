@@ -11,18 +11,17 @@ listed here. Each one has a formal counterpart in `LeanChat/Trust/` (see `docs/P
 
 ## Status
 
-Stage 1: the audit exists and passes, and the register is empty. The library has no trust-boundary
-declarations yet.
-
 | Assumption | Lean name | Kind | Introduced | Justification |
 |---|---|---|---|---|
-| — | — | — | — | — |
+| `lc_sha256` computes SHA-256 using BearSSL 0.6 | `LeanChat.Trust.FFI.sha256` | `@[extern]` | Stage 3 | FIPS 180-4 vectors (`Test/Vectors/Hash.lean`); vendored source verified against the upstream archive (`c/VENDORED.md`) |
+
+`lake exe trust-report` lists exactly these declarations.
 
 ## Planned entries
 
 | Assumption | Lean name | Stage |
 |---|---|---|
-| Hash, AES, X25519 and Ed25519 bindings call the vendored C correctly | `LeanChat.Trust.FFI.*` | 3–4 |
+| SHA-1, SHA-512, AES, X25519 and Ed25519 bindings call the vendored C correctly | `LeanChat.Trust.FFI.*` | 4 |
 | Functional contracts of the primitives (AES inverse, Ed25519 correctness, X25519 agreement, output sizes) | `LeanChat.Trust.Contracts.*` | 4 |
 | OS randomness is fresh and unpredictable | `LeanChat.Trust.Environment.rngFresh` | 4 |
 | Pinned contact keys are genuine | `LeanChat.Trust.Environment.keyBinding` | 18 |
@@ -36,4 +35,6 @@ declarations yet.
 
 - The Lean kernel, the Lean compiler and runtime (including libuv and `IO.getRandomBytes`), and `Std`.
 - The clang/lld bundled with the Lean toolchain.
+- The vendored C libraries themselves (Monocypher 4.0.3, BearSSL 0.6), compiled as described in
+  `c/VENDORED.md`, and the five libc functions declared in `c/include/string.h`.
 - The operating system.

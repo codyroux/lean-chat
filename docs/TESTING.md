@@ -33,6 +33,7 @@ and append it to `allSuites`.
 | `armor-gpg` | `Test/Unit/Armor.lean` | Our decoding equals gpg's binary, and our encoding equals gpg's armor byte for byte, for a key, a signed message and a detached signature |
 | `armor-robustness` | `Test/Unit/Armor.lean` | CRLF, trailing spaces, surrounding text, missing checksum, headers; roundtrip for every armor type |
 | `armor-rejection` | `Test/Unit/Armor.lean` | A changed body character, wrong or malformed checksums, mismatched or missing END lines, unknown types, a missing blank line, non-base64 characters |
+| `sha256` | `Test/Vectors/Hash.lean` | FIPS 180-4 example values (including multi-block and one-million-`a`), output length, inputs left unmodified |
 
 Proofs checked by `lake build` (not runtime tests): `Hex.decode_encode`, `Base64.decode_encode`,
 `BigEndian.decode_encode`, `BigEndian.decodeList_encodeList` and `BigEndian.encodeList_decodeList`.

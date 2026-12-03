@@ -1,3 +1,10 @@
 # Test fixtures are compared byte-for-byte (and signed data must not change), so never convert
 # their line endings on checkout, whatever core.autocrlf says.
 Test/Fixtures/** -text
+
+# Vendored C must stay byte-identical to the upstream archives, so that
+# `sha256sum -c c/vendor/MANIFEST.sha256` keeps verifying it.
+c/vendor/** -text
+
+# Shell scripts must keep LF line endings to run under bash, also on Windows checkouts.
+*.sh text eol=lf

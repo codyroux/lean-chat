@@ -3,6 +3,7 @@ import Test.Unit.Cli
 import Test.Unit.TrustBoundary
 import Test.Unit.Encoding
 import Test.Unit.Armor
+import Test.Vectors.Hash
 
 /-!
 # `lake test` driver
@@ -26,7 +27,8 @@ def allSuites : List Suite := [
   LeanChat.Test.Unit.Encoding.ctEqSuite,
   LeanChat.Test.Unit.Armor.gpgSuite,
   LeanChat.Test.Unit.Armor.robustnessSuite,
-  LeanChat.Test.Unit.Armor.rejectionSuite
+  LeanChat.Test.Unit.Armor.rejectionSuite,
+  LeanChat.Test.Vectors.Hash.sha256Suite
 ]
 
 def main (args : List String) : IO UInt32 :=

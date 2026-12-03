@@ -4,6 +4,7 @@ import LeanChat.Util.Base64
 import LeanChat.Util.BigEndian
 import LeanChat.Util.Crc24
 import LeanChat.OpenPGP.Armor
+import LeanChat.Crypto.Hash
 
 /-!
 # `lean-chat dev` — developer tools
@@ -11,7 +12,7 @@ import LeanChat.OpenPGP.Armor
 Small commands for inspecting data while building the system. Each reads a file, or stdin when no file
 is given (or the file is `-`). Binary output goes to stdout or to `-o FILE`.
 
-Later stages add more (`sha256`, `pgp-dump`, ...).
+Later stages add more (`pgp-dump`, ...).
 -/
 
 namespace LeanChat.Dev
@@ -110,6 +111,12 @@ def crc24 (args : List String) : IO UInt32 :=
     let crc := Crc24.compute data
     writeOutput a.output (Hex.encode (BigEndian.encode 3 crc.toNat) ++ "\n").toUTF8
 
+def sha256 (args : List String) : IO UInt32 :=
+  withArgs "sha256" 1 args fun a => do
+    let data ← readInput a.positional.head?
+    writeOutput a.output (Hex.encode (Crypto.Hash.sha256 data) ++ "
+").toUTF8
+
 def spec : Cli.Spec where
   prog := "lean-chat dev"
   summary := "developer tools; FILE defaults to stdin, -o FILE redirects output"
@@ -120,7 +127,9 @@ def spec : Cli.Spec where
       stage := 2, handler := some armor },
     { name := "hex", summary := "print bytes as lowercase hex:  hex [FILE]", stage := 2, handler := some hex },
     { name := "base64", summary := "print bytes as base64:  base64 [FILE]", stage := 2, handler := some base64 },
-    { name := "crc24", summary := "print the OpenPGP CRC-24:  crc24 [FILE]", stage := 2, handler := some crc24 }
+    { name := "crc24", summary := "print the OpenPGP CRC-24:  crc24 [FILE]", stage := 2, handler := some crc24 },
+    { name := "sha256", summary := "print the SHA-256 (via BearSSL):  sha256 [FILE]", stage := 3,
+      handler := some sha256 }
   ]
 
 def run (args : List String) : IO UInt32 := Cli.run spec args

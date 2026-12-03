@@ -19,7 +19,8 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 |---|---|---|
 | S01 Project skeleton & CI | ✅ done | The trust-boundary audit already enforces rules 1–3 of §6.4 and is tested against a violation fixture |
 | S02 Bytes, encodings, ASCII armor | ✅ done | `dev dearmor` and `dev armor` match gpg in both directions; roundtrip proofs for hex, base64 and big-endian |
-| S03 C build pipeline + first primitive | next | |
+| S03 C build pipeline + first primitive | ✅ done | Monocypher 4.0.3 + BearSSL 0.6 vendored with verified hashes; compiled freestanding with the bundled clang (`c/VENDORED.md`); `dev sha256` matches `sha256sum` |
+| S04 All primitives + trust boundary tooling | next | |
 
 ---
 
@@ -185,8 +186,11 @@ lean-toolchain
 c/
   vendor/monocypher/          -- pinned release, unmodified
   vendor/bearssl/             -- pinned release, unmodified
-  VENDORED.md                 -- upstream URL, version, SHA-256 of each release archive
+  vendor/MANIFEST.sha256      -- SHA-256 of every vendored file
+  VENDORED.md                 -- versions, archive hashes and how they were checked, build configuration
+  include/string.h            -- freestanding libc shim: the C code's entire libc surface
   shim/lc_crypto.c            -- ByteArray <-> C wrappers for primitives (thin, no logic)
+  shim/bearssl_portable.c     -- replaces BearSSL's hardware-specific files (intrinsics unavailable)
   shim/lc_tls.c               -- BearSSL engine wrappers (Stage 20)
 LeanChat/
   Trust/                      -- ★ THE trust boundary: every external assumption lives here
@@ -212,6 +216,8 @@ TrustReport.lean              -- `trust-report` exe: audits the trust boundary +
 Audit/TrustBoundary.lean      -- the audit logic (shared by trust-report and the tests)
 Test/                         -- `lake test` driver: Framework, Unit/, Vectors/, Protocol/, E2E/,
                               --   Fixtures/ (deliberately bad modules the audit must catch)
+scripts/vendor-c.sh           -- re-vendor the C libraries from pinned, verified archives
+scripts/gen-gpg-fixtures.sh   -- regenerate the GnuPG test fixtures
 scripts/interop-gpg.sh        -- gpg interop matrix (isolated GNUPGHOME)
 scripts/gen-dev-cert.sh       -- self-signed dev TLS cert via openssl CLI
 docs/  PLAN.md BUILD.md TESTING.md THREAT_MODEL.md ASSUMPTIONS.md SECURITY_PROOF.md
