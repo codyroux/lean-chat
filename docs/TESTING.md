@@ -34,9 +34,36 @@ and append it to `allSuites`.
 | `armor-robustness` | `Test/Unit/Armor.lean` | CRLF, trailing spaces, surrounding text, missing checksum, headers; roundtrip for every armor type |
 | `armor-rejection` | `Test/Unit/Armor.lean` | A changed body character, wrong or malformed checksums, mismatched or missing END lines, unknown types, a missing blank line, non-base64 characters |
 | `sha256` | `Test/Vectors/Hash.lean` | FIPS 180-4 example values (including multi-block and one-million-`a`), output length, inputs left unmodified |
+| `sha1/sha512` | `Test/Vectors/Primitives.lean` | FIPS 180-4 example values, cross-checked with `sha1sum`/`sha512sum` |
+| `aes` | `Test/Vectors/Primitives.lean` | FIPS 197 C.1–C.3 (AES-128/192/256), encryption and decryption; invalid key lengths rejected |
+| `x25519` | `Test/Vectors/Primitives.lean` | RFC 7748 §5.2 (incl. 1 and 1,000 iterations) and §6.1; all-zero shared secret rejected |
+| `ed25519` | `Test/Vectors/Primitives.lean` | RFC 8032 §7.1, all five vectors (public key, signature, verification); altered message/signature/key rejected |
+| `contracts` | `Test/Unit/Contracts.lean` | Every contract in `LeanChat.Trust.Contracts`, on random inputs (check names = contract names) |
+| `c-guards` | `Test/Unit/Contracts.lean` | Wrong input lengths give empty results or `false` from C, never a crash |
+| `borrowing` | `Test/Unit/Contracts.lean` | C functions never modify their inputs. The test was checked against a shim that wipes the seed (it fails) |
+| `random` | `Test/Unit/Contracts.lean` | OS randomness: sizes, multiple OS calls, distinct draws, bit balance, size limit |
 
 Proofs checked by `lake build` (not runtime tests): `Hex.decode_encode`, `Base64.decode_encode`,
 `BigEndian.decode_encode`, `BigEndian.decodeList_encodeList` and `BigEndian.encodeList_decodeList`.
+The following hold under the contracts, taken as a hypothesis: `Aes.decryptBlock_encryptBlock`,
+`Aes.encryptBlock_decryptBlock`, `X25519.agree` and `Ed25519.verify_sign`.
+
+The test vectors for RFC 7748 and RFC 8032 are in `Test/Vectors/RfcData.lean`. They were extracted
+mechanically from the RFC texts rather than typed in.
+
+## Cross-checking against OpenSSL by hand
+
+The `dev` commands expose the primitives, so an independent implementation can check them. With the
+`openssl` CLI (3.x):
+
+```bash
+eval $(lake exe lean-chat dev ed25519-keygen | awk '{print toupper($1)"="$2}')   # SEED=..., PUBLIC=...
+printf '302e020100300506032b657004220420%s' $SEED | xxd -r -p > ed.der             # PKCS#8 wrapping
+openssl pkey -inform DER -in ed.der -pubout -outform DER | tail -c 32 | xxd -p -c 64  # = $PUBLIC
+lake exe lean-chat dev ed25519-sign $SEED msg.txt | xxd -r -p > sig.bin
+printf '302a300506032b6570032100%s' $PUBLIC | xxd -r -p > pub.der
+openssl pkeyutl -verify -pubin -inkey pub.der -keyform DER -rawin -in msg.txt -sigfile sig.bin
+```
 
 ## Fixtures
 

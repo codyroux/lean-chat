@@ -45,3 +45,28 @@ def ctEq (a b : ByteArray) : Bool := Id.run do
   return acc == 0
 
 end LeanChat.Bytes
+
+namespace LeanChat
+
+/-- A byte array of exactly `n` bytes (keys, blocks, signatures, digests of known size). -/
+abbrev BytesN (n : Nat) := { b : ByteArray // b.size = n }
+
+namespace BytesN
+
+/-- `some` iff `b` has exactly `n` bytes. -/
+def ofBytes? {n : Nat} (b : ByteArray) : Option (BytesN n) :=
+  if h : b.size = n then some ⟨b, h⟩ else none
+
+theorem ofBytes?_of_size {n : Nat} {b : ByteArray} (h : b.size = n) :
+    (ofBytes? b : Option (BytesN n)) = some ⟨b, h⟩ := by
+  simp [ofBytes?, h]
+
+theorem ofBytes?_val {n : Nat} (b : BytesN n) : (ofBytes? b.val : Option (BytesN n)) = some b :=
+  ofBytes?_of_size b.property
+
+/-- `n` zero bytes. -/
+def zero (n : Nat) : BytesN n := ⟨⟨Array.replicate n 0⟩, by simp [ByteArray.size]⟩
+
+end BytesN
+
+end LeanChat

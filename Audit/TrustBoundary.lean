@@ -12,6 +12,10 @@ Checks the rules of `docs/PLAN.md` §6.4 on a compiled library:
 3. Every declaration depends only on the standard axioms `propext`, `Classical.choice`, `Quot.sound`
    (so no `sorry`, no `native_decide`, no project axioms).
 
+It also lists the *stated assumptions*: closed `Prop`s defined under the trust prefix (contracts,
+environment assumptions). They are not violations. They are the hypotheses that theorems may take, and
+the report shows them so that the whole trusted base appears in one place.
+
 Used by the `trust-report` executable and by the test suite (`Test/Unit/TrustBoundary.lean`), which
 runs it against a fixture full of deliberate violations.
 -/
@@ -56,11 +60,17 @@ structure Violation where
   module : Name
   reason : String
 
+/-- A stated assumption: a closed `Prop` defined under the trust prefix. -/
+structure Assumption where
+  decl : Name
+  module : Name
+
 /-- Result of an audit. -/
 structure Result where
   modules : Array Name
   findings : Array Finding
   violations : Array Violation
+  assumptions : Array Assumption
 
 /-- Minimal monad giving `collectAxioms` read access to an environment. -/
 abbrev EnvM := ReaderT Environment Id
@@ -108,11 +118,16 @@ def classify (env : Environment) (n : Name) (ci : ConstantInfo) : Option Kind :=
 def scan (cfg : Config) (env : Environment) : Result := Id.run do
   let mut findings := #[]
   let mut violations := #[]
-  let consts := env.constants.map₁.toArray.qsort (fun a b => Name.quickLt a.1 b.1)
+  let mut assumptions := #[]
+  let consts := env.constants.map₁.toArray.qsort (fun a b => a.1.toString < b.1.toString)
   for (n, ci) in consts do
     let some mod := moduleOf? env n | continue
     unless cfg.root.isPrefixOf mod do continue
     if ci.isUnsafe then continue
+    -- Stated assumptions: closed Props (definitions or structures) in trust modules.
+    if cfg.trustPrefix.isPrefixOf mod && ci.type == .sort .zero &&
+        (ci matches .defnInfo _ || ci matches .inductInfo _) then
+      assumptions := assumptions.push { decl := n, module := mod }
     -- Rules 1 and 2: trust-boundary declarations.
     if let some k := classify env n ci then
       findings := findings.push { decl := n, module := mod, kind := k }
@@ -129,20 +144,33 @@ def scan (cfg : Config) (env : Environment) : Result := Id.run do
       let what := if bad.contains ``sorryAx then "uses `sorry`" else s!"depends on axioms {bad.toList}"
       violations := violations.push { decl := n, module := mod, reason := what }
   let modules := env.header.moduleNames.filter (cfg.root.isPrefixOf ·)
-  return { modules, findings, violations }
+  return { modules, findings, violations, assumptions }
 
 /-- Load the compiled library `cfg.root` (its `.olean` files must be built and on the search path). -/
 def load (cfg : Config) : IO Environment := do
   initSearchPath (← findSysroot)
   importModules #[{ module := cfg.root }] {} (trustLevel := 1024)
 
+/-- First line of a declaration's docstring, if any. -/
+def docSummary (env : Environment) (n : Name) : IO String := do
+  match ← findDocString? env n with
+  | some d => return ((d.trimAscii.toString.splitOn "\n").headD "").trimAscii.toString
+  | none => return ""
+
 /-- Human-readable report. -/
-def Result.render (cfg : Config) (r : Result) : String := Id.run do
+def Result.render (env : Environment) (cfg : Config) (r : Result) : IO String := do
   let mut out := #[s!"trust-report: audited {r.modules.size} modules under {cfg.root}", "",
     s!"Trusted declarations ({r.findings.size}):"]
   if r.findings.isEmpty then out := out.push "  (none)"
   for f in r.findings do
     out := out.push s!"  {f.kind.describe}  {f.decl}  [{f.module}]"
+  out := out.push ""
+  out := out.push s!"Stated assumptions ({r.assumptions.size}; used only as explicit hypotheses):"
+  if r.assumptions.isEmpty then out := out.push "  (none)"
+  for a in r.assumptions do
+    let doc ← docSummary env a.decl
+    let docLine := if doc.isEmpty then "" else s!"\n      {doc}"
+    out := out.push (s!"  {a.decl}  [{a.module}]" ++ docLine)
   out := out.push ""
   if r.violations.isEmpty then
     out := out.push "Violations: none"

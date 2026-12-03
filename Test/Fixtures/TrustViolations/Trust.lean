@@ -14,4 +14,10 @@ def allowedImpl (n : Nat) : Nat := n
 
 opaque allowedOpaque : Nat
 
+/-- A stated assumption: listed by the audit, not a violation. -/
+def AllowedAssumption : Prop := allowedOpaque = allowedOpaque
+
+/-- A predicate (not a closed Prop): not listed as an assumption. -/
+def NotAnAssumption (n : Nat) : Prop := n = allowedOpaque
+
 end Fixture

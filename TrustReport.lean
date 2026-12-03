@@ -11,6 +11,7 @@ in `Audit.TrustBoundary`. Exits with code 1 if there are violations, so CI fails
 
 def main : IO UInt32 := do
   let cfg : Audit.Config := { root := `LeanChat }
-  let result := Audit.scan cfg (← Audit.load cfg)
-  IO.println (result.render cfg)
+  let env ← Audit.load cfg
+  let result := Audit.scan cfg env
+  IO.println (← result.render env cfg)
   return if result.violations.isEmpty then 0 else 1

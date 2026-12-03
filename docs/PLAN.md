@@ -20,7 +20,8 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S01 Project skeleton & CI | ✅ done | The trust-boundary audit already enforces rules 1–3 of §6.4 and is tested against a violation fixture |
 | S02 Bytes, encodings, ASCII armor | ✅ done | `dev dearmor` and `dev armor` match gpg in both directions; roundtrip proofs for hex, base64 and big-endian |
 | S03 C build pipeline + first primitive | ✅ done | Monocypher 4.0.3 + BearSSL 0.6 vendored with verified hashes; compiled freestanding with the bundled clang (`c/VENDORED.md`); `dev sha256` matches `sha256sum` |
-| S04 All primitives + trust boundary tooling | next | |
+| S04 All primitives + trust boundary tooling | ✅ done | **M1 reached:** every primitive passes official vectors, and Ed25519/X25519 agree with OpenSSL both ways. Contracts stated and used in proofs. `trust-report` lists externs and stated assumptions. OS CSPRNG bound directly (see §4) |
+| S05 Block-cipher modes in Lean | next | |
 
 ---
 
@@ -236,7 +237,7 @@ docs/  PLAN.md BUILD.md TESTING.md THREAT_MODEL.md ASSUMPTIONS.md SECURITY_PROOF
 | OpenPGP CFB mode (SEIPDv1) | written by us | **Lean**, with a proof that decrypt∘encrypt = id |
 | AES Key Wrap (RFC 3394) | written by us | **Lean**, with a proof that unwrap∘wrap = some |
 | ECDH KDF (RFC 6637 §7) | written by us | **Lean** |
-| Randomness | `IO.getRandomBytes` (Lean runtime → OS CSPRNG) | Lean runtime |
+| Randomness | OS CSPRNG bound directly: `BCryptGenRandom` / `getrandom` / `getentropy`. (`IO.getRandomBytes` is documented by Lean as not necessarily cryptographically secure, so it is not used.) | C shim `lc_random.c` |
 | TLS 1.2 (HTTPS) | BearSSL engine, sans-IO, driven from Lean sockets | C engine, Lean I/O |
 | TCP, HTTP/1.1 | `Std.Async.TCP`, `Std.Http` (server, and H1 `Direction.sending` for the client) | Lean |
 
@@ -363,10 +364,10 @@ Nothing in the project uses the `axiom` keyword. Every assumption is a **named `
 | Assumption (Lean name) | Content | How it is justified |
 |---|---|---|
 | `Trust.FFI.*` | The exact list of externs and their C symbols | Trust-boundary lint |
-| `Contracts.aesInverse` | `aesDec k (aesEnc k b) = b` for 32-byte `k` and 16-byte `b` | FIPS‑197 vectors; used in the CFB/KW proofs |
-| `Contracts.ed25519Correct` | `verify (pub sk) m (sign sk m) = true` | RFC 8032 vectors |
-| `Contracts.x25519Agree` | `x25519 a (x25519 b G) = x25519 b (x25519 a G)` | RFC 7748 vectors |
-| `Contracts.hashLengths` | SHA output sizes | NIST vectors |
+| `Contracts.AesInverse`, `AesSizes` | AES decryption and encryption are inverse permutations of 16-byte blocks | FIPS‑197 vectors, random-input checks; used in the CFB/KW proofs |
+| `Contracts.Ed25519Correct`, `Ed25519Sizes` | `verify (pub sk) m (sign sk m) = true` | RFC 8032 vectors, random-input checks |
+| `Contracts.X25519Agree`, `X25519Size` | `x25519 a (x25519 b G) = x25519 b (x25519 a G)` | RFC 7748 vectors, random-input checks |
+| `Contracts.HashSizes` | SHA output sizes | NIST vectors |
 | `Environment.rngFresh` | Generated keys and nonces are fresh and unpredictable (symbolically: fresh atoms) | OS CSPRNG via Lean runtime |
 | `Environment.keyBinding` | The key an honest user pinned for B is B's genuine key | Out-of-band fingerprint check (UX in Stage 18) |
 | `Environment.localSecrecy` | Honest users' secret-key files are not read by the attacker | OS file permissions; out of scope |

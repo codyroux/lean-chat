@@ -11,19 +11,49 @@ listed here. Each one has a formal counterpart in `LeanChat/Trust/` (see `docs/P
 
 ## Status
 
-| Assumption | Lean name | Kind | Introduced | Justification |
-|---|---|---|---|---|
-| `lc_sha256` computes SHA-256 using BearSSL 0.6 | `LeanChat.Trust.FFI.sha256` | `@[extern]` | Stage 3 | FIPS 180-4 vectors (`Test/Vectors/Hash.lean`); vendored source verified against the upstream archive (`c/VENDORED.md`) |
+`lake exe trust-report` prints the current list from the compiled library. The table below must match it.
 
-`lake exe trust-report` lists exactly these declarations.
+### C bindings (`LeanChat/Trust/FFI.lean` → `c/shim/`)
+
+Each binding is assumed to call the named library function correctly. Inputs are borrowed (never freed,
+retained or written to), outputs are fresh, input lengths are checked in C, and secrets are wiped. This
+rests on review of `c/shim/` plus the tests listed.
+
+| Lean name | C | Library | Evidence |
+|---|---|---|---|
+| `sha1`, `sha256`, `sha512` | `lc_sha*` | BearSSL 0.6 | FIPS 180-4 examples (`Test/Vectors/Hash.lean`, `Primitives.lean`) |
+| `aesEncryptBlock`, `aesDecryptBlock` | `lc_aes_*_block` | BearSSL 0.6 `aes_ct64` | FIPS 197 C.1–C.3 |
+| `x25519` | `lc_x25519` | Monocypher 4.0.3 | RFC 7748 §5.2 (incl. 1,000 iterations), §6.1; agrees with OpenSSL |
+| `ed25519PublicKey`, `ed25519Sign`, `ed25519Verify` | `lc_ed25519_*` | Monocypher 4.0.3 | RFC 8032 §7.1 (all 5 vectors); interoperates with OpenSSL both ways |
+| `randomBytes` | `lc_random_bytes` | OS: `BCryptGenRandom` / `getrandom` / `getentropy` | Size, distinctness and bit-balance tests. Its unpredictability is an assumption about the OS |
+
+All bindings: `Test/Unit/Contracts.lean` checks length guards (`c-guards`) and that inputs are not
+modified (`borrowing`). The borrowing test was checked to catch a shim that passes Monocypher the
+borrowed seed.
+
+### Functional contracts (`LeanChat/Trust/Contracts.lean`)
+
+Stated as `Prop`s and used only as explicit hypotheses (bundled as `Contracts.Primitives`). Each is
+checked on random inputs by the `contracts` suite, in a check of the same name.
+
+| Lean name | Statement |
+|---|---|
+| `HashSizes` | SHA-1/256/512 digests are 20/32/64 bytes |
+| `AesSizes` | AES maps 16-byte blocks to 16-byte blocks under valid keys |
+| `AesInverse` | AES decryption and encryption are inverse permutations |
+| `X25519Size` | X25519 outputs 32 bytes |
+| `X25519Agree` | `X25519(a, X25519(b, 9)) = X25519(b, X25519(a, 9))` |
+| `Ed25519Sizes` | Public keys are 32 bytes, signatures 64 |
+| `Ed25519Correct` | Honest signatures verify under the matching public key |
+
+Theorems currently using them: `Crypto.Aes.decryptBlock_encryptBlock`,
+`Crypto.Aes.encryptBlock_decryptBlock`, `Crypto.X25519.agree`, `Crypto.Ed25519.verify_sign`.
 
 ## Planned entries
 
 | Assumption | Lean name | Stage |
 |---|---|---|
-| SHA-1, SHA-512, AES, X25519 and Ed25519 bindings call the vendored C correctly | `LeanChat.Trust.FFI.*` | 4 |
-| Functional contracts of the primitives (AES inverse, Ed25519 correctness, X25519 agreement, output sizes) | `LeanChat.Trust.Contracts.*` | 4 |
-| OS randomness is fresh and unpredictable | `LeanChat.Trust.Environment.rngFresh` | 4 |
+| OS randomness is fresh and unpredictable (in the model: freshness of generated atoms) | `LeanChat.Trust.Environment.rngFresh` | 25 |
 | Pinned contact keys are genuine | `LeanChat.Trust.Environment.keyBinding` | 18 |
 | Honest users' secret-key files are not readable by the attacker | `LeanChat.Trust.Environment.localSecrecy` | 15 |
 | An honest client's seen-set is never rolled back or deleted; one client state (device) per key | `LeanChat.Trust.Environment.localStateIntegrity` | 15 |
@@ -33,8 +63,10 @@ listed here. Each one has a formal counterpart in `LeanChat/Trust/` (see `docs/P
 
 ## Outside the formal register (trusted computing base, prose only)
 
-- The Lean kernel, the Lean compiler and runtime (including libuv and `IO.getRandomBytes`), and `Std`.
+- The Lean kernel, the Lean compiler and runtime (including libuv), and `Std`. lean-chat does not use
+  `IO.getRandomBytes`, which Lean documents as not necessarily cryptographically secure.
 - The clang/lld bundled with the Lean toolchain.
 - The vendored C libraries themselves (Monocypher 4.0.3, BearSSL 0.6), compiled as described in
-  `c/VENDORED.md`, and the five libc functions declared in `c/include/string.h`.
+  `c/VENDORED.md`; the five libc functions declared in `c/include/string.h`; and the OS randomness
+  function declared in `c/shim/lc_random.c`.
 - The operating system.

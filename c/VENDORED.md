@@ -45,8 +45,9 @@ hash was checked (above and in the script), run it, and review the diff of `c/ve
   compiler is needed.
 - **Freestanding:** no system C headers are used. `c/include/string.h` declares the only libc functions
   the code calls: `memcpy`, `memmove`, `memset`, `memcmp` and `strlen`. They are resolved at link time
-  from the C runtime that Lean executables already link. This header doubles as the complete list of
-  the C code's libc dependencies.
+  from the C runtime that Lean executables already link. The only other external functions are the
+  OS randomness calls declared in `c/shim/lc_random.c`. Together, these two files list everything the
+  C code needs from outside.
 - **BearSSL, portable configuration:** every CPU- and OS-specific backend is off (`-DBR_AES_X86NI=0
   -DBR_SSE2=0 -DBR_RDRAND=0 -DBR_POWER8=0 -DBR_USE_URANDOM=0 -DBR_USE_WIN32_RAND=0 -DBR_USE_UNIX_TIME=0
   -DBR_USE_WIN32_TIME=0`). Randomness comes from the Lean runtime (`IO.getRandomBytes`), and time is
@@ -68,5 +69,6 @@ hash was checked (above and in the script), run it, and review the diff of `c/ve
 
 | File | Contents |
 |---|---|
-| `lc_crypto.c` | The binding functions declared in `LeanChat/Trust/FFI.lean`: one function per primitive, with no parsing and no state |
+| `lc_crypto.c` | The binding functions declared in `LeanChat/Trust/FFI.lean`: one function per primitive, with no parsing and no state. Input lengths are checked in C as well |
+| `lc_random.c` | OS randomness: `BCryptGenRandom` (Windows), `getrandom` (Linux), `getentropy` (macOS). Declared locally because the build is freestanding |
 | `bearssl_portable.c` | Replacements for the excluded BearSSL files (see above) |

@@ -5,6 +5,8 @@ import LeanChat.Util.BigEndian
 import LeanChat.Util.Crc24
 import LeanChat.OpenPGP.Armor
 import LeanChat.Crypto.Hash
+import LeanChat.Crypto.Curve25519
+import LeanChat.Crypto.Random
 
 /-!
 # `lean-chat dev` — developer tools
@@ -111,11 +113,65 @@ def crc24 (args : List String) : IO UInt32 :=
     let crc := Crc24.compute data
     writeOutput a.output (Hex.encode (BigEndian.encode 3 crc.toNat) ++ "\n").toUTF8
 
-def sha256 (args : List String) : IO UInt32 :=
-  withArgs "sha256" 1 args fun a => do
+/-- A hash command: print the hex digest of FILE (or stdin). -/
+def hashCmd (name : String) (h : ByteArray → ByteArray) (args : List String) : IO UInt32 :=
+  withArgs name 1 args fun a => do
     let data ← readInput a.positional.head?
-    writeOutput a.output (Hex.encode (Crypto.Hash.sha256 data) ++ "
+    writeOutput a.output (Hex.encode (h data) ++ "
 ").toUTF8
+
+/-- Parse a hex argument of exactly `n` bytes. -/
+def hexArg (what : String) (n : Nat) (s : String) : IO (BytesN n) :=
+  match (Hex.decode s).bind BytesN.ofBytes? with
+  | some b => pure b
+  | none => throw (IO.userError s!"{what} must be {n} bytes of hex ({2 * n} hex digits)")
+
+def printHex (b : ByteArray) : IO Unit := IO.println (Hex.encode b)
+
+/-- Unwrap a primitive's result; `none` means the C side broke its size contract. -/
+def orFail {α : Type} (what : String) : Option α → IO α
+  | some x => pure x
+  | none => throw (IO.userError s!"{what}: primitive returned a result of the wrong size")
+
+def random (args : List String) : IO UInt32 :=
+  withArgs "random" 1 args fun a => do
+    let n := (a.positional.headD "32").toNat?.getD 0
+    printHex (← Crypto.Random.bytes n)
+
+def ed25519Keygen (args : List String) : IO UInt32 :=
+  withArgs "ed25519-keygen" 0 args fun _ => do
+    let seed ← Crypto.Random.bytesN 32
+    let pk ← orFail "ed25519" (Crypto.Ed25519.publicKey seed)
+    IO.println s!"seed   {Hex.encode seed.val}"
+    IO.println s!"public {Hex.encode pk.val}"
+
+def ed25519Sign (args : List String) : IO UInt32 :=
+  withArgs "ed25519-sign" 2 args fun a => do
+    let some seedHex := a.positional.head? | throw (IO.userError "usage: ed25519-sign SEED_HEX [FILE]")
+    let seed ← hexArg "SEED" 32 seedHex
+    let msg ← readInput a.positional[1]?
+    printHex (← orFail "ed25519" (Crypto.Ed25519.sign seed msg)).val
+
+def ed25519Verify (args : List String) : IO UInt32 := do
+  match parseIoArgs args with
+  | .ok { positional := pkHex :: sigHex :: rest, .. } =>
+    try
+      let pk ← hexArg "PUBLIC" 32 pkHex
+      let sig ← hexArg "SIGNATURE" 64 sigHex
+      let msg ← readInput rest.head?
+      if Crypto.Ed25519.verify pk msg sig then IO.println "good signature"; return 0
+      else IO.println "BAD signature"; return 1
+    catch e => IO.eprintln s!"lean-chat dev ed25519-verify: {e}"; return 2
+  | _ => IO.eprintln "usage: lean-chat dev ed25519-verify PUBLIC_HEX SIGNATURE_HEX [FILE]"; return 2
+
+def x25519 (args : List String) : IO UInt32 :=
+  withArgs "x25519" 2 args fun a => do
+    let some scalarHex := a.positional.head? | throw (IO.userError "usage: x25519 SCALAR_HEX [POINT_HEX]")
+    let s ← hexArg "SCALAR" 32 scalarHex
+    let p ← match a.positional[1]? with
+      | some h => hexArg "POINT" 32 h
+      | none => pure Crypto.X25519.basePoint
+    printHex (← orFail "x25519" (Crypto.X25519.scalarMult s p)).val
 
 def spec : Cli.Spec where
   prog := "lean-chat dev"
@@ -128,8 +184,22 @@ def spec : Cli.Spec where
     { name := "hex", summary := "print bytes as lowercase hex:  hex [FILE]", stage := 2, handler := some hex },
     { name := "base64", summary := "print bytes as base64:  base64 [FILE]", stage := 2, handler := some base64 },
     { name := "crc24", summary := "print the OpenPGP CRC-24:  crc24 [FILE]", stage := 2, handler := some crc24 },
-    { name := "sha256", summary := "print the SHA-256 (via BearSSL):  sha256 [FILE]", stage := 3,
-      handler := some sha256 }
+    { name := "sha1", summary := "print the SHA-1:  sha1 [FILE]", stage := 4,
+      handler := some (hashCmd "sha1" Crypto.Hash.sha1) },
+    { name := "sha256", summary := "print the SHA-256:  sha256 [FILE]", stage := 3,
+      handler := some (hashCmd "sha256" Crypto.Hash.sha256) },
+    { name := "sha512", summary := "print the SHA-512:  sha512 [FILE]", stage := 4,
+      handler := some (hashCmd "sha512" Crypto.Hash.sha512) },
+    { name := "random", summary := "print N random bytes from the OS CSPRNG:  random [N=32]", stage := 4,
+      handler := some random },
+    { name := "ed25519-keygen", summary := "new Ed25519 key pair (prints seed and public key)", stage := 4,
+      handler := some ed25519Keygen },
+    { name := "ed25519-sign", summary := "sign FILE:  ed25519-sign SEED_HEX [FILE]", stage := 4,
+      handler := some ed25519Sign },
+    { name := "ed25519-verify", summary := "verify:  ed25519-verify PUBLIC_HEX SIGNATURE_HEX [FILE]",
+      stage := 4, handler := some ed25519Verify },
+    { name := "x25519", summary := "X25519:  x25519 SCALAR_HEX [POINT_HEX, default: base point]", stage := 4,
+      handler := some x25519 }
   ]
 
 def run (args : List String) : IO UInt32 := Cli.run spec args

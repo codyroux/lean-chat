@@ -6,8 +6,9 @@
  * compiled against this header, which declares only the functions they actually call. The symbols are
  * resolved at link time from the C runtime that every Lean executable already links.
  *
- * This header also documents the *entire* libc surface of the C code: if a vendored file needs
- * anything else, the build fails until it is added here deliberately.
+ * Together with the OS randomness functions declared in c/shim/lc_random.c, this header documents the
+ * *entire* external surface of the C code. If a file needs anything else, the build fails until it is
+ * declared deliberately.
  *
  * It is placed first on the include path, so it is used on every platform (also where a system
  * <string.h> exists) and the build behaves the same everywhere.

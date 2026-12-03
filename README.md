@@ -3,7 +3,8 @@
 An end-to-end-encrypted chat server and client, written in Lean 4. It uses OpenPGP keys to sign and encrypt
 messages over HTTP/HTTPS, and comes with a machine-checked Dolev–Yao proof of confidentiality and authenticity.
 
-Status: stages 1–3 of 30 done (skeleton, CI, trust-boundary audit; byte encodings and ASCII armor;
-vendored C crypto built with Lean's bundled clang, first binding: SHA-256). See [docs/PLAN.md](docs/PLAN.md)
+Status: stages 1–4 of 30 done (skeleton, CI, trust-boundary audit; byte encodings and ASCII armor;
+vendored C crypto built with Lean's bundled clang; all primitives bound, tested against official
+vectors and OpenSSL, with stated functional contracts). See [docs/PLAN.md](docs/PLAN.md)
 for the architecture, the formal model and the stages; [docs/BUILD.md](docs/BUILD.md) and
 [docs/TESTING.md](docs/TESTING.md) for how to build and test.
