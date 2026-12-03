@@ -13,10 +13,12 @@ import LeanChat.Util.Hex
 import LeanChat.Util.BigEndian
 import LeanChat.Util.Base64
 import LeanChat.Util.Crc24
+import LeanChat.Util.Time
 import LeanChat.OpenPGP.Armor
 import LeanChat.OpenPGP.Parser
 import LeanChat.OpenPGP.Packet
 import LeanChat.OpenPGP.Mpi
+import LeanChat.OpenPGP.Key
 import LeanChat.OpenPGP.Dump
 import LeanChat.Dev
 
@@ -28,7 +30,8 @@ Root of the `LeanChat` library. Import modules here that should be built as part
 
 Module map (see `docs/PLAN.md` §3 for the full target layout):
 * `LeanChat.Version`, `LeanChat.Cli` — version string, shared command-line front end.
-* `LeanChat.Util.*` — bytes, hex, big-endian integers, base64, CRC-24 (with roundtrip proofs).
+* `LeanChat.Util.*` — bytes, hex, big-endian integers, base64, CRC-24 (with roundtrip proofs),
+  UTC dates.
 * `LeanChat.Trust.FFI` — every `@[extern]` (the C trust boundary).
 * `LeanChat.Trust.Contracts` — functional contracts of the C primitives (stated assumptions).
 * `LeanChat.Crypto.*` — typed wrappers: hashes, AES, X25519/Ed25519, OS randomness; CFB mode and
@@ -36,5 +39,7 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
 * `LeanChat.OpenPGP.Armor` — ASCII armor.
 * `LeanChat.OpenPGP.{Parser,Packet,Mpi,Dump}` — binary parser, packet framing, MPIs/OIDs (with
   roundtrip proofs), packet listings.
+* `LeanChat.OpenPGP.Key` — v4 public keys of our profile, fingerprints, transferable public keys (with
+  parse/encode proofs).
 * `LeanChat.Dev` — `lean-chat dev` developer tools.
 -/

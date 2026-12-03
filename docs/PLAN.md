@@ -22,8 +22,9 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S03 C build pipeline + first primitive | ✅ done | Monocypher 4.0.3 + BearSSL 0.6 vendored with verified hashes; compiled freestanding with the bundled clang (`c/VENDORED.md`); `dev sha256` matches `sha256sum` |
 | S04 All primitives + trust boundary tooling | ✅ done | **M1 reached:** every primitive passes official vectors, and Ed25519/X25519 agree with OpenSSL both ways. Contracts stated and used in proofs. `trust-report` lists externs and stated assumptions. OS CSPRNG bound directly (see §4) |
 | S05 Block-cipher modes in Lean | ✅ done | CFB-128 + SEIPDv1 framing, AES-KW + PKCS#5, constant-time compare, all with inverse proofs (CFB's needs no contract). Match OpenSSL and RFC 3394 |
-| S06 Packet framing, MPIs, OIDs, packet dump | ✅ done | Both header formats, all length forms incl. partial chunks; `pgp-dump --gpg-headers` identical to `gpg --list-packets` on every fixture; packet-stream, MPI and OID roundtrip proofs |
-| S07 Public key packets & fingerprints | next | |
+| S06 Packet framing, MPIs, OIDs, packet dump | ✅ done | Both header formats, all length forms incl. partial chunks; `pgp-dump` header lines identical to `gpg --list-packets` on every fixture; packet-stream, MPI and OID roundtrip proofs |
+| S07 Public key packets & fingerprints | ✅ done | Profile keys (EdDSALegacy, ECDH Cv25519 + KDF) parsed fail-closed; fingerprints, key IDs and `--list-packets` key details identical to gpg's; RFC 9580 §A.1 sample key; parse/encode proofs (a parsed key re-encodes to its input, so its fingerprint is that of the input) |
+| S08 Signatures (parse, hash, verify) | next | |
 
 ---
 
@@ -371,7 +372,7 @@ Nothing in the project uses the `axiom` keyword. Every assumption is a **named `
 | `Contracts.X25519Agree`, `X25519Size` | `x25519 a (x25519 b G) = x25519 b (x25519 a G)` | RFC 7748 vectors, random-input checks |
 | `Contracts.HashSizes` | SHA output sizes | NIST vectors |
 | `Environment.rngFresh` | Generated keys and nonces are fresh and unpredictable (symbolically: fresh atoms) | OS CSPRNG via Lean runtime |
-| `Environment.keyBinding` | The key an honest user pinned for B is B's genuine key | Out-of-band fingerprint check (UX in Stage 18) |
+| `Environment.keyBinding` | The key an honest user pinned for B is B's genuine key | Out-of-band fingerprint check (UX in Stage 18). v4 fingerprints are SHA‑1, so this also relies on SHA‑1 second-preimage resistance for keys (collisions are practical, second preimages are not; the v6 stretch goal uses SHA‑256) |
 | `Environment.localSecrecy` | Honest users' secret-key files are not read by the attacker | OS file permissions; out of scope |
 | `Environment.localStateIntegrity` | An honest client's seen-set is never rolled back or deleted, and each key has exactly one client state (one device) | Durable atomic writes and a profile lock (§2.3). The proved `Store.accept` lemma covers what the code itself does; this assumption covers the rest (backups, reinstalls, multiple devices) |
 | `Environment.signatureDomain` | Honest users never produce signatures carrying the lean-chat tag outside lean-chat | The tag is a dedicated notation that ordinary gpg signing never adds. The `oracle` rule (§6.2) models every other use of the key |

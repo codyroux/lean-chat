@@ -211,8 +211,8 @@ def aesKw (args : List String) : IO UInt32 :=
     | none => throw (IO.userError s!"{mode} failed (malformed input, bad length, or integrity check failed)")
 
 def pgpDump (args : List String) : IO UInt32 := do
-  let gpgStyle := args.contains "--gpg-headers"
-  let args := args.filter (· != "--gpg-headers")
+  let gpgStyle := args.contains "--gpg"
+  let args := args.filter (· != "--gpg")
   withArgs "pgp-dump" 1 args fun a => do
     let raw ← readInput a.positional.head?
     let data ← match Dump.binaryOrArmored raw with
@@ -222,10 +222,22 @@ def pgpDump (args : List String) : IO UInt32 := do
     | .error e => throw (IO.userError s!"malformed packet stream {e}")
     | .ok infos =>
       if gpgStyle then
-        for i in infos do IO.println (Dump.gpgHeaderLine i)
+        for i in infos do
+          for l in Dump.gpgLines i do IO.println l
       else
         IO.println s!"{infos.length} packets, {data.size} bytes"
-        for i in infos do IO.println (Dump.describe i)
+        for i in infos do
+          IO.println (Dump.describe i)
+          for l in Dump.details i.packet do IO.println l
+        -- A key: also show it the way `gpg --fingerprint --with-subkey-fingerprints` does.
+        if infos.any (·.packet.tag == 6) then
+          IO.println ""
+          match keyBlocks (infos.map (·.packet)) with
+          | .ok blocks =>
+            for b in blocks do
+              for l in Dump.keyBlockLines b do IO.println l
+              IO.println ""
+          | .error e => IO.println s!"not a lean-chat public key: {e}"
 
 def spec : Cli.Spec where
   prog := "lean-chat dev"
@@ -252,7 +264,7 @@ def spec : Cli.Spec where
       handler := some ed25519Sign },
     { name := "ed25519-verify", summary := "verify:  ed25519-verify PUBLIC_HEX SIGNATURE_HEX [FILE]",
       stage := 4, handler := some ed25519Verify },
-    { name := "pgp-dump", summary := "list OpenPGP packets:  pgp-dump [--gpg-headers] [FILE] (binary or armored)",
+    { name := "pgp-dump", summary := "list OpenPGP packets:  pgp-dump [--gpg] [FILE] (binary or armored; --gpg: gpg --list-packets format)",
       stage := 6, handler := some pgpDump },
     { name := "aes-cfb", summary := "CFB-128:  aes-cfb encrypt|decrypt KEY_HEX IV_HEX [FILE] [-o OUT]",
       stage := 5, handler := some aesCfb },

@@ -13,8 +13,10 @@
 #   hello-signenc    hello.txt signed by alice and encrypted to her (no compression)
 #   big-enc          about 20 KB encrypted to alice: large enough that gpg streams it with partial
 #                    body lengths
-# plus hello.txt, alice-fpr.txt (primary fingerprint, uppercase hex), and for every .gpg file a
-# <name>.packets file holding `gpg --list-packets` output, which the tests compare with our parser.
+# plus hello.txt, alice-fpr.txt (primary fingerprint, uppercase hex), for every .gpg file a
+# <name>.packets file holding `gpg --list-packets` output, which the tests compare with our parser, and
+# gpg's listings of Alice's key: alice-pub.colons (`--with-colons`) and alice-pub.fingerprint
+# (`--fingerprint`), both with subkey fingerprints.
 #
 # Usage: bash scripts/gen-gpg-fixtures.sh
 set -euo pipefail
@@ -52,9 +54,19 @@ enc --local-user "$fpr" --sign --encrypt < hello.txt > hello-signenc.gpg
 for _ in $(seq 1 700); do printf 'lean-chat streaming test line\n'; done | enc --encrypt > big-enc.gpg
 
 # gpg's own view of each packet stream. Decryption is not attempted (--list-only), so the encrypted
-# fixtures list only their outer packets. The tests compare only the "# off=..." header lines.
+# fixtures list only their outer packets. The tests compare the "# off=..." header line of every
+# packet, and the detail lines of key, subkey and user ID packets.
 for f in *.gpg; do
   gpg --batch --list-only --list-packets "$f" > "${f%.gpg}.packets" 2>/dev/null || true
 done
+
+# gpg's listings of the exported key, read from the file by a gpg with an empty keyring, so no trust
+# or validity information from this run's keyring appears in them.
+show_home="$(mktemp -d)"
+show() { GNUPGHOME="$show_home" gpg --batch --with-subkey-fingerprints --show-keys "$@" 2>/dev/null; }
+show --with-colons alice-pub.gpg > alice-pub.colons
+show --fingerprint alice-pub.gpg > alice-pub.fingerprint
+GNUPGHOME="$show_home" gpgconf --kill gpg-agent >/dev/null 2>&1 || true
+rm -rf "$show_home"
 
 echo "fixtures written to $out (primary fingerprint $fpr)"

@@ -50,6 +50,10 @@ and append it to `allSuites`.
 | `packet-headers` | `Test/Unit/Packet.lean` | Legacy 1/2/4-octet and indeterminate lengths; partial chunks; rejection of short first chunks, partial lengths on non-data packets, bit 7 clear, tag 0, truncation; error positions |
 | `packet-serialize` | `Test/Unit/Packet.lean` | Header sizes at the length boundaries (191/192, 8383/8384); roundtrips |
 | `mpi-oid` | `Test/Unit/Packet.lean` | MPI encoding, leading-zero and bit-count rejection; OID names and dotted form; the real key material in Alice's gpg key |
+| `keys-vs-gpg` | `Test/Unit/Key.lean` | gpg's `--list-packets` detail lines for every key, subkey and user ID packet equal ours; fingerprints, key IDs, algorithms and creation times equal gpg's `--with-colons` listing; our key listing equals gpg's `--fingerprint` output (apart from usage flags, which need Stage 8) |
+| `keys-rfc9580` | `Test/Unit/Key.lean` | RFC 9580 §A.1 sample Ed25519Legacy key: fingerprint, key ID, date, point; re-encodes to the packet body |
+| `keys-reject` | `Test/Unit/Key.lean` | Other versions, algorithms (RSA, v6 Ed25519), curves, point shapes and KDF choices; truncation and trailing bytes; packet orders that are not a transferable public key |
+| `keys-roundtrip` | `Test/Unit/Key.lean` | Encode/parse roundtrip on generated keys; our encoding equals a hand-built body; UTC date conversion |
 
 Proofs checked by `lake build` (not runtime tests): `Hex.decode_encode`, `Base64.decode_encode`,
 `BigEndian.decode_encode`, `BigEndian.decodeList_encodeList` and `BigEndian.encodeList_decodeList`.
@@ -68,15 +72,28 @@ Stage 6 adds codec proofs, all unconditional: `OpenPGP.newLength_encodeNewLength
 `OpenPGP.packet_serialize`, `OpenPGP.parsePackets_serializeAll` (parsing a serialized packet sequence
 gives it back), `OpenPGP.mpi_encodeMpi` and `OpenPGP.oid_encodeOid`.
 
+Stage 7 adds key proofs, all unconditional: `OpenPGP.parsePublicKey_serialize` (every valid key parses
+back from its encoding), `OpenPGP.serialize_of_parsePublicKey` (a parsed key re-encodes to exactly its
+input), `OpenPGP.fingerprint_of_parsePublicKey` (so its fingerprint is the fingerprint of the bytes it
+was parsed from) and `OpenPGP.serialize_injective`.
+
 The test vectors for RFC 7748, RFC 8032 and RFC 3394 are in `Test/Vectors/RfcData.lean` and
 `Test/Vectors/KeyWrapData.lean`. They were extracted mechanically from the RFC texts rather than typed in.
 
 ## Comparing packet parsing with gpg by hand
 
+`pgp-dump --gpg` prints gpg's `--list-packets` format: the header line of every packet, and the detail
+lines of the packets we decode so far (keys, subkeys, user IDs).
+
 ```bash
 F=Test/Fixtures/gpg/big-enc.gpg
-diff <(lake exe lean-chat dev pgp-dump --gpg-headers $F) <(gpg --list-packets --list-only $F | grep '^# off=')
+diff <(lake exe lean-chat dev pgp-dump --gpg $F) <(gpg --list-packets --list-only $F | grep '^# off=')
 lake exe lean-chat dev pgp-dump $F          # readable listing (also accepts armored input)
+
+# Keys: fingerprints as gpg shows them (use a temporary GNUPGHOME, see Fixtures below)
+K=Test/Fixtures/gpg/alice-pub.asc
+lake exe lean-chat dev pgp-dump $K
+gpg --with-subkey-fingerprints --fingerprint --show-keys $K
 ```
 
 ## Cross-checking against OpenSSL by hand
@@ -102,8 +119,14 @@ throwaway `GNUPGHOME` and a test-only identity, `alice@example.org`, with no pas
 - a signed message and a detached signature;
 - messages encrypted to her (`hello-enc`), signed and encrypted (`hello-signenc`), and a 21 KB
   message gpg streams with partial lengths (`big-enc`);
-- for each binary file, `gpg --list-packets` output (`*.packets`). Regenerating the fixtures creates a new key, so expected fingerprints in later
-tests come from `alice-fpr.txt`, never from literals.
+- for each binary file, `gpg --list-packets` output (`*.packets`);
+- gpg's listings of her key: `alice-pub.colons` (`--with-colons`) and `alice-pub.fingerprint`
+  (`--fingerprint`), both with subkey fingerprints.
+
+Regenerating the fixtures creates a new key, so tests take expected fingerprints from these files,
+never from literals.
+
+`Test/Fixtures/rfc9580/` holds the RFC 9580 §A.1 sample key, copied from the RFC text.
 
 `.gitattributes` marks `Test/Fixtures/**` as `-text`, so Git never changes line endings in them.
 

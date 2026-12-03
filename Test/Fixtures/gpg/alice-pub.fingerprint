@@ -1,0 +1,6 @@
+pub   ed25519 2026-12-03 [SC]
+      1E28 B469 CF9F 8557 4FB4  B35F 267C 3808 01A6 D33E
+uid                      Alice Example <alice@example.org>
+sub   cv25519 2026-12-03 [E]
+      D327 262F 28B3 07C4 E4F8  7D15 590F BE8E 7688 032F
+
