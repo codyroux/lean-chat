@@ -39,6 +39,9 @@ import LeanChat.OpenPGP.KeyCheck
 import LeanChat.Client.State
 import LeanChat.Client.Store
 import LeanChat.Client.Commands
+import LeanChat.OpenPGP.KeyFile
+import LeanChat.Server.Api
+import LeanChat.Server.Http
 import LeanChat.Client.Keygen
 import LeanChat.OpenPGP.Dump
 import LeanChat.Dev
@@ -83,5 +86,8 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
   contains every delivered message and that nothing is delivered twice); `LeanChat.Client.Store` — the
   profile directory: atomic writes, the lock; `LeanChat.Client.Commands` — `whoami`, `export-key`,
   `contact`, `seal`, `open`, and `keygen` for profiles.
+* `LeanChat.OpenPGP.KeyFile` — keys and fingerprints as files and text (shared by client and server).
+* `LeanChat.Server.Api` — the server's API as a pure function (with a mailbox lemma);
+  `LeanChat.Server.Http` — `lean-chat-server serve` on `Std.Http.Server`.
 * `LeanChat.Dev` — `lean-chat dev` developer tools.
 -/

@@ -32,7 +32,8 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S13 Interop matrix & mutation testing | ✅ done | `scripts/interop-gpg.sh`: all 8 cells green (and lean-chat using gpg-made secret keys), also run in CI. Cross-context replay: a gpg-signed valid envelope (no tag) and a tag patched into the unhashed area are rejected at check 3. 11 058 mutations of four sample messages: none yields a different accepted message. Fuzzing of every parser. The chat envelope codec (from S14) with proofs. Plausible replaced by fuzzing (see S13) |
 | S14 Protocol core (generic) + concrete instance | ✅ done | `Protocol.Scheme`, `Protocol.Core` (`compose`; `receive` with checks 1–6 and a reason for each rejection), `Protocol.Concrete` over OpenPGP, with contacts and a JSON seen-set. Attack suite: every attack rejected by its check, reasons printed. Proofs: `receive` accepts exactly when checks 1–6 hold (for any scheme); honest runs are accepted (for any correct scheme), and the OpenPGP scheme is correct (under the contracts), so the client's own code accepts honest messages |
 | S15 Client store & offline mode | ✅ done | Profiles in `~/.lean-chat/<profile>/`; `keygen` (or `keygen --import` of a gpg key), `whoami`, `export-key`, `contact add/list/remove` (pinning a checked fingerprint), `seal`, `open`. Keys checked before use: good self-signatures only, expiration enforced. Pure `accept`, proved: the seen-set contains every delivered message, none is delivered twice. Seen-set written (temp file, rename) before the inbox, both before showing; crash injection at every step; a profile lock, tested across processes. Offline chat with a gpg-made key in the interop script |
-| S16 HTTP server | next | |
+| S16 HTTP server | ✅ done | `lean-chat-server serve` on `Std.Http.Server`: the §2.1 API as a pure function (`Server.route`) behind a thin handler, in-memory store under a mutex, body and message size limits, one JSON log line per request. Tested pure, through the HTTP/1.1 parser in memory, and as a separate process over TCP; `curl` demo. Proof: a stored message is in the next fetch |
+| S17 HTTP client | next | |
 
 ---
 
@@ -606,8 +607,20 @@ commands that show progress.
 **S16 · HTTP server**
 - `lean-chat-server` on `Std.Http.Server`: router, JSON, the API from §2.1, an in-memory store, request
   size limits and structured logging.
-- *Demo:* `lake exe lean-chat-server --port 8080`, then `curl` registers a key, posts to a mailbox and
+- *Demo:* `lake exe lean-chat-server serve --port 8080`, then `curl` registers a key, posts to a mailbox and
   polls it.
+- *As built:*
+  - The command is `lean-chat-server serve [--host H] [--port P] [--max-body N] [--quiet]`. It listens
+    on `127.0.0.1` unless `--host 0.0.0.0` is given; `--port 0` picks a free port, and the server prints
+    the address it listens on.
+  - `Server.route : now → State → Request → State × Response` is the whole API, so it is tested without
+    sockets; `Server.Http` only reads the body, runs `route` under a mutex, logs, and writes the JSON.
+  - The server's checks are hygiene only (D3): names, keys (`checkKey`: usable now), fingerprints, and
+    that a posted message is an armored lean-chat message (`parseMessage`). Keys and messages are stored
+    re-armored from their bytes. Message ids are increasing across all mailboxes.
+  - A body over the limit is refused by `Std.Http`'s parser with a bare `413` (no JSON body).
+  - Mailboxes accept messages for any fingerprint, registered or not; caps per mailbox come in S19.
+  - `OpenPGP.KeyFile` now holds the key-file helpers that client and server share.
 
 **S17 · HTTP client**
 - A small HTTP/1.1 client over `Std.Async.TCP`. It reuses the H1 machine in `Direction.sending` if that

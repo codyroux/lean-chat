@@ -121,9 +121,10 @@ lean_exe «lean-chat-server» where
 lean_exe «trust-report» where
   root := `TrustReport
 
-/-- The `lake test` driver. Some suites run the `lean-chat` executable as a second process, so it is
+/-- The `lake test` driver. Some suites run the `lean-chat` and `lean-chat-server` executables as separate
+    processes, so they are
     built first. -/
 @[test_driver]
 lean_exe tests where
   root := `Test.Main
-  needs := #[`@/«lean-chat»]
+  needs := #[`@/«lean-chat», `@/«lean-chat-server»]

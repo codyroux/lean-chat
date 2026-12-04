@@ -14,7 +14,8 @@ def serverSpec : Cli.Spec where
   prog := "lean-chat-server"
   summary := "untrusted key directory and mailbox relay for lean-chat"
   commands := [
-    { name := "serve", summary := "run the HTTP/HTTPS server", stage := 16 }
+    { name := "serve", summary := "run the HTTP server (key directory and mailboxes)", stage := 16,
+      handler := some Server.serveCmd }
   ]
 
 def main (args : List String) : IO UInt32 :=

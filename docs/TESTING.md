@@ -7,6 +7,7 @@ lake test                    # run every test suite
 lake test -- cli trust       # run only suites whose name contains "cli" or "trust"
 lake test -- protocol        # the protocol core: honest runs, and the attack suite with each reason
 lake test -- offline fault lock   # the client store: offline chat, crash injection, the profile lock
+lake test -- server          # the server: the API, over HTTP/1.1 in memory, and as a process over TCP
 lake exe trust-report        # audit the trust boundary and the axioms used by all declarations
 ```
 
@@ -87,6 +88,9 @@ and append it to `allSuites`.
 | `offline-chat` | `Test/Client/Offline.lean` | The commands in process, in a temporary home: `keygen` (new, again refused, `--import`, a public key refused), `whoami`, `export-key`, `contact add` (without, with a wrong, with the right fingerprint; the same key twice; a gpg-made key), `list`, `remove`; `seal` and `open`: shown once, then a replay; the sender cannot open it; an unknown contact, a removed contact; usage errors |
 | `fault-injection` | `Test/Client/Offline.lean` | A crash at each of six steps of saving the state (writing, before and after renaming, for the seen-set and the inbox): the profile loads and is consistent, a message in the inbox is in the seen-set, opening it again is a replay if its id was saved and a first delivery if not, and in the end it is in the inbox at most once |
 | `profile-lock` | `Test/Client/Offline.lean` | While the test holds a profile's lock, a second lock in process and a second `lean-chat open` process are refused (and show nothing); once it is released, the process opens the message; a further one reports a replay |
+| `server-api` | `Test/Server/Api.lean` | The pure `Server.route`: registration (taken and invalid names, non-keys, unusable keys, malformed JSON), lookup (the key reads back), posting (ids across mailboxes, upper-case fingerprints, non-messages, other armor kinds, short fingerprints, the size limit), fetching (order, `after`, `limit`, `next`, empty mailboxes, invalid parameters; a fetched message opens in Bob's client), health, 404, 405, malformed targets |
+| `server-http` | `Test/Server/Api.lean` | The handler behind `Std.Http.Server`'s HTTP/1.1 parser over an in-memory connection: status lines and JSON, state shared between connections, malformed JSON, a body over the limit (413), 404, 405, two requests on one keep-alive connection, garbage instead of HTTP |
+| `server-process` | `Test/Server/Api.lean` | `lean-chat-server serve --port 0` as its own process: it announces the port the OS chose; health, registration and lookup over real TCP |
 | `protocol-honest` | `Test/Protocol/Attacks.lean` | `Protocol.Concrete` (the core over OpenPGP): Alice to Bob and back, accepted with exactly the envelope composed; several contacts, empty and long messages; the wire message is a profile message carrying Alice's tagged signature; composing refuses an invalid envelope. Every test key meets the hypotheses of `Concrete.receive_compose` |
 | `protocol-attacks` | `Test/Protocol/Attacks.lean` | Each attack rejected by its check (§2.2), with the reason printed: tampering, truncation and garbage (1); the wrong recipient (1); an unknown sender, Mallory signing as Alice, a signed non-envelope (2); no chat tag, the tag only in the unhashed area, gpg's signed envelope (3); Mallory's key pinned under Alice's fingerprint (4); Bob forwarding Alice's message to Carol (5); replays in the same session, re-encrypted, and after saving and reloading the seen-set (6). Controls: new ids, and the same id from another sender, are accepted |
 
@@ -169,6 +173,9 @@ delivered message's sender and id) and `Client.acceptAll_nodup` (no sender and i
 from the single steps `Client.accept_inv` and `Client.accept_nodup`; `Client.accept_delivered`,
 `Client.accept_seen_mono`.
 
+Stage 16 adds, unconditionally: `Server.fetch_store` (a message stored in a mailbox is in the next
+fetch from it, from any earlier id, if the page is large enough).
+
 The test vectors for RFC 7748, RFC 8032 and RFC 3394 are in `Test/Vectors/RfcData.lean` and
 `Test/Vectors/KeyWrapData.lean`. They were extracted mechanically from the RFC texts rather than typed in.
 
@@ -235,6 +242,17 @@ holding Lena's. Each cell checks the receiving side's verdict and that the data 
 unchanged. It prints the matrix and exits non-zero if any cell fails, printing that cell's log. A
 built-in cell that must fail checks that the harness detects failures. CI runs it on Ubuntu and
 Windows.
+
+## The server by hand
+
+```bash
+lake exe lean-chat-server serve --port 8080          # logs one JSON line per request
+curl -s localhost:8080/v1/health
+jq -Rs '{name: "alice", publicKey: .}' alice.asc | curl -s -X POST -d @- localhost:8080/v1/users
+curl -s localhost:8080/v1/users/alice
+jq -Rs '{message: .}' m.asc | curl -s -X POST -d @- localhost:8080/v1/mailbox/<bob's fingerprint, hex>
+curl -s 'localhost:8080/v1/mailbox/<bob's fingerprint, hex>?after=0&limit=10'
+```
 
 ## Cross-checking against OpenSSL by hand
 

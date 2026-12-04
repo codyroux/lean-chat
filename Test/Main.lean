@@ -18,6 +18,7 @@ import Test.Unit.Replay
 import Test.Unit.Mutation
 import Test.Protocol.Attacks
 import Test.Client.Offline
+import Test.Server.Api
 
 /-!
 # `lake test` driver
@@ -94,6 +95,9 @@ def allSuites : List Suite := [
   LeanChat.Test.Client.Offline.offlineSuite,
   LeanChat.Test.Client.Offline.faultSuite,
   LeanChat.Test.Client.Offline.lockSuite,
+  LeanChat.Test.Server.Api.apiSuite,
+  LeanChat.Test.Server.Api.httpSuite,
+  LeanChat.Test.Server.Api.processSuite,
   LeanChat.Test.Unit.Packet.mpiSuite
 ]
 
