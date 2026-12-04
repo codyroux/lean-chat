@@ -1,0 +1,285 @@
+import LeanChat.Client.Commands
+import LeanChat.Client.Remote
+
+/-!
+# The online client commands (Stage 18)
+
+```
+lean-chat register NAME [--server URL]        publish this profile's key under NAME
+lean-chat contact fetch NAME [--fingerprint FPR] [--server URL]
+lean-chat send NAME [TEXT...] [--server URL]  a message to a contact, through the server
+lean-chat inbox [--server URL]                fetch, check and show new messages
+```
+
+`register` remembers the server in the profile (`server.json`); the other commands use it unless
+`--server` is given.
+
+The server is untrusted (D3), so nothing it says is believed without a check:
+* **Keys** (`contact fetch`): the key the server sends for a name is pinned only once its lean-chat
+  fingerprint matches the one the user got from the contact out of band: given with `--fingerprint`,
+  or confirmed by typing `yes` at a terminal after seeing it. Otherwise nothing is pinned. This is the
+  key-binding step of `Environment.keyBinding`.
+* **Messages** (`inbox`): each goes through `Client.accept` (checks 1–6 of `Protocol.Core.receive`,
+  and the seen-set), exactly as `open` does. A message is shown only after the seen-set and the inbox
+  are saved; a rejected message is reported (with the reason) and not shown.
+* **The cursor**: `server.json` records, per server and mailbox, the last message id read, so `inbox`
+  asks only for newer messages. It is saved after the messages of a page are processed, so a crash
+  makes the next `inbox` fetch them again, and the seen-set rejects them as replays. A server that
+  skips messages can only drop them, which it can always do.
+
+`inbox` holds the profile lock from the first fetch to the last save, so two `inbox` processes on
+one profile never interleave: the second is refused.
+
+Proved: `ServerConfig.cursor_setCursor`, the cursor saved is the one read back.
+-/
+
+namespace LeanChat.Client
+
+open LeanChat.OpenPGP LeanChat.Protocol LeanChat.Protocol.Concrete
+
+/-! ## The profile's server settings (`server.json`) -/
+
+/-- How far a mailbox on a server has been read. -/
+structure Cursor where
+  server : String
+  mailbox : String
+  after : Nat
+  deriving Repr, DecidableEq
+
+structure ServerConfig where
+  /-- The server `register` used. -/
+  server : Option String := none
+  /-- The name registered there. -/
+  name : Option String := none
+  cursors : List Cursor := []
+  deriving Repr, DecidableEq
+
+def ServerConfig.toJson (c : ServerConfig) : Lean.Json :=
+  Lean.Json.mkObj [("version", 1), ("server", Lean.toJson c.server), ("name", Lean.toJson c.name),
+    ("cursors", Lean.Json.arr (c.cursors.map fun k =>
+      Lean.Json.mkObj [("server", k.server), ("mailbox", k.mailbox), ("after", k.after)]).toArray)]
+
+def ServerConfig.fromJson? (j : Lean.Json) : Except String ServerConfig := do
+  let v ← j.getObjValAs? Nat "version"
+  unless v == 1 do throw s!"unknown version {v}"
+  let server ← j.getObjValAs? (Option String) "server"
+  let name ← j.getObjValAs? (Option String) "name"
+  let items ← j.getObjValAs? (Array Lean.Json) "cursors"
+  let cursors ← items.toList.mapM fun k => do
+    return ({ server := ← k.getObjValAs? String "server", mailbox := ← k.getObjValAs? String "mailbox",
+              after := ← k.getObjValAs? Nat "after" } : Cursor)
+  return { server, name, cursors }
+
+def ServerConfig.parse (text : String) : Except String ServerConfig := do
+  ServerConfig.fromJson? (← Lean.Json.parse text)
+
+/-- The last id read from `mailbox` on `server` (0: nothing read yet). -/
+def ServerConfig.cursor (c : ServerConfig) (server mailbox : String) : Nat :=
+  ((c.cursors.find? fun k => k.server == server && k.mailbox == mailbox).map (·.after)).getD 0
+
+def ServerConfig.setCursor (c : ServerConfig) (server mailbox : String) (after : Nat) : ServerConfig :=
+  { c with cursors := c.cursors.filter (fun k => !(k.server == server && k.mailbox == mailbox)) ++
+      [{ server, mailbox, after }] }
+
+/-- The cursor just set is the one read back. -/
+theorem ServerConfig.cursor_setCursor (c : ServerConfig) (server mailbox : String) (after : Nat) :
+    (c.setCursor server mailbox after).cursor server mailbox = after := by
+  have h : (c.cursors.filter (fun k => !(k.server == server && k.mailbox == mailbox))).find?
+      (fun k => k.server == server && k.mailbox == mailbox) = none := by
+    rw [List.find?_eq_none]
+    intro k hk
+    simp only [List.mem_filter] at hk
+    have := hk.2
+    revert this
+    cases (k.server == server && k.mailbox == mailbox) <;> simp
+  unfold ServerConfig.cursor ServerConfig.setCursor
+  rw [List.find?_append, h]
+  simp
+
+def Profile.loadServerConfig (p : Profile) : IO ServerConfig := do
+  match ← readTextIfExists p.serverPath with
+  | some text => orThrowAt p.serverPath (ServerConfig.parse text)
+  | none => return {}
+
+def Profile.saveServerConfig (p : Profile) (c : ServerConfig) : IO Unit := do
+  p.ensureDir
+  writeAtomic p.serverPath (c.toJson.pretty ++ "\n")
+
+/-! ## Receiving -/
+
+/-- The bytes of an armored message from the server. -/
+def decodeWire (text : String) : Except String (List UInt8) := do
+  let blk ← (Armor.decode text).mapError (s!"not an armored message: {·}")
+  unless blk.kind == Armor.Kind.message do throw "not an armored OpenPGP message"
+  return Bytes.toList blk.data
+
+/-- What happened to a message fetched from the server. -/
+inductive Fetched where
+  | delivered (id : Nat) (d : Delivered)
+  | rejected (id : Nat) (reason : String)
+
+structure InboxResult where
+  delivered : Nat := 0
+  rejected : Nat := 0
+  deriving Repr, DecidableEq
+
+/-- Fetch the profile's mailbox from its cursor, page by page (at most `pageSize` messages each), and
+    accept each message (`Client.accept`). A delivered message is saved (seen-set, then inbox) before
+    `report` is called with it; the cursor is saved after each page. Holds the profile lock. -/
+def receiveNew (p : Profile) (srv : Remote.Server) (report : Fetched → IO Unit) (pageSize : Nat := 50) :
+    IO InboxResult :=
+  p.withLock do
+    let me ← p.loadSecret
+    let contacts ← p.loadContacts
+    let mut st ← p.loadState
+    let mailbox := hexOf (fingerprint me.pub)
+    let url := toString srv.url
+    let mut after := (← p.loadServerConfig).cursor url mailbox
+    let mut res : InboxResult := {}
+    repeat
+      let page ← Remote.fetch srv mailbox after pageSize
+      for m in page.messages do
+        match decodeWire m.message with
+        | .error e =>
+          res := { res with rejected := res.rejected + 1 }
+          report (.rejected m.id e)
+        | .ok w =>
+          match accept me contacts st w with
+          | (st', .delivered d) =>
+            p.saveState st'
+            st := st'
+            res := { res with delivered := res.delivered + 1 }
+            report (.delivered m.id d)
+          | (_, .rejected r) =>
+            res := { res with rejected := res.rejected + 1 }
+            report (.rejected m.id (toString r))
+      -- No progress: an empty page (or a server that does not advance).
+      if page.next ≤ after then break
+      after := page.next
+      p.saveServerConfig ((← p.loadServerConfig).setCursor url mailbox after)
+      if page.messages.length < pageSize then break
+    return res
+
+namespace Commands
+
+/-- The server: `--server`, else the one the profile registered with. -/
+def resolveServer (o : Opts) (p : Profile) : IO Remote.Server := do
+  let some url := o.server <|> (← p.loadServerConfig).server
+    | throw (IO.userError "no server: give --server URL (or register first: lean-chat register NAME --server URL)")
+  orFail "the server URL" (Remote.Server.parse url)
+
+/-! ## `register` -/
+
+def registerUsage : String :=
+  "usage: lean-chat register NAME [--server URL]   (the server is remembered for the other commands)"
+
+def «register» (args : List String) : IO UInt32 :=
+  command "register" registerUsage args fun o p => do
+    let [name] := o.positional | usageError registerUsage
+    unless profileNameOk name do
+      throw (IO.userError s!"invalid name '{name}' (letters, digits, '.', '_', '-'; at most 64)")
+    let me ← p.loadSecret
+    checkOwnKey me
+    let srv ← resolveServer o p
+    let fpr := fingerprint me.pub
+    match ← Remote.lookup srv name with
+    | some u =>
+      unless parseFingerprint u.fingerprint == some fpr do
+        throw (IO.userError s!"the name '{name}' is already taken on {srv.url} by another key")
+      IO.println s!"'{name}' is already registered on {srv.url} with this profile's key"
+    | none =>
+      let reported ← Remote.register srv name (armorKey me.pub)
+      unless parseFingerprint reported == some fpr do
+        throw (IO.userError s!"the server reported the fingerprint {reported} for this profile's key, which has {hexOf fpr}: it is misbehaving")
+      IO.println s!"registered '{name}' on {srv.url}"
+    p.withLock do
+      p.saveServerConfig { (← p.loadServerConfig) with server := some (toString srv.url), name := some name }
+    IO.println "Your lean-chat fingerprint (give it to your contacts over a channel you trust):"
+    IO.println s!"      {showFingerprint fpr}"
+    IO.println s!"They add you with: lean-chat contact fetch {name} --fingerprint '<this fingerprint>'"
+    return 0
+
+/-! ## `contact fetch` -/
+
+/-- Fetch `name`'s key from the server and pin it, if its fingerprint is confirmed. -/
+def contactFetch (o : Opts) (p : Profile) (name : String) : IO UInt32 := do
+  checkContactName name
+  let srv ← resolveServer o p
+  let some u ← Remote.lookup srv name
+    | throw (IO.userError s!"{srv.url} knows no user named '{name}'")
+  let source := s!"the key {srv.url} sent for '{name}'"
+  let key ← orFail source (readKeyBlock (Bytes.ofString u.publicKey))
+  discard <| orFail s!"{source} cannot be used" (checkKey key (← KeyGen.now))
+  let fpr := fingerprint key
+  unless parseFingerprint u.fingerprint == some fpr do
+    throw (IO.userError s!"the server's answer is inconsistent: {source} does not have the fingerprint it reported")
+  match o.fingerprint with
+  | some typed =>
+    checkTypedFingerprint typed fpr source
+    pinContact p name key
+    return 0
+  | none =>
+    IO.eprintln s!"{srv.url} sent this key for '{name}':"
+    for (uid, _) in key.userIds do IO.eprintln s!"  user ID: {userIdText uid}"
+    IO.eprintln s!"  lean-chat fingerprint: {showFingerprint fpr}"
+    let stdin ← IO.getStdin
+    if ← stdin.isTty then
+      IO.eprint s!"Is this exactly the fingerprint {name} gave you over a channel you trust (in person, by phone)?\nType yes to pin it: "
+      (← IO.getStderr).flush
+      if (← stdin.getLine).trimAscii.toString == "yes" then
+        pinContact p name key
+        return 0
+      IO.eprintln "Nothing pinned."
+      return 1
+    else
+      IO.eprintln "The server is not trusted. Nothing pinned. Ask the contact for their lean-chat fingerprint"
+      IO.eprintln "over a channel you trust (in person, by phone), then run"
+      IO.eprintln s!"  lean-chat contact fetch {name} --fingerprint '<the fingerprint they gave you>'"
+      return 1
+
+/-- `contact`, with `contact fetch` added to the offline subcommands. -/
+def contactWithFetch (args : List String) : IO UInt32 :=
+  match parseOpts args with
+  | .ok { positional := "fetch" :: _, .. } =>
+    command "contact" contactUsage args fun o p => do
+      match o.positional with
+      | ["fetch", name] => contactFetch o p name
+      | _ => usageError contactUsage
+  | _ => contact args
+
+/-! ## `send` and `inbox` -/
+
+def sendUsage : String :=
+  "usage: lean-chat send NAME [TEXT...] [--server URL]   (the text is read from stdin if not given)"
+
+def send (args : List String) : IO UInt32 :=
+  command "send" sendUsage args fun o p => do
+    match o.positional with
+    | name :: words =>
+      let srv ← resolveServer o p
+      let (c, armored) ← sealFor p name words
+      let id ← Remote.post srv (hexOf c.fingerprint) armored
+      IO.println s!"sent to '{name}' (message {id} on {srv.url})"
+      return 0
+    | [] => usageError sendUsage
+
+def inboxUsage : String := "usage: lean-chat inbox [--server URL]"
+
+def showFetched : Fetched → IO Unit
+  | .delivered _ d => showDelivered d
+  | .rejected id r => IO.eprintln s!"message {id} from the server rejected (not shown): {r}"
+
+def inbox (args : List String) : IO UInt32 :=
+  command "inbox" inboxUsage args fun o p => do
+    unless o.positional.isEmpty do return ← usageError inboxUsage
+    let srv ← resolveServer o p
+    let r ← receiveNew p srv showFetched
+    if r.delivered == 0 && r.rejected == 0 then IO.println "no new messages"
+    if r.rejected > 0 then
+      IO.eprintln s!"{r.rejected} message(s) rejected; the server, or someone using it, sent messages that fail the checks"
+      return 1
+    return 0
+
+end Commands
+
+end LeanChat.Client

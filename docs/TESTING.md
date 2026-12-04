@@ -9,6 +9,7 @@ lake test -- protocol        # the protocol core: honest runs, and the attack su
 lake test -- offline fault lock   # the client store: offline chat, crash injection, the profile lock
 lake test -- server          # the server: the API, over HTTP/1.1 in memory, and as a process over TCP
 lake test -- url http-client # the HTTP client: URLs, the exchange without a network, sockets, processes
+lake test -- online          # chat through the server: in process, and as separate processes
 lake exe trust-report        # audit the trust boundary and the axioms used by all declarations
 ```
 
@@ -96,6 +97,8 @@ and append it to `allSuites`.
 | `http-client` | `Test/Net/HttpClient.lean` | The pure exchange: the GET and POST bytes (request line, `Host`, `Connection`, `User-Agent`, `Content-Length`); reserved and invalid headers, invalid methods refused. Responses whole and byte by byte, chunked (whole and in pieces), read to the end of the stream, after an interim `100`, `204`, empty; refused: truncated, nothing, not HTTP, two lengths; over the size limit by declared length, by chunks and to the end of the stream (the body kept stays within the limit), exactly the limit accepted |
 | `http-client-tcp` | `Test/Net/HttpClient.lean` | Over sockets: `Client.Remote` against the Stage 16 server in this process (health, register, a taken name with its status, lookup, unknown and invalid names, post, fetch with paging, a refused post, a base URL); fake servers that never answer (timed out on time), answer slowly in chunked pieces, hang up mid-body, or send too much; nothing listening; `https://` refused |
 | `http-client-process` | `Test/Net/HttpClient.lean` | `lean-chat dev http-get`/`http-post` as processes against `lean-chat-server`: health, a 404 with `-i` (exit 1), registering a key, `-o`, a bad URL, a missing URL (exit 2) |
+| `online-chat` | `Test/Client/Online.lean` | The online commands in process, against the Stage 16 server in this process: `register` (no server refused; the server remembered; again: already registered; a name taken by another key, an invalid name refused); `contact fetch` (no fingerprint: shown, nothing pinned, the server's fingerprint not suggested; a wrong one refused; the right one; again refused; at a terminal `no` pins nothing, `yes` pins; an unknown name); `send` (words, standard input, a non-contact refused); `inbox` (both messages in order, then none new); a message delivered again by the server: a replay, not shown; a message from someone not pinned: rejected; the cursor lost: everything rejected, nothing shown twice, the inbox on disk unchanged; paging two per page; the server down; usage errors |
+| `online-process` | `Test/Client/Online.lean` | The Stage 18 demo as processes: `lean-chat-server serve` and two `lean-chat` profiles: keygen, register, `contact fetch` (refused without a fingerprint and no terminal; pinned with it), send, inbox, reply, nothing new |
 | `protocol-honest` | `Test/Protocol/Attacks.lean` | `Protocol.Concrete` (the core over OpenPGP): Alice to Bob and back, accepted with exactly the envelope composed; several contacts, empty and long messages; the wire message is a profile message carrying Alice's tagged signature; composing refuses an invalid envelope. Every test key meets the hypotheses of `Concrete.receive_compose` |
 | `protocol-attacks` | `Test/Protocol/Attacks.lean` | Each attack rejected by its check (§2.2), with the reason printed: tampering, truncation and garbage (1); the wrong recipient (1); an unknown sender, Mallory signing as Alice, a signed non-envelope (2); no chat tag, the tag only in the unhashed area, gpg's signed envelope (3); Mallory's key pinned under Alice's fingerprint (4); Bob forwarding Alice's message to Carol (5); replays in the same session, re-encrypted, and after saving and reloading the seen-set (6). Controls: new ids, and the same id from another sender, are accepted |
 
@@ -183,6 +186,10 @@ fetch from it, from any earlier id, if the page is large enough).
 
 Stage 17 adds, unconditionally: `Net.Exchange.feed_bounded` (whatever bytes a server sends, the response
 body the client holds stays within its limit).
+
+Stage 18 adds `Client.ServerConfig.cursor_setCursor` (the mailbox cursor just saved is the one read
+back). `inbox` relies on the Stage 15 results for what matters: every message goes through
+`Client.accept`, so nothing is shown twice whatever the server re-delivers.
 
 The test vectors for RFC 7748, RFC 8032 and RFC 3394 are in `Test/Vectors/RfcData.lean` and
 `Test/Vectors/KeyWrapData.lean`. They were extracted mechanically from the RFC texts rather than typed in.

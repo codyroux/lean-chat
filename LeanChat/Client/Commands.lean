@@ -38,6 +38,7 @@ structure Opts where
   output : Option String := none
   fingerprint : Option String := none
   importFile : Option String := none
+  server : Option String := none
   positional : List String := []
 
 /-- Parse options; `-` alone is a positional argument (standard input). -/
@@ -56,6 +57,7 @@ def parseOpts : List String → Except String Opts
     | "-o" | "--output" => withValue fun o v => { o with output := some v }
     | "--fingerprint" => withValue fun o v => { o with fingerprint := some v }
     | "--import" => withValue fun o v => { o with importFile := some v }
+    | "--server" => withValue fun o v => { o with server := some v }
     | _ =>
       if a.startsWith "-" && a != "-" then .error s!"unknown option {a}"
       else do
@@ -163,15 +165,38 @@ def exportKey (args : List String) : IO UInt32 :=
 
 def contactUsage : String :=
   "usage: lean-chat contact add NAME KEY.asc --fingerprint FINGERPRINT\n" ++
+  "       lean-chat contact fetch NAME [--fingerprint FINGERPRINT] [--server URL]\n" ++
   "       lean-chat contact list\n" ++
   "       lean-chat contact remove NAME"
+
+def checkContactName (name : String) : IO Unit :=
+  unless profileNameOk name do
+    throw (IO.userError s!"invalid contact name '{name}' (letters, digits, '.', '_', '-')")
+
+/-- Check the fingerprint the user typed (`--fingerprint`) against the key's; `source` says where the
+    key came from. -/
+def checkTypedFingerprint (typed : String) (fpr : List UInt8) (source : String) : IO Unit := do
+  let some expected := parseFingerprint typed
+    | throw (IO.userError "--fingerprint must be a lean-chat fingerprint: 64 hex digits (spaces allowed)")
+  if expected ≠ fpr then
+    throw (IO.userError s!"{source} does not have the fingerprint you gave: it has\n      {showFingerprint fpr}\nDo not add it; check how you got the key.")
+
+/-- Pin `key` as the contact `name`, once its fingerprint has been confirmed. -/
+def pinContact (p : Profile) (name : String) (key : KeyBlock) : IO Unit := do
+  let fpr := fingerprint key
+  p.withLock do
+    let cs ← p.loadContacts
+    if cs.any (·.name == name) then throw (IO.userError s!"there is already a contact named '{name}'")
+    if let some c := cs.find? (·.fingerprint == fpr) then
+      throw (IO.userError s!"this key is already pinned as contact '{c.name}'")
+    p.saveContacts (cs ++ [{ name, fingerprint := fpr, key }])
+  IO.println s!"added contact '{name}' ({showFingerprint fpr})"
 
 def contact (args : List String) : IO UInt32 :=
   command "contact" contactUsage args fun o p => do
     match o.positional with
     | ["add", name, file] =>
-      unless profileNameOk name do
-        throw (IO.userError s!"invalid contact name '{name}' (letters, digits, '.', '_', '-')")
+      checkContactName name
       let key ← orFail file (readKeyBlock (← IO.FS.readBinFile file))
       discard <| orFail s!"{file}: this key cannot be used" (checkKey key (← KeyGen.now))
       let fpr := fingerprint key
@@ -181,17 +206,8 @@ def contact (args : List String) : IO UInt32 :=
           IO.eprintln s!"Compare it with {name} over a channel you trust (in person, by phone), then run"
           IO.eprintln s!"  lean-chat contact add {name} {file} --fingerprint '{showFingerprint fpr}'"
           return 1
-      let some expected := parseFingerprint typed
-        | throw (IO.userError "--fingerprint must be a lean-chat fingerprint: 64 hex digits (spaces allowed)")
-      if expected ≠ fpr then
-        throw (IO.userError s!"the key in {file} does not have the fingerprint you gave: it has\n      {showFingerprint fpr}\nDo not add it; check how you got the key.")
-      p.withLock do
-        let cs ← p.loadContacts
-        if cs.any (·.name == name) then throw (IO.userError s!"there is already a contact named '{name}'")
-        if let some c := cs.find? (·.fingerprint == fpr) then
-          throw (IO.userError s!"this key is already pinned as contact '{c.name}'")
-        p.saveContacts (cs ++ [{ name, fingerprint := fpr, key }])
-      IO.println s!"added contact '{name}' ({showFingerprint fpr})"
+      checkTypedFingerprint typed fpr s!"the key in {file}"
+      pinContact p name key
       return 0
     | ["list"] =>
       for c in ← p.loadContacts do
@@ -218,19 +234,25 @@ def dropFinalNewline (l : List UInt8) : List UInt8 :=
   | 10 :: rest => rest.reverse
   | _ => l
 
+/-- Sign and encrypt a message to the contact `name`: the words, or standard input if there are none.
+    Both keys are checked first. The contact, and the message armored. -/
+def sealFor (p : Profile) (name : String) (words : List String) : IO (Contact × String) := do
+  let me ← p.loadSecret
+  let some c := (← p.loadContacts).find? (·.name == name)
+    | throw (IO.userError s!"no contact named '{name}' (see `lean-chat contact list`)")
+  checkOwnKey me
+  discard <| orFail s!"the key of '{name}' cannot be used" (checkKey c.key (← KeyGen.now))
+  let body ← if words.isEmpty then pure (dropFinalNewline (Bytes.toList (← readStdin)))
+    else pure (Bytes.toList (Bytes.ofString (" ".intercalate words)))
+  let wire ← orFail "cannot seal the message" (← composeIO me c.key body)
+  return (c, Armor.encode { kind := .message, data := Bytes.ofList wire })
+
 def «seal» (args : List String) : IO UInt32 :=
   command "seal" sealUsage args fun o p => do
     match o.positional with
     | name :: words =>
-      let me ← p.loadSecret
-      let some c := (← p.loadContacts).find? (·.name == name)
-        | throw (IO.userError s!"no contact named '{name}' (see `lean-chat contact list`)")
-      checkOwnKey me
-      discard <| orFail s!"the key of '{name}' cannot be used" (checkKey c.key (← KeyGen.now))
-      let body ← if words.isEmpty then pure (dropFinalNewline (Bytes.toList (← readStdin)))
-        else pure (Bytes.toList (Bytes.ofString (" ".intercalate words)))
-      let wire ← orFail "cannot seal the message" (← composeIO me c.key body)
-      writeOut o.output (Armor.encode { kind := .message, data := Bytes.ofList wire })
+      let (_, armored) ← sealFor p name words
+      writeOut o.output armored
       if let some f := o.output then IO.eprintln s!"sealed a message to '{name}' in {f}"
       return 0
     | [] => usageError sealUsage

@@ -34,7 +34,8 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S15 Client store & offline mode | ✅ done | Profiles in `~/.lean-chat/<profile>/`; `keygen` (or `keygen --import` of a gpg key), `whoami`, `export-key`, `contact add/list/remove` (pinning a checked fingerprint), `seal`, `open`. Keys checked before use: good self-signatures only, expiration enforced. Pure `accept`, proved: the seen-set contains every delivered message, none is delivered twice. Seen-set written (temp file, rename) before the inbox, both before showing; crash injection at every step; a profile lock, tested across processes. Offline chat with a gpg-made key in the interop script |
 | S16 HTTP server | ✅ done | `lean-chat-server serve` on `Std.Http.Server`: the §2.1 API as a pure function (`Server.route`) behind a thin handler, in-memory store under a mutex, body and message size limits, one JSON log line per request. Tested pure, through the HTTP/1.1 parser in memory, and as a separate process over TCP; `curl` demo. Proof: a stored message is in the next fetch |
 | S17 HTTP client | ✅ done | `Net.HttpClient` on `Std.Http`'s H1 machine in its client direction, over `Std.Async.TCP`: one request per connection, fixed-length, chunked and read-to-end bodies, time limits on lookup, connect and the whole exchange, a response size limit. `Net.Url` (strict `http://`/`https://` URLs), `Client.Remote` (typed calls to the §2.1 API), `dev http-get`/`http-post`. Tested pure (byte by byte, malformed, truncated, oversized), over sockets against the server and fake servers (silent, slow, hanging up, flooding), and as processes. Proof: the body kept in memory never exceeds the limit |
-| S18 Online chat (MVP) | next | |
+| S18 Online chat (MVP) | ✅ done | **M3 reached:** `register`, `contact fetch` (pinned only with the fingerprint the contact gave: `--fingerprint`, or `yes` at a terminal), `send`, `inbox`; two profiles chat through `lean-chat-server`. Every fetched message goes through `Client.accept`: a re-delivered message is a replay, a non-contact's is rejected, losing the cursor shows nothing twice. Tested in process and as separate processes. Proof: the saved mailbox cursor is the one read back |
+| S19 Server hardening & automated end-to-end tests | next | |
 
 ---
 
@@ -657,6 +658,24 @@ commands that show progress.
   - `inbox`
 - *Demo:* **two terminals, Alice and Bob chatting through the server.**
 - **Milestone M3: working encrypted chat over HTTP.**
+- *As built:*
+  - `lean-chat register NAME [--server URL]`, `contact fetch NAME [--fingerprint FPR]`,
+    `send NAME [TEXT...]`, `inbox`, in `Client.Online`. `register` saves the server and the name in the
+    profile's `server.json`; the other commands use it unless `--server` is given. Registering again
+    with the same key is accepted; a name held by another key is refused, and so is a server that
+    reports a fingerprint other than the key's.
+  - `contact fetch` checks the key the server sends (`checkKey`, and that it has the fingerprint the
+    server reported), then pins it only if the user confirms the fingerprint: `--fingerprint` must
+    match, or, at a terminal, the user sees it and types `yes`. Without either nothing is pinned, and
+    the instructions do not offer the server's fingerprint for copying. `contact add` and
+    `contact fetch` share the pinning code.
+  - `inbox` holds the profile lock throughout; it pages through the mailbox from the cursor and passes
+    every message to the pure `Client.accept` (checks 1–6, the seen-set). A delivered message is saved
+    (seen-set, then inbox) before it is shown; a rejected one is reported with its reason and the exit
+    code is 1. The cursor (per server and mailbox) is saved after each page, so a crash means messages
+    are fetched again and rejected as replays: the cursor saves work, the seen-set gives the guarantee.
+    Proved: `ServerConfig.cursor_setCursor`.
+  - Not yet: forwarding and the evil server are S19's end-to-end tests; the interactive `chat` is S22.
 
 **S19 · Server hardening & automated end-to-end tests**
 - Server: append-only JSON-lines persistence that survives a restart; names, fingerprints and armor are

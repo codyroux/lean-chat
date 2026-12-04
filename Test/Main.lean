@@ -20,6 +20,7 @@ import Test.Protocol.Attacks
 import Test.Client.Offline
 import Test.Server.Api
 import Test.Net.HttpClient
+import Test.Client.Online
 
 /-!
 # `lake test` driver
@@ -103,6 +104,8 @@ def allSuites : List Suite := [
   LeanChat.Test.Net.HttpClient.exchangeSuite,
   LeanChat.Test.Net.HttpClient.tcpSuite,
   LeanChat.Test.Net.HttpClient.processSuite,
+  LeanChat.Test.Client.Online.onlineSuite,
+  LeanChat.Test.Client.Online.processSuite,
   LeanChat.Test.Unit.Packet.mpiSuite
 ]
 

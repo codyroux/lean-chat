@@ -45,6 +45,7 @@ import LeanChat.Server.Http
 import LeanChat.Net.Url
 import LeanChat.Net.HttpClient
 import LeanChat.Client.Remote
+import LeanChat.Client.Online
 import LeanChat.Client.Keygen
 import LeanChat.OpenPGP.Dump
 import LeanChat.Dev
@@ -94,6 +95,7 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
   `LeanChat.Server.Http` — `lean-chat-server serve` on `Std.Http.Server`.
 * `LeanChat.Net.Url` — server URLs; `LeanChat.Net.HttpClient` — an HTTP/1.1 client on `Std.Http`'s
   H1 machine and `Std.Async.TCP`, with time limits (and the proof that a response body stays within
-  its limit); `LeanChat.Client.Remote` — typed calls to the server's API.
+  its limit); `LeanChat.Client.Remote` — typed calls to the server's API; `LeanChat.Client.Online` — the
+  online commands: `register`, `contact fetch` (the key-binding step), `send`, `inbox`.
 * `LeanChat.Dev` — `lean-chat dev` developer tools.
 -/

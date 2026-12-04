@@ -3,7 +3,7 @@
 An end-to-end-encrypted chat server and client, written in Lean 4. It uses OpenPGP keys to sign and encrypt
 messages over HTTP/HTTPS, and comes with a machine-checked Dolev–Yao proof of confidentiality and authenticity.
 
-Status: stages 1–17 of 30 done (skeleton, CI, trust-boundary audit; byte encodings and ASCII armor;
+Status: stages 1–18 of 30 done (skeleton, CI, trust-boundary audit; byte encodings and ASCII armor;
 vendored C crypto built with Lean's bundled clang; all primitives bound, tested against official
 vectors and OpenSSL, with stated functional contracts; CFB and AES key wrap written in Lean with
 inverse proofs; OpenPGP packet framing, parsing identical to gpg's; v4 keys and fingerprints matching gpg's; signatures parsed, made and verified, interoperating with gpg; key generation, with keys gpg imports
@@ -13,7 +13,8 @@ sign-then-encrypt, opened by gpg and opening gpg's: milestone M2, OpenPGP intero
 matrix, cross-context replay, mutation and fuzz tests; the protocol core, generic over its cryptography,
 with the six receive checks and an attack suite; offline chat by exchanging files, with profiles,
 pinned contacts and replay protection that survives crashes; the relay server: key directory and
-mailboxes over HTTP; the client's HTTP/1.1 stack). See [docs/PLAN.md](docs/PLAN.md)
+mailboxes over HTTP; the client's HTTP/1.1 stack; chat through the server, keys pinned by fingerprint:
+milestone M3, encrypted chat over HTTP). See [docs/PLAN.md](docs/PLAN.md)
 for the architecture, the formal model and the stages; [docs/BUILD.md](docs/BUILD.md) and
 [docs/TESTING.md](docs/TESTING.md) for how to build and test.
 
@@ -29,13 +30,21 @@ lake exe lean-chat seal bob 'hello Bob' -p alice -o m.asc         # Alice writes
 lake exe lean-chat open m.asc -p bob                              # Bob reads it; opening it again: replay
 ```
 
-The relay server (chat through it comes in Stage 18; `curl` and the client's HTTP tools work now, see
-[docs/TESTING.md](docs/TESTING.md)):
+Chat through the relay server (two terminals, or two machines; the server is not trusted: keys are
+pinned by the fingerprint a contact gives you, and every message is checked by the client):
 
 ```bash
-lake exe lean-chat-server serve --port 8080
-lake exe lean-chat dev http-get http://127.0.0.1:8080/v1/health     # or: curl -s localhost:8080/v1/health
+lake exe lean-chat-server serve --port 8080                       # the relay: key directory and mailboxes
+lake exe lean-chat register alice --server http://127.0.0.1:8080 -p alice   # publishes Alice's key
+lake exe lean-chat register bob --server http://127.0.0.1:8080 -p bob
+lake exe lean-chat contact fetch alice --fingerprint '…' -p bob   # the fingerprint Alice gave Bob
+lake exe lean-chat contact fetch bob -p alice                     # or: see it, and type yes to pin it
+lake exe lean-chat send bob 'hello Bob' -p alice
+lake exe lean-chat inbox -p bob                                   # new messages, checked, each shown once
 ```
+
+`curl` and the client's HTTP tools (`lean-chat dev http-get`) also talk to the server; see
+[docs/TESTING.md](docs/TESTING.md).
 
 Developer tools:
 

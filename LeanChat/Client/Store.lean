@@ -15,6 +15,7 @@ Each profile lives in `<home>/<profile>/`, where `<home>` is `--home`, else `$LE
 | `contacts.json` | name → pinned lean-chat fingerprint and public key (armored)               |
 | `seen.json`     | the seen-set: sender fingerprint and id of every accepted message          |
 | `inbox.jsonl`   | every delivered message, one JSON object per line                          |
+| `server.json`   | the server, the name registered there, how far each mailbox has been read  |
 | `lock`          | locked exclusively while a command reads and writes the profile            |
 
 **Accepting a message** (`acceptMessage`) holds the lock, loads the state, computes the new state with
@@ -97,6 +98,7 @@ def Profile.contactsPath (p : Profile) : System.FilePath := p.dir / "contacts.js
 def Profile.seenPath (p : Profile) : System.FilePath := p.dir / "seen.json"
 def Profile.inboxPath (p : Profile) : System.FilePath := p.dir / "inbox.jsonl"
 def Profile.lockPath (p : Profile) : System.FilePath := p.dir / "lock"
+def Profile.serverPath (p : Profile) : System.FilePath := p.dir / "server.json"
 
 /-- `--home`, else `$LEAN_CHAT_HOME`, else `~/.lean-chat`. -/
 def homeDir (override : Option String) : IO System.FilePath := do
