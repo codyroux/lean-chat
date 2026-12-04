@@ -3,6 +3,7 @@ import LeanChat.OpenPGP.Key
 import LeanChat.OpenPGP.Signature
 import LeanChat.OpenPGP.SecretKey
 import LeanChat.OpenPGP.SignedMessage
+import LeanChat.OpenPGP.EncryptedMessage
 import LeanChat.OpenPGP.Armor
 import LeanChat.Util.Hex
 import LeanChat.Util.Time
@@ -140,6 +141,17 @@ def gpgDetails (p : Packet) : List String :=
         s!"	version 3, sigclass 0x{hexByte o.sigType}, digest {o.hashAlgo.toNat}, " ++
           s!"pubkey {algoEdDsaLegacy.toNat}, last={if o.last then 1 else 0}"]
     | .error _ => []
+  | 1 =>
+    match parsePkesk p.body with
+    | .ok k =>
+      [s!":pubkey enc packet: version 3, algo {algoEcdh.toNat}, keyid {upperHex (Bytes.ofList k.keyId)}",
+        s!"	data: [{bitLength (0x40 :: k.ephemeral)} bits]",
+        s!"	data: [{(k.wrapped.length + 1) * 8} bits]"]
+    | .error _ => []
+  | 18 =>
+    match p.body with
+    | 1 :: _ => [":encrypted data packet:", s!"	length: {p.body.length}", "	mdc_method: 2"]
+    | _ => []
   | 11 =>
     match parseLiteral p.body with
     | .ok l =>
@@ -157,6 +169,8 @@ def gpgLines (i : PacketInfo) : List String :=
   gpgHeaderLine i ::
     if i.packet.tag == 11 && i.lengthDesc == "partial" && !details.isEmpty then
       details.dropLast ++ ["	raw data: unknown length"]
+    else if i.packet.tag == 18 && i.lengthDesc == "partial" && !details.isEmpty then
+      details.set 1 "	length: unknown"
     else details
 
 /-- Pad a string on the right to `n` characters. -/
@@ -214,6 +228,17 @@ def details (p : Packet) : List String :=
       [s!"    format {Char.ofNat l.format.toNat}, file name \"{userIdText l.filename}\", date " ++
         s!"{Time.utcDate l.date}, {l.data.length} bytes of data"]
     | .error e => [s!"    not a lean-chat literal packet: {e.msg}"]
+  | 1 =>
+    match parsePkesk p.body with
+    | .ok k =>
+      let to := if k.keyId == wildcardKeyId then "a hidden recipient" else s!"key ID {upperHex (Bytes.ofList k.keyId)}"
+      [s!"    session key for {to}, ECDH Curve25519 (ephemeral key, {k.wrapped.length}-byte wrapped key)"]
+    | .error e => [s!"    not a lean-chat session key packet: {e.msg}"]
+  | 18 =>
+    match p.body with
+    | 1 :: _ => ["    version 1 (CFB with MDC)"]
+    | v :: _ => [s!"    version {v.toNat}: not supported by lean-chat"]
+    | [] => []
   | _ => []
 
 /-- A transferable public key in the layout of `gpg --fingerprint --with-subkey-fingerprints`. Usage

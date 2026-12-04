@@ -289,6 +289,14 @@ def takeOption (name : String) : List String → Except String (Option String ×
       let (v, others) ← takeOption name rest
       return (v, a :: others)
 
+/-- A time option, or now. -/
+def timeOrNow (time : Option String) : IO Nat :=
+  match time with
+  | some t => match t.toNat? with
+    | some n => pure n
+    | none => throw (IO.userError s!"not a time: {t}")
+  | none => KeyGen.now
+
 /-- `pgp-sign SECRETKEY [FILE] [--time T] [-o OUT]`: an armored signed message carrying the chat tag. -/
 def pgpSign (args : List String) : IO UInt32 := do
   match takeOption "--time" args with
@@ -298,11 +306,7 @@ def pgpSign (args : List String) : IO UInt32 := do
       let some keyFile := a.positional.head?
         | throw (IO.userError "usage: pgp-sign SECRETKEY [FILE] [--time T] [-o OUT]")
       let b ← readSecretKey keyFile
-      let created ← match time with
-        | some t => match t.toNat? with
-          | some n => pure n
-          | none => throw (IO.userError s!"not a time: {t}")
-        | none => KeyGen.now
+      let created ← timeOrNow time
       let data ← readInput a.positional[1]?
       match b.primary.signMessage created (Bytes.toList data) with
       | .ok m => writeOutput a.output (Armor.encode { kind := .message, data := Bytes.ofList m.serialize }).toUTF8
@@ -364,6 +368,76 @@ def pgpVerify (args : List String) : IO UInt32 := do
     catch e => IO.eprintln s!"lean-chat dev pgp-verify: {e}"; return 2
   | _ => IO.eprintln pgpVerifyUsage; return 2
 
+/-- Encryption randomness from 80 bytes of hex (ephemeral scalar, session key, prefix block). -/
+def fixedRandomness (hexStr : String) : IO EncryptionRandomness := do
+  let some b := Hex.decode hexStr
+    | throw (IO.userError "--insecure-fixed-random needs 160 hex digits")
+  if b.size ≠ 80 then throw (IO.userError "--insecure-fixed-random needs 160 hex digits")
+  let ephemeral ← orFail "randomness" (BytesN.ofBytes? (b.extract 0 32))
+  let sessionKey ← orFail "randomness" (BytesN.ofBytes? (b.extract 32 64))
+  let prefixBlock ← orFail "randomness" (BytesN.ofBytes? (b.extract 64 80))
+  return { ephemeral, sessionKey, prefixBlock }
+
+/--
+`pgp-encrypt KEY [FILE] [--time T] [-o OUT]`: an armored message encrypting FILE (as literal data) to
+KEY's encryption subkey. `--insecure-fixed-random HEX` replaces the OS randomness, so test fixtures can
+be reproduced; never use it otherwise.
+-/
+def pgpEncrypt (args : List String) : IO UInt32 := do
+  match takeOption "--time" args with
+  | .error e => IO.eprintln s!"lean-chat dev pgp-encrypt: {e}"; return 2
+  | .ok (time, args) =>
+  match takeOption "--insecure-fixed-random" args with
+  | .error e => IO.eprintln s!"lean-chat dev pgp-encrypt: {e}"; return 2
+  | .ok (fixed, args) =>
+    withArgs "pgp-encrypt" 2 args fun a => do
+      let some keyFile := a.positional.head?
+        | throw (IO.userError "usage: pgp-encrypt KEY [FILE] [--time T] [-o OUT]")
+      let b ← readPublicKey keyFile
+      let sub ← match b.encryptionKey with
+        | .ok k => pure k
+        | .error e => throw (IO.userError s!"{keyFile}: {e}")
+      let created ← timeOrNow time
+      let data ← readInput a.positional[1]?
+      let rnd ← match fixed with
+        | some h => fixedRandomness h
+        | none => EncryptionRandomness.generate
+      let ps ← orFail "encryption" (encryptLiteral sub rnd ⟨0x62, [], created, Bytes.toList data⟩)
+      writeOutput a.output (Armor.encode { kind := .message, data := Bytes.ofList (serializeAll ps) }).toUTF8
+
+/--
+`pgp-decrypt SECRETKEY [FILE] [-o OUT]`: decrypt a message encrypted to one of SECRETKEY's encryption
+subkeys and write its data. Nothing is written unless the integrity check passes. A signed message
+inside is reported, not verified (Stage 12 adds `seal`/`open`). Exit codes: 0 decrypted, 1 refused,
+2 usage or I/O error.
+-/
+def pgpDecrypt (args : List String) : IO UInt32 := do
+  match parseIoArgs args with
+  | .ok { positional := keyFile :: rest, output } =>
+    if rest.length > 1 then IO.eprintln "usage: lean-chat dev pgp-decrypt SECRETKEY [FILE] [-o OUT]"; return 2
+    try
+      let b ← readSecretKey keyFile
+      let raw ← readInput rest.head?
+      let data ← match Dump.binaryOrArmored raw with
+        | .ok d => pure d
+        | .error e => throw (IO.userError e)
+      let ps ← match parsePackets (Bytes.toList data) with
+        | .ok infos => pure (infos.map (·.packet))
+        | .error e => throw (IO.userError s!"malformed packet stream {e}")
+      match (decryptPackets b.decryptionKeys ps).bind parseContent with
+      | .error e => IO.eprintln s!"lean-chat dev pgp-decrypt: refused: {e}"; return 1
+      | .ok (.literal l) =>
+        IO.eprintln s!"decrypted: literal data, {l.data.length} bytes, integrity check passed"
+        writeOutput output (Bytes.ofList l.data)
+        return 0
+      | .ok (.signed m) =>
+        IO.eprintln s!"decrypted: a signed message by key ID {upperHex (Bytes.ofList m.onePass.keyId)}, {
+          m.literal.data.length} bytes, integrity check passed; the signature is not checked here"
+        writeOutput output (Bytes.ofList m.literal.data)
+        return 0
+    catch e => IO.eprintln s!"lean-chat dev pgp-decrypt: {e}"; return 2
+  | _ => IO.eprintln "usage: lean-chat dev pgp-decrypt SECRETKEY [FILE] [-o OUT]"; return 2
+
 /-- `keygen-from SEED_HEX SCALAR_HEX TIME USERID PREFIX`: a key from given secrets, for reproducible
     test fixtures. Never use it for a real identity: its secrets are on the command line. -/
 def keygenFrom (args : List String) : IO UInt32 := do
@@ -409,6 +483,10 @@ def spec : Cli.Spec where
       stage := 6, handler := some pgpDump },
     { name := "pgp-sign", summary := "make a signed message with the chat tag:  pgp-sign SECRETKEY [FILE] [--time T] [-o OUT]",
       stage := 10, handler := some pgpSign },
+    { name := "pgp-encrypt", summary := "encrypt to a key:  pgp-encrypt KEY [FILE] [--time T] [-o OUT]",
+      stage := 11, handler := some pgpEncrypt },
+    { name := "pgp-decrypt", summary := "decrypt with a secret key:  pgp-decrypt SECRETKEY [FILE] [-o OUT] (exit 0 ok, 1 refused)",
+      stage := 11, handler := some pgpDecrypt },
     { name := "pgp-verify", summary := "check a signed message or detached signature:  pgp-verify [--require-tag] KEY SIGNED [-o OUT] | KEY SIGNATURE [FILE] (exit 0 good, 1 bad)",
       stage := 8, handler := some pgpVerify },
     { name := "keygen-from", summary := "key from given secrets (test fixtures only):  keygen-from SEED_HEX SCALAR_HEX TIME USERID PREFIX",

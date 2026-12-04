@@ -3,11 +3,12 @@
 An end-to-end-encrypted chat server and client, written in Lean 4. It uses OpenPGP keys to sign and encrypt
 messages over HTTP/HTTPS, and comes with a machine-checked Dolev–Yao proof of confidentiality and authenticity.
 
-Status: stages 1–10 of 30 done (skeleton, CI, trust-boundary audit; byte encodings and ASCII armor;
+Status: stages 1–11 of 30 done (skeleton, CI, trust-boundary audit; byte encodings and ASCII armor;
 vendored C crypto built with Lean's bundled clang; all primitives bound, tested against official
 vectors and OpenSSL, with stated functional contracts; CFB and AES key wrap written in Lean with
 inverse proofs; OpenPGP packet framing, parsing identical to gpg's; v4 keys and fingerprints matching gpg's; signatures parsed, made and verified, interoperating with gpg; key generation, with keys gpg imports
-and uses; signed messages carrying the lean-chat tag, verified by gpg). See [docs/PLAN.md](docs/PLAN.md)
+and uses; signed messages carrying the lean-chat tag, verified by gpg; encryption and decryption interoperating with
+gpg, with the integrity check made before any plaintext is released). See [docs/PLAN.md](docs/PLAN.md)
 for the architecture, the formal model and the stages; [docs/BUILD.md](docs/BUILD.md) and
 [docs/TESTING.md](docs/TESTING.md) for how to build and test.
 
@@ -18,6 +19,8 @@ lake exe lean-chat keygen 'Alice <alice@example.org>' alice   # writes alice.pub
 lake exe lean-chat dev pgp-dump alice.pub.asc                   # packets, fingerprints, self-signatures
 echo hi | lake exe lean-chat dev pgp-sign alice.sec.asc -o hi.asc   # a signed message with the chat tag
 lake exe lean-chat dev pgp-verify --require-tag alice.pub.asc hi.asc  # also: gpg --verify hi.asc
+echo secret | lake exe lean-chat dev pgp-encrypt alice.pub.asc -o s.asc   # also: gpg --encrypt -z 0
+lake exe lean-chat dev pgp-decrypt alice.sec.asc s.asc                 # also: gpg --decrypt s.asc
 ```
 
 The secret key file is not passphrase-protected (passphrases are a stretch goal); keep it private.

@@ -25,6 +25,21 @@
 #                              writes with partial body lengths (its listing stops after the literal packet)
 #   hello-signed-compressed.gpg    gpg --sign with gpg's default compression (lean-chat refuses it)
 # and a `.packets` file (`gpg --list-packets`) for each uncompressed signed message.
+# Encrypted messages (Stage 11):
+#   hello-enc-by-us.asc        ../gpg/hello.txt encrypted to Bob by `lean-chat dev pgp-encrypt`, reproducible
+#                              (fixed time and --insecure-fixed-random)
+#   hello-enc-by-us.decrypt    gpg's status lines for decrypting it; the script fails unless gpg decrypts it
+#                              with a good MDC to exactly ../gpg/hello.txt
+#   big-enc-to-bob.gpg         700 lines "lean-chat streaming test line" encrypted from a pipe (partial lengths)
+#   hello-enc-to-bob-hidden.gpg    encrypted with --throw-keyids (the PKESK hides its recipient)
+#   hello-enc-to-bob-and-carol.gpg two recipients; Carol is a gpg-made key whose secret stays in the
+#                              throwaway keyring
+#   hello-enc-to-carol.gpg     encrypted to Carol only (not to Bob)
+#   hello-enc-default-to-bob.gpg   with gpg's default settings: gpg honours the key's "no compression"
+#                              preference, so this decrypts
+#   hello-enc-compressed-to-bob.gpg    compression forced with --compress-algo zlib (lean-chat refuses it)
+#   hello-signenc-to-bob.gpg   signed by Bob and encrypted to Bob, no compression
+# and a `.packets` file (`gpg --list-only --list-packets`: outer packets only) for each.
 #
 # Usage: bash scripts/gen-lean-chat-fixtures.sh
 set -euo pipefail
@@ -100,6 +115,52 @@ for _ in $(seq 1 400); do printf 'line of stdin data for lean-chat\n'; done |
 gpg_ --local-user bob@example.org --output hello-signed-compressed.gpg --sign "$hello"
 for f in hello-signed-by-us.asc hello-signed-by-gpg.gpg hello-signed-by-gpg-text.gpg stdin-signed-by-gpg.gpg; do
   gpg --batch --list-packets "$f" > "${f%.*}.packets" 2>/dev/null
+done
+
+# Encrypted messages: ours, decrypted by gpg, and gpg's, for lean-chat to decrypt.
+# Ephemeral scalar (32 bytes), session key (32), prefix block (16): public test values.
+eph=404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f
+skey=606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f
+pre=808182838485868788898a8b8c8d8e8f
+fixed_random="$eph$skey$pre"
+rm -f hello-enc-by-us.asc
+(cd "$root" && lake exe lean-chat dev pgp-encrypt "$out/bob.pub.asc" "$hello" --time "$created" \
+  --insecure-fixed-random "$fixed_random" -o "$out/hello-enc-by-us.asc")
+gpg_ --status-fd 1 --output decrypted.tmp --decrypt hello-enc-by-us.asc > hello-enc-by-us.decrypt || true
+for want in '^\[GNUPG:\] DECRYPTION_OKAY$' '^\[GNUPG:\] GOODMDC$' '^\[GNUPG:\] END_DECRYPTION$'; do
+  if ! grep -q "$want" hello-enc-by-us.decrypt; then
+    echo "gpg's decryption of our message lacks $want:" >&2
+    cat hello-enc-by-us.decrypt >&2
+    exit 1
+  fi
+done
+if ! cmp -s decrypted.tmp "$hello"; then
+  echo "gpg decrypted our message to something other than $hello" >&2
+  exit 1
+fi
+rm -f decrypted.tmp
+
+gpg_ --quick-gen-key 'Carol Example <carol@example.org>' ed25519 sign,cert never
+carol="$(gpg --with-colons --list-keys carol@example.org | awk -F: '/^fpr:/ { print $10; exit }')"
+gpg_ --quick-add-key "$carol" cv25519 encr never
+enc() { gpg_ -z 0 --trust-model always "$@"; }
+for _ in $(seq 1 700); do printf 'lean-chat streaming test line\n'; done |
+  enc --recipient bob@example.org --encrypt > big-enc-to-bob.gpg
+enc --throw-keyids --recipient bob@example.org --output hello-enc-to-bob-hidden.gpg --encrypt "$hello"
+enc --recipient bob@example.org --recipient carol@example.org --output hello-enc-to-bob-and-carol.gpg \
+  --encrypt "$hello"
+enc --recipient carol@example.org --output hello-enc-to-carol.gpg --encrypt "$hello"
+# gpg's defaults: it honours Bob's preference for no compression. Forcing zlib overrides it.
+gpg_ --trust-model always --recipient bob@example.org --output hello-enc-default-to-bob.gpg \
+  --encrypt "$hello"
+gpg_ --trust-model always --compress-algo zlib --recipient bob@example.org \
+  --output hello-enc-compressed-to-bob.gpg --encrypt "$hello"
+enc --local-user bob@example.org --recipient bob@example.org --output hello-signenc-to-bob.gpg \
+  --sign --encrypt "$hello"
+for f in hello-enc-by-us.asc big-enc-to-bob.gpg hello-enc-to-bob-hidden.gpg hello-enc-to-bob-and-carol.gpg \
+    hello-enc-to-carol.gpg hello-enc-default-to-bob.gpg hello-enc-compressed-to-bob.gpg \
+    hello-signenc-to-bob.gpg; do
+  gpg --batch --list-only --list-packets "$f" > "${f%.*}.packets" 2>/dev/null
 done
 
 echo "fixtures written to $out"

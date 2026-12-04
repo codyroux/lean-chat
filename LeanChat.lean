@@ -8,6 +8,7 @@ import LeanChat.Crypto.Curve25519
 import LeanChat.Crypto.Random
 import LeanChat.Crypto.Cfb
 import LeanChat.Crypto.KeyWrap
+import LeanChat.Crypto.EcdhKdf
 import LeanChat.Util.Bytes
 import LeanChat.Util.Hex
 import LeanChat.Util.BigEndian
@@ -26,6 +27,9 @@ import LeanChat.OpenPGP.KeyGen
 import LeanChat.OpenPGP.Literal
 import LeanChat.OpenPGP.OnePass
 import LeanChat.OpenPGP.SignedMessage
+import LeanChat.OpenPGP.Seipd
+import LeanChat.OpenPGP.Pkesk
+import LeanChat.OpenPGP.EncryptedMessage
 import LeanChat.Client.Keygen
 import LeanChat.OpenPGP.Dump
 import LeanChat.Dev
@@ -43,7 +47,7 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
 * `LeanChat.Trust.FFI` — every `@[extern]` (the C trust boundary).
 * `LeanChat.Trust.Contracts` — functional contracts of the C primitives (stated assumptions).
 * `LeanChat.Crypto.*` — typed wrappers: hashes, AES, X25519/Ed25519, OS randomness; CFB mode and
-  AES Key Wrap written in Lean (with inverse proofs).
+  AES Key Wrap written in Lean (with inverse proofs), the ECDH KDF.
 * `LeanChat.OpenPGP.Armor` — ASCII armor.
 * `LeanChat.OpenPGP.{Parser,Packet,Mpi,Dump}` — binary parser, packet framing, MPIs/OIDs (with
   roundtrip proofs), packet listings.
@@ -53,6 +57,8 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
   encode, hash, sign, verify, self-signature checks (with roundtrip and sign/verify proofs).
 * `LeanChat.OpenPGP.{Literal,OnePass,SignedMessage}` — literal data and one-pass signature packets,
   signed messages with the chat tag: sign, read, verify (with roundtrip and sign/verify proofs).
+* `LeanChat.OpenPGP.{Pkesk,Seipd,EncryptedMessage}` and `LeanChat.Crypto.EcdhKdf` — ECDH session
+  keys, SEIPDv1 with MDC, encrypted messages (with decrypt-after-encrypt proofs).
 * `LeanChat.OpenPGP.{SecretKey,KeyGen}` — unprotected secret keys (with roundtrip proofs) and key
   generation; `LeanChat.Client.Keygen` — the `lean-chat keygen` command.
 * `LeanChat.Dev` — `lean-chat dev` developer tools.

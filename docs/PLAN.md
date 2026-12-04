@@ -27,7 +27,8 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S08 Signatures (parse, hash, verify) | ✅ done | Subpackets (hashed/unhashed, critical, notations, chat tag), hashing for document, certification and subkey-binding signatures, EdDSALegacy sign and verify. gpg's self-signatures, detached, inline and text-mode signatures verify; signature listings identical to gpg's; RFC 9580 §A.2 passes; bit-flip sweep. Proofs: subpacket and signature roundtrips, canonical re-encoding, honest signatures verify (under the Ed25519 contract) |
 | S09 Key generation & transferable keys | ✅ done | `lean-chat keygen`; unprotected secret keys parsed fail-closed (checksum, canonical form, secret must match public key); gpg imports our public and secret keys, reports all signatures good, lists our packets exactly as we do, signs with our key (we verify) and decrypts to our subkey. lean-chat fingerprint (D7). Proofs: secret key roundtrip and canonical re-encoding |
 | S10 Signed messages | ✅ done | One-pass signature + literal data + signature, read strictly (compression refused). Our signed messages carry the chat tag; gpg verifies them, shows the notation and lists them as we do. gpg's signed messages (binary, text mode, streamed) verify and are reported as untagged. Proofs: literal, one-pass and signed-message roundtrips; honest messages verify and carry the tag (under the Ed25519 contract) |
-| S11 Encryption & decryption | next | |
+| S11 Encryption & decryption | ✅ done | ECDH Cv25519 session keys (X25519, KDF, AES key wrap) and SEIPDv1 with MDC, checked in constant time before any plaintext is released. gpg decrypts ours (good MDC); we decrypt gpg's: streamed, hidden recipient, two recipients, signed and encrypted. Refused: compressed content, data without MDC, AEAD, password encryption, every bit flip that would change the plaintext. Proofs: PKESK roundtrip; the recipient recovers the session key and the plaintext (under the contracts) |
+| S12 Strict message grammar + codec proofs | next | |
 
 ---
 
@@ -497,6 +498,9 @@ commands that show progress.
 **S11 · Encryption & decryption**
 - ECDH Cv25519 PKESKv3: ephemeral X25519, KDF, AES-KW of the session key with checksum.
 - SEIPDv1 with MDC (SHA‑1). The MDC is checked **before any plaintext is released**.
+- PKESKs addressed to other keys are skipped unread, so messages with several recipients decrypt. All
+  session-key failures after parsing give one error, and so do all MDC failures, so the decryptor is
+  not an oracle.
 - *Demo:* `gpg --decrypt` reads our ciphertext; we decrypt `gpg --encrypt -z0 -r alice`. Tampered
   ciphertext is rejected.
 
