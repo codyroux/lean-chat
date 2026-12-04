@@ -3,6 +3,7 @@ import LeanChat.Server.Api
 import LeanChat.Server.Store
 import LeanChat.OpenPGP.KeyGen
 import LeanChat.Net.Url
+import LeanChat.Net.Tls
 
 /-!
 # `lean-chat-server serve`: the API over HTTP/1.1
@@ -15,7 +16,11 @@ query), status, body size and duration. Bodies are never logged.
 With `--data DIR` (Stage 19), each change is appended to the log (`Server.Store`) before it is applied
 and answered, still under the mutex, so the log's order is the order of the changes. If the log
 cannot be written, the change is not made and the answer is `500`. Without `--data` the state is
-only in memory. TLS comes in Stage 20.
+only in memory.
+
+With `--tls-cert FILE --tls-key FILE` (Stage 20), the server speaks HTTPS only: each connection is
+wrapped in TLS (`Net.Tls.serve`, BearSSL's engine) and the same handler runs over it. The files are
+read and checked at startup (an EC key that belongs to the certificate).
 -/
 
 namespace LeanChat.Server
@@ -33,6 +38,10 @@ structure Config where
   log : Bool := true
   /-- Keep the state in this directory (`log.jsonl`); `none`: in memory only. -/
   dataDir : Option System.FilePath := none
+  /-- Serve HTTPS with these credentials; `none`: plain HTTP. -/
+  tls : Option Net.Tls.ServerCredentials := none
+
+def Config.scheme (c : Config) : String := if c.tls.isSome then "https" else "http"
 
 /-- The `Std.Http.Server` configuration: our body limit, short timeouts. -/
 def Config.http (c : Config) : Std.Http.Config :=
@@ -114,7 +123,10 @@ def Handler.new (config : Config) : IO Handler := do
 /-- Serve with `h`; returns the server (to stop it) and the address it listens on. -/
 def Handler.serve (h : Handler) : Async (Std.Http.Server × Net.SocketAddress) := do
   let config := h.config
-  let server ← Std.Http.Server.serve (.v4 ⟨config.host, config.port⟩) h config.http
+  let addr : Net.SocketAddress := .v4 ⟨config.host, config.port⟩
+  let server ← match config.tls with
+    | some creds => Net.Tls.serve addr h creds config.http
+    | none => Std.Http.Server.serve addr h config.http
   return (server, server.localAddr.getD (.v4 ⟨config.host, config.port⟩))
 
 /-- Start serving; returns the server (to stop it) and the address it listens on. -/
@@ -122,13 +134,13 @@ def start (config : Config) : Async (Std.Http.Server × Net.SocketAddress) := do
   (← Handler.new config).serve
 
 /-- Serve until the process is stopped. Prints `lean-chat-server listening on http://HOST:PORT`
-    first, then (unless `--quiet`) where the state is kept. -/
+    (`https://` with TLS) first, then (unless `--quiet`) where the state is kept. -/
 def runForever (config : Config) : IO Unit := do
   let h ← Handler.new config
   Async.block do
     let (server, addr) ← h.serve
     let out ← IO.getStdout
-    out.putStrLn s!"lean-chat-server listening on http://{addr}"
+    out.putStrLn s!"lean-chat-server listening on {config.scheme}://{addr}"
     if config.log then
       out.putStrLn (if h.loadNote.isEmpty then "no --data: the state is kept in memory only" else h.loadNote)
     out.flush
@@ -136,12 +148,22 @@ def runForever (config : Config) : IO Unit := do
 
 def serveUsage : String :=
   "usage: lean-chat-server serve [--data DIR] [--host 127.0.0.1] [--port 8080] [--max-body BYTES]\n" ++
-  "                              [--max-mailbox N] [--quiet]\n" ++
+  "                              [--max-mailbox N] [--tls-cert FILE --tls-key FILE] [--quiet]\n" ++
   "       --data keeps users and mailboxes in DIR/log.jsonl (without it, in memory only)\n" ++
   "       --max-mailbox: messages kept per mailbox, the newest (default 10000)\n" ++
+  "       --tls-cert, --tls-key: serve HTTPS (PEM certificate chain, unencrypted EC key;\n" ++
+  "         scripts/gen-dev-cert.sh makes a self-signed pair)\n" ++
   "       --port 0 picks a free port; --host 0.0.0.0 listens on every interface"
 
-/-- `serve [--data DIR] [--host H] [--port P] [--max-body N] [--max-mailbox N] [--quiet]`. -/
+/-- The `--tls-cert` and `--tls-key` values, and the other arguments. -/
+def takeTlsArgs : List String → Option String × Option String × List String
+  | "--tls-cert" :: v :: rest => let (_, k, r) := takeTlsArgs rest; (some v, k, r)
+  | "--tls-key" :: v :: rest => let (c, _, r) := takeTlsArgs rest; (c, some v, r)
+  | a :: rest => let (c, k, r) := takeTlsArgs rest; (c, k, a :: r)
+  | [] => (none, none, [])
+
+/-- `serve [--data DIR] [--host H] [--port P] [--max-body N] [--max-mailbox N]
+    [--tls-cert FILE --tls-key FILE] [--quiet]`. -/
 def serveCmd (args : List String) : IO UInt32 := do
   let rec parse (c : Config) : List String → Except String Config
     | [] => .ok c
@@ -161,13 +183,20 @@ def serveCmd (args : List String) : IO UInt32 := do
       | some n => parse { c with maxBodyBytes := n, limits := { c.limits with maxMessageBytes := n } } rest
       | none => .error s!"--max-body: not a number: {v}"
     | a :: _ => .error s!"unknown argument {a}"
-  match parse {} args with
+  let (cert, key, rest) := takeTlsArgs args
+  let parsed : Except String Config := match cert, key with
+    | some _, none | none, some _ => .error "--tls-cert and --tls-key go together"
+    | _, _ => parse {} rest
+  match parsed with
   | .error e =>
     IO.eprintln s!"lean-chat-server serve: {e}"
     IO.eprintln serveUsage
     return 2
   | .ok c =>
     try
+      let c ← match cert, key with
+        | some cert, some key => pure { c with tls := some (← Net.Tls.ServerCredentials.load cert key) }
+        | _, _ => pure c
       runForever c
       return 0
     catch e =>

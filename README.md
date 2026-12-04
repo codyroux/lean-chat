@@ -3,7 +3,7 @@
 An end-to-end-encrypted chat server and client, written in Lean 4. It uses OpenPGP keys to sign and encrypt
 messages over HTTP/HTTPS, and comes with a machine-checked Dolev–Yao proof of confidentiality and authenticity.
 
-Status: stages 1–19 of 30 done (skeleton, CI, trust-boundary audit; byte encodings and ASCII armor;
+Status: stages 1–20 of 30 done (skeleton, CI, trust-boundary audit; byte encodings and ASCII armor;
 vendored C crypto built with Lean's bundled clang; all primitives bound, tested against official
 vectors and OpenSSL, with stated functional contracts; CFB and AES key wrap written in Lean with
 inverse proofs; OpenPGP packet framing, parsing identical to gpg's; v4 keys and fingerprints matching gpg's; signatures parsed, made and verified, interoperating with gpg; key generation, with keys gpg imports
@@ -15,7 +15,8 @@ with the six receive checks and an attack suite; offline chat by exchanging file
 pinned contacts and replay protection that survives crashes; the relay server: key directory and
 mailboxes over HTTP; the client's HTTP/1.1 stack; chat through the server, keys pinned by fingerprint:
 milestone M3, encrypted chat over HTTP; a server that keeps its state across restarts, and end-to-end
-tests with real processes, concurrent clients and an evil server). See [docs/PLAN.md](docs/PLAN.md)
+tests with real processes, concurrent clients and an evil server; an HTTPS server on BearSSL's TLS
+engine, driven from Lean). See [docs/PLAN.md](docs/PLAN.md)
 for the architecture, the formal model and the stages; [docs/BUILD.md](docs/BUILD.md) and
 [docs/TESTING.md](docs/TESTING.md) for how to build and test.
 
@@ -42,6 +43,14 @@ lake exe lean-chat contact fetch alice --fingerprint '…' -p bob   # the finger
 lake exe lean-chat contact fetch bob -p alice                     # or: see it, and type yes to pin it
 lake exe lean-chat send bob 'hello Bob' -p alice
 lake exe lean-chat inbox -p bob                                   # new messages, checked, each shown once
+```
+
+The server also speaks HTTPS (the lean-chat client does from Stage 21; curl does now):
+
+```bash
+bash scripts/gen-dev-cert.sh ./dev-tls                              # self-signed, for localhost
+lake exe lean-chat-server serve --port 8443 --tls-cert ./dev-tls/cert.pem --tls-key ./dev-tls/key.pem
+curl --cacert ./dev-tls/cert.pem https://localhost:8443/v1/health
 ```
 
 `curl` and the client's HTTP tools (`lean-chat dev http-get`) also talk to the server; see

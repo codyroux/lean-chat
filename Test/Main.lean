@@ -21,6 +21,7 @@ import Test.Client.Offline
 import Test.Server.Api
 import Test.Server.Store
 import Test.Net.HttpClient
+import Test.Net.Tls
 import Test.Client.Online
 import Test.E2E.Scenarios
 
@@ -107,6 +108,10 @@ def allSuites : List Suite := [
   LeanChat.Test.Net.HttpClient.exchangeSuite,
   LeanChat.Test.Net.HttpClient.tcpSuite,
   LeanChat.Test.Net.HttpClient.processSuite,
+  LeanChat.Test.Net.Tls.credentialsSuite,
+  LeanChat.Test.Net.Tls.engineSuite,
+  LeanChat.Test.Net.Tls.serverSuite,
+  LeanChat.Test.Net.Tls.processSuite,
   LeanChat.Test.Client.Online.onlineSuite,
   LeanChat.Test.Client.Online.processSuite,
   LeanChat.Test.E2E.honestSuite,

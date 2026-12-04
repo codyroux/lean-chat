@@ -45,6 +45,7 @@ import LeanChat.Server.Store
 import LeanChat.Server.Http
 import LeanChat.Net.Url
 import LeanChat.Net.HttpClient
+import LeanChat.Net.Tls
 import LeanChat.Client.Remote
 import LeanChat.Client.Online
 import LeanChat.Client.Keygen
@@ -99,5 +100,7 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
   H1 machine and `Std.Async.TCP`, with time limits (and the proof that a response body stays within
   its limit); `LeanChat.Client.Remote` — typed calls to the server's API; `LeanChat.Client.Online` — the
   online commands: `register`, `contact fetch` (the key-binding step), `send`, `inbox`.
+* `LeanChat.Net.Tls` — TLS on BearSSL's engine (`Trust.FFI.tls*`): PEM certificates and EC keys read in
+  Lean, a pump task per connection, a `Std.Http.Transport`, and the HTTPS server `Tls.serve`.
 * `LeanChat.Dev` — `lean-chat dev` developer tools.
 -/

@@ -36,7 +36,8 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S17 HTTP client | ✅ done | `Net.HttpClient` on `Std.Http`'s H1 machine in its client direction, over `Std.Async.TCP`: one request per connection, fixed-length, chunked and read-to-end bodies, time limits on lookup, connect and the whole exchange, a response size limit. `Net.Url` (strict `http://`/`https://` URLs), `Client.Remote` (typed calls to the §2.1 API), `dev http-get`/`http-post`. Tested pure (byte by byte, malformed, truncated, oversized), over sockets against the server and fake servers (silent, slow, hanging up, flooding), and as processes. Proof: the body kept in memory never exceeds the limit |
 | S18 Online chat (MVP) | ✅ done | **M3 reached:** `register`, `contact fetch` (pinned only with the fingerprint the contact gave: `--fingerprint`, or `yes` at a terminal), `send`, `inbox`; two profiles chat through `lean-chat-server`. Every fetched message goes through `Client.accept`: a re-delivered message is a replay, a non-contact's is rejected, losing the cursor shows nothing twice. Tested in process and as separate processes. Proof: the saved mailbox cursor is the one read back |
 | S19 Server hardening & automated end-to-end tests | ✅ done | `lean-chat-server serve --data DIR`: every change appended to a JSON-lines log before it is applied, replayed and compacted on start (a torn last line dropped, damage refused). One name per key and one key per name; messages only for registered keys; mailboxes capped (the newest kept). End-to-end suites with real processes: happy path, forwarding, a server restart, two `inbox` processes at once, and a test-only evil server (tampering, injection, replay in a session and after a client restart, a server that never advances). Proofs: the state is the replay of the log; a capped mailbox keeps the newest message |
-| S20 TLS: engine bindings + HTTPS server | next | |
+| S20 TLS: engine bindings + HTTPS server | ✅ done | BearSSL's SSL engine bound (`lc_tls.c`: server with an EC key, client pinned to one key; buffers in, buffers out); `Net.Tls` reads PEM certificate chains and EC keys (PKCS #8, SEC1) in Lean, drives the engine from `Std.Async` sockets with one pump task per connection, and is a `Std.Http.Transport`, so the unchanged server runs over it. `lean-chat-server serve --tls-cert --tls-key`; `scripts/gen-dev-cert.sh`. curl and OpenSSL connect (TLS 1.2, ECDHE-ECDSA-AES-GCM); a wrong pin, a changed record and a plain-HTTP client are refused. Outside the proofs by design |
+| S21 HTTPS client with pinning | next | |
 
 ---
 
@@ -726,6 +727,30 @@ commands that show progress.
 - Server flags `--tls-cert`/`--tls-key`. `scripts/gen-dev-cert.sh` uses the openssl CLI to make an EC P‑256
   self-signed certificate.
 - *Demo:* `curl --cacert dev-cert.pem https://localhost:8443/v1/health`.
+
+- *As built:*
+  - `c/shim/lc_tls.c`: ten functions over one opaque `TlsEngine` (`TlsEngine.Pointed` in
+    `Trust/FFI.lean`): `tlsServerNew` (`br_ssl_server_init_full_ec`), `tlsClientNew`
+    (`br_ssl_client_init_full` with `br_x509_knownkey` for the pin), and the engine's state, error,
+    and record/plaintext buffer calls (each one call plus its acknowledgement), `flush` and `close`.
+    TLS 1.2 only, renegotiation off, 32 bytes of OS randomness per engine. The engine, its buffers and
+    copies of the certificates and key live in one structure inside a Lean `ByteArray` held by an
+    external object (no `malloc`, no new libc function), wiped when freed. No contracts: no theorem
+    uses TLS.
+  - `Net.Tls`: PEM and the DER structures needed (SEC1 and PKCS #8 EC keys; a certificate's public
+    key and signature algorithm) decoded in Lean, so the shim parses nothing; EC keys on P-256, P-384
+    and P-521; RSA and encrypted keys refused; a key file that names its public key must match the
+    certificate. `Conn`: a pump task owns engine and socket (records out, records in, plaintext through
+    two channels; `Selectable.one` over the socket and the outgoing channel, so nothing is left
+    pending). It is the `Std.Http.Transport` (no separate `TlsTransport` module). `Tls.serve` is
+    `Std.Http.Server.serve` with each accepted socket wrapped, reusing `Std.Http.Server`'s
+    shutdown; a TLS failure is reported to the handler's `onFailure` (logged by the server).
+  - Found while building it: BearSSL may offer the records to send in several pieces; the pump takes
+    them until none are left before waiting (the first version stalled the handshake).
+  - The client side (`Tls.connect`, pinned to the server's EC public key) is in place for the tests;
+    S21 builds the HTTPS client and its pin format on it.
+  - `scripts/gen-dev-cert.sh` (self-signed P-256 for localhost and 127.0.0.1, one year) and
+    `scripts/gen-tls-fixtures.sh` (the test keys and certificates, 100 years).
 
 **S21 · HTTPS client with pinning**
 - Client TLS with BearSSL `x509_knownkey`, which pins the server's public key from

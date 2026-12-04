@@ -27,6 +27,12 @@ Conventions (checked by review of `c/shim/`; see `docs/ASSUMPTIONS.md`):
 | `x25519` | `lc_x25519` | Monocypher 4.0.3 | RFC 7748 §5 |
 | `ed25519PublicKey`, `ed25519Sign`, `ed25519Verify` | `lc_ed25519_*` | Monocypher 4.0.3 (SHA-512 variant) | RFC 8032 §5.1 |
 | `randomBytes` | `lc_random_bytes` | the OS CSPRNG | `BCryptGenRandom` / `getrandom` / `getentropy` |
+| `tlsServerNew`, `tlsClientNew`, `tlsState`, `tlsLastError`, `tlsTakeRecords`, `tlsPutRecords`, `tlsTakeApp`, `tlsPutApp`, `tlsFlush`, `tlsClose` | `lc_tls_*` (`c/shim/lc_tls.c`) | BearSSL 0.6 SSL engine | TLS 1.2 (RFC 5246) |
+
+**TLS** is the exception to "no state": a `TlsEngine` is a BearSSL engine, a state machine over buffers
+that never touches the network (`LeanChat.Net.Tls` moves the bytes). Its functions are `IO` actions,
+since each one changes the engine. TLS is defence in depth (`docs/PLAN.md` §4): no theorem depends on
+it, so `LeanChat.Trust.Contracts` states nothing about these functions.
 -/
 
 namespace LeanChat.Trust.FFI
@@ -111,5 +117,77 @@ C: `lc_random_bytes`.
 -/
 @[extern "lc_random_bytes"]
 opaque randomBytes (n : USize) : IO ByteArray
+
+/-! ## TLS (BearSSL's SSL engine) -/
+
+/-- A BearSSL TLS 1.2 engine (server or client) with its buffers, certificates and keys. Freed, and
+    its memory wiped, when no longer referenced. Used by one task at a time. -/
+opaque TlsEngine.Pointed : NonemptyType
+
+/-- A BearSSL TLS engine (see `TlsEngine.Pointed`). -/
+def TlsEngine : Type := TlsEngine.Pointed.type
+
+instance : Nonempty TlsEngine := TlsEngine.Pointed.property
+
+/--
+A TLS 1.2 server engine, ready for a client's hello (`br_ssl_server_init_full_ec`, then
+`br_ssl_server_reset`). Renegotiation is disabled.
+* `chain`: the certificate chain, DER, the server's certificate first (1 to 8, at most 32 KiB in all).
+* `issuerRsa`: `1` if the server's certificate was signed with an RSA key, `0` for EC (it matters only
+  for the static-ECDH suites).
+* `curve`, `key`: the server's EC private key: curve (23 P-256, 24 P-384, 25 P-521) and scalar
+  (big-endian).
+* `seed`: at least 32 bytes from the OS CSPRNG (BearSSL's own OS source is compiled out).
+Fails (IO error) on anything else. C: `lc_tls_server_new`.
+-/
+@[extern "lc_tls_server_new"]
+opaque tlsServerNew (chain : @& Array ByteArray) (issuerRsa : UInt8) (curve : UInt32) (key : @& ByteArray)
+  (seed : @& ByteArray) : IO TlsEngine
+
+/--
+A TLS 1.2 client engine that accepts exactly one server key: the EC public key `point` (uncompressed,
+on `curve`), whatever certificate carries it (`br_x509_knownkey_init_ec`; no other certificate check).
+`serverName` is sent as SNI unless empty (at most 255 bytes). `seed` as for `tlsServerNew`.
+C: `lc_tls_client_new`.
+-/
+@[extern "lc_tls_client_new"]
+opaque tlsClientNew (serverName : @& String) (curve : UInt32) (point : @& ByteArray) (seed : @& ByteArray) :
+  IO TlsEngine
+
+/-- The engine's state flags (`br_ssl_engine_current_state`): 1 closed, 2 records to send, 4 ready for
+    records, 8 ready for plaintext to send, 16 plaintext received. C: `lc_tls_state`. -/
+@[extern "lc_tls_state"]
+opaque tlsState (e : @& TlsEngine) : IO UInt32
+
+/-- The engine's error code, 0 if none (`br_ssl_engine_last_error`). C: `lc_tls_last_error`. -/
+@[extern "lc_tls_last_error"]
+opaque tlsLastError (e : @& TlsEngine) : IO UInt32
+
+/-- The records the engine has ready to send, now taken out of it (empty if none). C:
+    `lc_tls_take_records` (`sendrec_buf` + `sendrec_ack`). -/
+@[extern "lc_tls_take_records"]
+opaque tlsTakeRecords (e : @& TlsEngine) : IO ByteArray
+
+/-- Give the engine received bytes `data[offset..]`, as many as it takes now; returns how many (0 if
+    it takes none, or `offset ≥ data.size`). C: `lc_tls_put_records` (`recvrec_buf` + `recvrec_ack`). -/
+@[extern "lc_tls_put_records"]
+opaque tlsPutRecords (e : @& TlsEngine) (data : @& ByteArray) (offset : USize) : IO USize
+
+/-- The plaintext the engine has received, now taken out of it (empty if none). C: `lc_tls_take_app`. -/
+@[extern "lc_tls_take_app"]
+opaque tlsTakeApp (e : @& TlsEngine) : IO ByteArray
+
+/-- Give the engine plaintext to send, `data[offset..]`, as much as it takes now; returns how much.
+    C: `lc_tls_put_app` (`sendapp_buf` + `sendapp_ack`). -/
+@[extern "lc_tls_put_app"]
+opaque tlsPutApp (e : @& TlsEngine) (data : @& ByteArray) (offset : USize) : IO USize
+
+/-- Make the buffered plaintext into a record now (`br_ssl_engine_flush`). C: `lc_tls_flush`. -/
+@[extern "lc_tls_flush"]
+opaque tlsFlush (e : @& TlsEngine) : IO Unit
+
+/-- Start closing: queue a `close_notify` alert (`br_ssl_engine_close`). C: `lc_tls_close`. -/
+@[extern "lc_tls_close"]
+opaque tlsClose (e : @& TlsEngine) : IO Unit
 
 end LeanChat.Trust.FFI

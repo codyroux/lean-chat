@@ -11,6 +11,7 @@ lake test -- server          # the server: the API, its log, over HTTP/1.1 in me
 lake test -- url http-client # the HTTP client: URLs, the exchange without a network, sockets, processes
 lake test -- online          # chat through the server: in process, and as separate processes
 lake test -- e2e             # end to end: real processes, restarts, concurrent clients, an evil server
+lake test -- tls             # TLS: credentials, two engines in memory, the server over TLS, curl
 lake exe trust-report        # audit the trust boundary and the axioms used by all declarations
 ```
 
@@ -99,6 +100,10 @@ and append it to `allSuites`.
 | `http-client` | `Test/Net/HttpClient.lean` | The pure exchange: the GET and POST bytes (request line, `Host`, `Connection`, `User-Agent`, `Content-Length`); reserved and invalid headers, invalid methods refused. Responses whole and byte by byte, chunked (whole and in pieces), read to the end of the stream, after an interim `100`, `204`, empty; refused: truncated, nothing, not HTTP, two lengths; over the size limit by declared length, by chunks and to the end of the stream (the body kept stays within the limit), exactly the limit accepted |
 | `http-client-tcp` | `Test/Net/HttpClient.lean` | Over sockets: `Client.Remote` against the Stage 16 server in this process (health, register, a taken name with its status, lookup, unknown and invalid names, post, fetch with paging, a refused post, a base URL); fake servers that never answer (timed out on time), answer slowly in chunked pieces, hang up mid-body, or send too much; nothing listening; `https://` refused |
 | `http-client-process` | `Test/Net/HttpClient.lean` | `lean-chat dev http-get`/`http-post` as processes against `lean-chat-server`: health, a 404 with `-i` (exit 1), registering a key, `-o`, a bad URL, a missing URL (exit 2) |
+| `tls-credentials` | `Test/Net/Tls.lean` | PEM and DER reading on the fixtures of `scripts/gen-tls-fixtures.sh`: P-256 in PKCS #8 and SEC1 (the same scalar), P-384, a chain of two with an RSA issuer, CRLF line endings; refused with their reasons: a key that is not the certificate's, another curve, RSA, encrypted, no certificate, no key, an unclosed block, bad base64; every truncation of a certificate refused, every changed byte of a key handled |
+| `tls-engine` | `Test/Net/Tls.lean` | Two BearSSL engines connected in memory: the handshake, data both ways (also 100 KB), `close_notify` closing both cleanly; a client pinned to another key fails (the server's signature does not verify under the pin); a record changed in transit fails at the receiver (bad MAC), nothing delivered; engines refused for an empty chain, a short seed, an unknown curve, an empty pin |
+| `tls-server` | `Test/Net/Tls.lean` | The lean-chat server over TLS in this process, reached by `Net.Tls` clients over TCP: health and a clean close, registration, a 100 KB request, a response of more than 16 KB, five clients at once, a client pinned to another key (no answer, a TLS error), a plain HTTP client (no answer) |
+| `tls-process` | `Test/Net/Tls.lean` | `lean-chat-server serve --tls-cert --tls-key` as a process: it announces `https://`; a pinned client; `curl --cacert` succeeds, and fails when trusting another certificate (skipped without curl); `--tls-cert` alone, a key that is not the certificate's, a missing key file |
 | `online-chat` | `Test/Client/Online.lean` | The online commands in process, against the Stage 16 server in this process: `register` (no server refused; the server remembered; again: already registered; a name taken by another key, an invalid name refused); `contact fetch` (no fingerprint: shown, nothing pinned, the server's fingerprint not suggested; a wrong one refused; the right one; again refused; at a terminal `no` pins nothing, `yes` pins; an unknown name); `send` (words, standard input, a non-contact refused); `inbox` (both messages in order, then none new); a message delivered again by the server: a replay, not shown; a message from someone not pinned: rejected; the cursor lost: everything rejected, nothing shown twice, the inbox on disk unchanged; paging two per page; the server down; usage errors |
 | `online-process` | `Test/Client/Online.lean` | The Stage 18 demo as processes: `lean-chat-server serve` and two `lean-chat` profiles: keygen, register, `contact fetch` (refused without a fingerprint and no terminal; pinned with it), send, inbox, reply, nothing new |
 | `e2e` | `Test/E2E/Scenarios.lean` | `lean-chat` processes (alice, bob, carol: keygen, register, pin each other) against a `lean-chat-server --data` process: messages between all three, each shown once; forwarding (bob encrypts alice's signed message again to carol): rejected by check 5, not shown; the server restarted on the same port and data: a message sent before is delivered, ids continue, users still registered; two `inbox` processes on one profile at once, three rounds: each message shown by exactly one, the other finds nothing or is refused (profile in use; the count is printed); bob's inbox on disk: every message once, in order |
@@ -195,6 +200,9 @@ Stage 18 adds `Client.ServerConfig.cursor_setCursor` (the mailbox cursor just sa
 back). `inbox` relies on the Stage 15 results for what matters: every message goes through
 `Client.accept`, so nothing is shown twice whatever the server re-delivers.
 
+Stage 20 adds no theorem: TLS is outside the security argument (`docs/PLAN.md` §4), and its bindings
+have no contracts (`docs/ASSUMPTIONS.md`).
+
 Stage 19 adds, unconditionally: `Server.route_log` (the state after a request is the replay of the
 log with the request's event, so the state is always the replay of the log the server writes),
 `Server.keepLast_push` (a capped mailbox keeps the newest message), and `Server.fetch_store` restated
@@ -290,6 +298,18 @@ lake exe lean-chat dev http-get http://127.0.0.1:8080/v1/health
 lake exe lean-chat dev http-get -i http://127.0.0.1:8080/v1/users/alice
 jq -Rs '{name: "alice", publicKey: .}' alice.asc | lake exe lean-chat dev http-post http://127.0.0.1:8080/v1/users
 ```
+
+## HTTPS by hand
+
+```bash
+bash scripts/gen-dev-cert.sh ./dev-tls        # self-signed P-256 certificate for localhost, 127.0.0.1
+lake exe lean-chat-server serve --port 8443 --tls-cert ./dev-tls/cert.pem --tls-key ./dev-tls/key.pem
+curl --cacert ./dev-tls/cert.pem https://localhost:8443/v1/health    # Windows' curl: add --ssl-no-revoke
+openssl s_client -connect 127.0.0.1:8443 -CAfile ./dev-tls/cert.pem -brief </dev/null
+```
+
+`openssl s_client` reports TLS 1.2 and an ECDHE-ECDSA AES-GCM suite. The lean-chat client speaks HTTPS
+from Stage 21.
 
 ## Cross-checking against OpenSSL by hand
 

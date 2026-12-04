@@ -26,9 +26,10 @@ rests on review of `c/shim/` plus the tests listed.
 | `x25519` | `lc_x25519` | Monocypher 4.0.3 | RFC 7748 §5.2 (incl. 1,000 iterations), §6.1; agrees with OpenSSL |
 | `ed25519PublicKey`, `ed25519Sign`, `ed25519Verify` | `lc_ed25519_*` | Monocypher 4.0.3 | RFC 8032 §7.1 (all 5 vectors); interoperates with OpenSSL both ways |
 | `randomBytes` | `lc_random_bytes` | OS: `BCryptGenRandom` / `getrandom` / `getentropy` | Size, distinctness and bit-balance tests. Its unpredictability is an assumption about the OS |
+| `tlsServerNew`, `tlsClientNew`, `tlsState`, `tlsLastError`, `tlsTakeRecords`, `tlsPutRecords`, `tlsTakeApp`, `tlsPutApp`, `tlsFlush`, `tlsClose` (and the opaque type `TlsEngine.Pointed`) | `lc_tls_*` (`c/shim/lc_tls.c`) | BearSSL 0.6 SSL engine (TLS 1.2) | Handshakes with curl and OpenSSL; in-memory engine pairs: data both ways, a wrong pinned key and a changed record rejected; bad parameters refused (`Test/Net/Tls.lean`). **Not used by any theorem**: TLS is defence in depth (`docs/PLAN.md` §4) |
 
-All bindings: `Test/Unit/Contracts.lean` checks length guards (`c-guards`) and that inputs are not
-modified (`borrowing`). The borrowing test was checked to catch a shim that passes Monocypher the
+All primitive bindings: `Test/Unit/Contracts.lean` checks length guards (`c-guards`) and that inputs
+are not modified (`borrowing`). The borrowing test was checked to catch a shim that passes Monocypher the
 borrowed seed.
 
 ### Functional contracts (`LeanChat/Trust/Contracts.lean`)
@@ -62,7 +63,6 @@ the cipher's encryption direction, and only needs it to be a function.
 | Honest users' secret-key files are not readable by the attacker | `LeanChat.Trust.Environment.localSecrecy` | 15 |
 | An honest client's seen-set is never rolled back or deleted; one client state (device) per key | `LeanChat.Trust.Environment.localStateIntegrity` | 15 |
 | Honest users never produce lean-chat-tagged signatures outside lean-chat | `LeanChat.Trust.Environment.signatureDomain` | 14 |
-| TLS engine bindings | `LeanChat.Trust.FFI.Tls*` | 20 |
 | Concrete executions correspond to symbolic Dolev–Yao traces | `LeanChat.Trust.DolevYao.DolevYaoSound` | 30 |
 
 ## Outside the formal register (trusted computing base, prose only)
@@ -70,7 +70,7 @@ the cipher's encryption direction, and only needs it to be a function.
 - The Lean kernel, the Lean compiler and runtime (including libuv), and `Std`. lean-chat does not use
   `IO.getRandomBytes`, which Lean documents as not necessarily cryptographically secure.
 - The clang/lld bundled with the Lean toolchain.
-- The vendored C libraries themselves (Monocypher 4.0.3, BearSSL 0.6), compiled as described in
+- The vendored C libraries themselves (Monocypher 4.0.3, BearSSL 0.6, including its TLS engine), compiled as described in
   `c/VENDORED.md`; the five libc functions declared in `c/include/string.h`; and the OS randomness
   function declared in `c/shim/lc_random.c`.
 - The operating system.
