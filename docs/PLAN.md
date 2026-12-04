@@ -35,7 +35,8 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S16 HTTP server | ✅ done | `lean-chat-server serve` on `Std.Http.Server`: the §2.1 API as a pure function (`Server.route`) behind a thin handler, in-memory store under a mutex, body and message size limits, one JSON log line per request. Tested pure, through the HTTP/1.1 parser in memory, and as a separate process over TCP; `curl` demo. Proof: a stored message is in the next fetch |
 | S17 HTTP client | ✅ done | `Net.HttpClient` on `Std.Http`'s H1 machine in its client direction, over `Std.Async.TCP`: one request per connection, fixed-length, chunked and read-to-end bodies, time limits on lookup, connect and the whole exchange, a response size limit. `Net.Url` (strict `http://`/`https://` URLs), `Client.Remote` (typed calls to the §2.1 API), `dev http-get`/`http-post`. Tested pure (byte by byte, malformed, truncated, oversized), over sockets against the server and fake servers (silent, slow, hanging up, flooding), and as processes. Proof: the body kept in memory never exceeds the limit |
 | S18 Online chat (MVP) | ✅ done | **M3 reached:** `register`, `contact fetch` (pinned only with the fingerprint the contact gave: `--fingerprint`, or `yes` at a terminal), `send`, `inbox`; two profiles chat through `lean-chat-server`. Every fetched message goes through `Client.accept`: a re-delivered message is a replay, a non-contact's is rejected, losing the cursor shows nothing twice. Tested in process and as separate processes. Proof: the saved mailbox cursor is the one read back |
-| S19 Server hardening & automated end-to-end tests | next | |
+| S19 Server hardening & automated end-to-end tests | ✅ done | `lean-chat-server serve --data DIR`: every change appended to a JSON-lines log before it is applied, replayed and compacted on start (a torn last line dropped, damage refused). One name per key and one key per name; messages only for registered keys; mailboxes capped (the newest kept). End-to-end suites with real processes: happy path, forwarding, a server restart, two `inbox` processes at once, and a test-only evil server (tampering, injection, replay in a session and after a client restart, a server that never advances). Proofs: the state is the replay of the log; a capped mailbox keeps the newest message |
+| S20 TLS: engine bindings + HTTPS server | next | |
 
 ---
 
@@ -621,7 +622,8 @@ commands that show progress.
     that a posted message is an armored lean-chat message (`parseMessage`). Keys and messages are stored
     re-armored from their bytes. Message ids are increasing across all mailboxes.
   - A body over the limit is refused by `Std.Http`'s parser with a bare `413` (no JSON body).
-  - Mailboxes accept messages for any fingerprint, registered or not; caps per mailbox come in S19.
+  - Mailboxes accept messages for any fingerprint, registered or not (S19: only registered keys, and
+    mailboxes are capped).
   - `OpenPGP.KeyFile` now holds the key-file helpers that client and server share.
 
 **S17 · HTTP client**
@@ -690,6 +692,33 @@ commands that show progress.
   - **concurrent clients:** two `inbox` processes on the same profile; exactly one shows each message, and
     the other waits for the lock or is refused.
 - *Demo:* `lake test` includes E2E. Restart the server and the mailboxes are still there.
+- *As built:*
+  - `lean-chat-server serve --data DIR [--max-mailbox N]`. `Server.handle` returns the response and
+    the change (`Event`: a user registered, a message stored); `State.apply` makes the change, and
+    `route` is the two. With `--data`, the handler appends the event to `DIR/log.jsonl` and flushes it
+    before applying it, under the mutex; if the write fails, nothing changes and the answer is `500`.
+    On start the log is replayed, then rewritten compacted (temp file, rename). A torn last line is
+    dropped; any other bad line stops the server with its line number. Without `--data` the state is
+    in memory, as before. Proved: `Server.route_log`, the state after a request is the replay of the
+    log with its event.
+  - Hardening: a key can be registered under one name only (`409`); messages are accepted only for
+    registered keys (`404`), so there are as many mailboxes as users; a mailbox keeps its newest
+    `--max-mailbox` messages (default 10 000). Dropping the oldest rather than refusing new messages,
+    because there is no way to delete messages and a refusing mailbox would stay full for good; a
+    reader that far behind loses messages, which the threat model allows. Proved: `keepLast_push`,
+    and `fetch_store` restated for capped mailboxes. Names, fingerprints, armor and pagination were
+    already validated in S16.
+  - Not done: the log is compacted only at start, so it grows between restarts (disk use is
+    availability, out of scope).
+  - `Test/E2E/Scenarios.lean`: suites `e2e` (a `lean-chat-server --data` process, restarted on the same
+    port) and `e2e-evil`; every client is a `lean-chat` process with a time limit. Concurrency: two
+    `inbox` processes on one profile, three rounds; in practice one of each pair finds the profile in
+    use, and each message is shown by exactly one.
+  - The evil server (`Test/E2E/Evil.lean`) is the real handler with a hostile mailbox read (tamper,
+    duplicate, ignore the cursor, never advance) and unchecked injection. It lives in `Test/`, never in
+    `lean-chat-server`. Forwarding is done by bob, a user, against the honest server.
+  - Found by the tests, as designed: after a tampered copy is rejected, the genuine message is still
+    accepted when it arrives intact, because a rejected copy is not recorded as seen.
 
 **S20 · TLS: engine bindings + HTTPS server**
 - Bind the BearSSL engine API (sans-IO buffers) in `Trust/FFI.lean`.
@@ -818,16 +847,16 @@ bash scripts/interop-gpg.sh        # GnuPG interop matrix (uses a throwaway GNUP
 **Run**
 ```bash
 # server (HTTP, or HTTPS with a dev cert)
-lake exe lean-chat-server --port 8080 --data ./server-data
+lake exe lean-chat-server serve --port 8080 --data ./server-data
 bash scripts/gen-dev-cert.sh ./dev-tls
-lake exe lean-chat-server --port 8443 --data ./server-data \
+lake exe lean-chat-server serve --port 8443 --data ./server-data \
     --tls-cert ./dev-tls/cert.pem --tls-key ./dev-tls/key.pem
 
 # clients (each profile is a separate key + store)
-lake exe lean-chat --profile alice keygen --name alice
-lake exe lean-chat --profile alice register --server http://127.0.0.1:8080
-lake exe lean-chat --profile bob   keygen --name bob
-lake exe lean-chat --profile bob   register --server http://127.0.0.1:8080
+lake exe lean-chat --profile alice keygen 'Alice <alice@example.org>'
+lake exe lean-chat --profile alice register alice --server http://127.0.0.1:8080
+lake exe lean-chat --profile bob   keygen 'Bob <bob@example.org>'
+lake exe lean-chat --profile bob   register bob --server http://127.0.0.1:8080
 lake exe lean-chat --profile alice whoami          # prints the lean-chat fingerprint, give it to Bob out of band
 lake exe lean-chat --profile bob   contact fetch alice --fingerprint <ALICE_FPR>
 lake exe lean-chat --profile alice contact fetch bob   --fingerprint <BOB_FPR>

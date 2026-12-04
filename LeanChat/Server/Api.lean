@@ -23,12 +23,23 @@ checks is hygiene: well-formed names, keys, fingerprints and messages, and size 
 | `GET`  | `/v1/mailbox/{fpr}?after=ID&limit=N`   |                       | `200 {messages: [{id, message}], next}`  |
 
 Errors are `{error}` with status 400 (malformed), 404 (unknown), 405 (wrong method), 409 (name
-taken) or 413 (too large). `fpr` is a lean-chat fingerprint in hex; keys and messages are armored.
-Message ids are increasing across all mailboxes; `next` is the id to pass as `after` to continue.
+or key already registered) or 413 (too large); `Server.Http` adds 500 when the log cannot be written.
+`fpr` is a lean-chat fingerprint in hex; keys and messages are armored. Message ids are increasing
+across all mailboxes; `next` is the id to pass as `after` to continue.
+
+**Limits** (Stage 19). A key is registered under one name, and a name holds one key. Messages are
+accepted only for registered keys, so mailboxes are as many as users. A mailbox keeps its newest
+`maxMailbox` messages: when it is full, the oldest is dropped. A reader that far behind loses
+messages, which the threat model allows (the server can always drop them); refusing new messages
+instead would close a full mailbox for good, since there is no way to delete messages.
+
+**Events.** `handle` decides the response and the change, an `Event`; `State.apply` makes the change.
+`route` is the two together, and `Server.Store` writes each event to the log before applying it, so
+replaying the log rebuilds the state (`route_log`).
 
 `route` is the whole API; `Server.Http` runs it behind `Std.Http.Server`. Proved: `fetch_store`, a
 message stored in a mailbox is in the next fetch from it, from any earlier id, if the page is large
-enough.
+enough; `route_log`, the state after a request is the replay of the log with the request's event.
 -/
 
 namespace LeanChat.Server
@@ -54,13 +65,36 @@ structure Limits where
   maxMessageBytes : Nat := 1024 * 1024
   defaultPage : Nat := 50
   maxPage : Nat := 500
+  /-- Messages kept per mailbox (the newest); at least 1. -/
+  maxMailbox : Nat := 10000
 
 structure State where
   users : Std.HashMap String User := {}
+  /-- The name each registered key is registered under, by fingerprint (lower-case hex). -/
+  owners : Std.HashMap String String := {}
   /-- Mailboxes by recipient fingerprint (lower-case hex), oldest first. -/
   mailboxes : Std.HashMap String (Array Stored) := {}
   nextId : Nat := 1
   limits : Limits := {}
+
+/-- A change to the state; what the server's log records. -/
+inductive Event where
+  | registered (u : User)
+  | stored (box : String) (m : Stored)
+  deriving Repr, Inhabited
+
+/-- The last `n` elements of `a`. -/
+def keepLast {α : Type} (n : Nat) (a : Array α) : Array α :=
+  if a.size ≤ n then a else (a.toList.drop (a.size - n)).toArray
+
+def State.apply (st : State) : Event → State
+  | .registered u => { st with users := st.users.insert u.name u,
+                               owners := st.owners.insert (hexOf u.fingerprint) u.name }
+  | .stored box m =>
+    { st with mailboxes := st.mailboxes.insert box (keepLast st.limits.maxMailbox ((st.mailboxes.getD box #[]).push m)),
+              nextId := max st.nextId (m.id + 1) }
+
+def State.applyAll (st : State) (es : List Event) : State := es.foldl State.apply st
 
 /-- A request, reduced to what the API looks at. -/
 structure Request where
@@ -104,25 +138,28 @@ def json? (body : String) : Except String Lean.Json :=
 
 /-! ## Operations -/
 
-def register (now : Nat) (st : State) (body : String) : State × Response :=
+def register (now : Nat) (st : State) (body : String) : Option Event × Response :=
   match (do
       let j ← json? body
       let name ← j.getObjValAs? String "name"
       let key ← j.getObjValAs? String "publicKey"
       pure (name, key) : Except String (String × String)) with
-  | .error e => (st, failure 400 e)
+  | .error e => (none, failure 400 e)
   | .ok (name, keyText) =>
-    if !profileNameOk name then (st, failure 400 "invalid name (letters, digits, '.', '_', '-'; at most 64)")
-    else if st.users.contains name then (st, failure 409 s!"the name '{name}' is taken")
+    if !profileNameOk name then (none, failure 400 "invalid name (letters, digits, '.', '_', '-'; at most 64)")
+    else if st.users.contains name then (none, failure 409 s!"the name '{name}' is taken")
     else match readKeyBlock (Bytes.ofString keyText) with
-      | .error e => (st, failure 400 s!"not a public key: {e}")
+      | .error e => (none, failure 400 s!"not a public key: {e}")
       | .ok b =>
         match checkKey b now with
-        | .error e => (st, failure 400 s!"the key cannot be used: {e}")
+        | .error e => (none, failure 400 s!"the key cannot be used: {e}")
         | .ok _ =>
           let u : User := { name, fingerprint := fingerprint b, publicKey := armorKey b }
-          ({ st with users := st.users.insert name u },
-           created (Lean.Json.mkObj [("name", name), ("fingerprint", hexOf u.fingerprint)]))
+          match st.owners.get? (hexOf u.fingerprint) with
+          | some other => (none, failure 409 s!"this key is already registered, as '{other}'")
+          | none =>
+            (some (.registered u),
+             created (Lean.Json.mkObj [("name", name), ("fingerprint", hexOf u.fingerprint)]))
 
 def lookup (st : State) (name : String) : Response :=
   match st.users.get? name with
@@ -140,19 +177,17 @@ def checkMessage (limits : Limits) (text : String) : Except (Nat × String) Stri
 
 /-- Store a checked message in a mailbox. -/
 def store (st : State) (box : String) (message : String) : State × Nat :=
-  let id := st.nextId
-  ({ st with mailboxes := st.mailboxes.insert box ((st.mailboxes.getD box #[]).push ⟨id, message⟩),
-             nextId := id + 1 }, id)
+  (st.apply (.stored box ⟨st.nextId, message⟩), st.nextId)
 
-def post (st : State) (box : String) (body : String) : State × Response :=
-  match (do
+def post (st : State) (box : String) (body : String) : Option Event × Response :=
+  if !st.owners.contains box then (none, failure 404 "no registered user has the key with this fingerprint")
+  else match (do
       let j ← (json? body).mapError (400, ·)
       let text ← (j.getObjValAs? String "message").mapError (400, ·)
       checkMessage st.limits text : Except (Nat × String) String) with
-  | .error (status, e) => (st, failure status e)
+  | .error (status, e) => (none, failure status e)
   | .ok message =>
-    let (st', id) := store st box message
-    (st', created (Lean.Json.mkObj [("id", id)]))
+    (some (.stored box ⟨st.nextId, message⟩), created (Lean.Json.mkObj [("id", st.nextId)]))
 
 /-- The messages of a mailbox after `after`, at most `limit`. -/
 def fetch (st : State) (box : String) (after limit : Nat) : List Stored :=
@@ -175,39 +210,66 @@ def fetchResponse (st : State) (box : String) (params : List (String × String))
         ("next", next)])
   | _, _ => failure 400 "after and limit must be numbers"
 
-/-- The whole API. `now` is the current time (for checking keys). -/
-def route (now : Nat) (st : State) (req : Request) : State × Response :=
+/-- The whole API: the response to a request, and the change it makes. `now` is the current time
+    (for checking keys). -/
+def handle (now : Nat) (st : State) (req : Request) : Option Event × Response :=
   match splitTarget req.target with
-  | none => (st, failure 400 "malformed request target")
+  | none => (none, failure 400 "malformed request target")
   | some (segs, params) =>
     match req.method, segs with
-    | "GET", ["v1", "health"] => (st, ok (Lean.Json.mkObj [("status", "ok"), ("version", LeanChat.version)]))
+    | "GET", ["v1", "health"] => (none, ok (Lean.Json.mkObj [("status", "ok"), ("version", LeanChat.version)]))
     | "POST", ["v1", "users"] => register now st req.body
-    | "GET", ["v1", "users", name] => (st, lookup st name)
+    | "GET", ["v1", "users", name] => (none, lookup st name)
     | "POST", ["v1", "mailbox", f] =>
       match mailboxKey f with
       | some box => post st box req.body
-      | none => (st, failure 400 "a mailbox is named by a lean-chat fingerprint (64 hex digits)")
+      | none => (none, failure 400 "a mailbox is named by a lean-chat fingerprint (64 hex digits)")
     | "GET", ["v1", "mailbox", f] =>
       match mailboxKey f with
-      | some box => (st, fetchResponse st box params)
-      | none => (st, failure 400 "a mailbox is named by a lean-chat fingerprint (64 hex digits)")
+      | some box => (none, fetchResponse st box params)
+      | none => (none, failure 400 "a mailbox is named by a lean-chat fingerprint (64 hex digits)")
     | _, ["v1", "health"] | _, ["v1", "users"] | _, ["v1", "users", _] | _, ["v1", "mailbox", _] =>
-      (st, failure 405 s!"method {req.method} is not allowed here")
-    | _, _ => (st, failure 404 "no such endpoint")
+      (none, failure 405 s!"method {req.method} is not allowed here")
+    | _, _ => (none, failure 404 "no such endpoint")
+
+/-- `handle`, with its change applied. -/
+def route (now : Nat) (st : State) (req : Request) : State × Response :=
+  let (e, r) := handle now st req
+  (st.applyAll e.toList, r)
 
 /-! ## Proofs -/
 
+/-- Pushing onto a mailbox and keeping the last `n` (`n ≥ 1`) keeps the new element, and at most one
+    more element than before. -/
+theorem keepLast_push {α : Type} (n : Nat) (hn : 0 < n) (a : Array α) (x : α) :
+    x ∈ (keepLast n (a.push x)).toList ∧ (keepLast n (a.push x)).toList.length ≤ a.size + 1 := by
+  unfold keepLast
+  split
+  · simp
+  · rename_i h
+    simp only [Array.size_push] at h
+    simp only [Array.toList_push, Array.size_push]
+    rw [List.drop_append_of_le_length (by simp only [Array.length_toList]; omega)]
+    simp only [List.mem_append, List.mem_singleton, or_true, List.length_append,
+      List.length_drop, Array.length_toList, List.length_singleton]
+    exact ⟨trivial, by omega⟩
+
 /-- A message stored in a mailbox is in the next fetch from it, from any earlier id. -/
 theorem fetch_store (st : State) (box message : String) (after : Nat) (hafter : after < st.nextId)
-    (limit : Nat)
-    (hlimit : (st.mailboxes.getD box #[]).size < limit) :
+    (limit : Nat) (hlimit : (st.mailboxes.getD box #[]).size < limit) (hcap : 0 < st.limits.maxMailbox) :
     ⟨st.nextId, message⟩ ∈ fetch (store st box message).1 box after limit := by
-  have hl := List.length_filter_le (fun x : Stored => decide (after < x.id)) (st.mailboxes.getD box #[]).toList
-  simp only [Array.length_toList] at hl
-  simp only [fetch, store, Std.HashMap.getD_insert_self, Array.toList_push, List.filter_append,
-    List.filter_cons, List.filter_nil, gt_iff_lt, hafter, decide_true, ite_true]
-  rw [List.take_of_length_le (by simp only [List.length_append, List.length_singleton]; omega)]
-  simp
+  obtain ⟨hmem, hlen⟩ := keepLast_push st.limits.maxMailbox hcap (st.mailboxes.getD box #[])
+    (⟨st.nextId, message⟩ : Stored)
+  simp only [fetch, store, State.apply, Std.HashMap.getD_insert_self]
+  rw [List.take_of_length_le (Nat.le_trans (List.length_filter_le _ _) (by omega))]
+  simp only [List.mem_filter, gt_iff_lt, decide_eq_true_eq]
+  exact ⟨hmem, hafter⟩
+
+/-- The state after a request is the replay of the log with the request's event: if the state is
+    the replay of `log`, it stays the replay of the log the server writes. -/
+theorem route_log (now : Nat) (init st : State) (log : List Event) (h : st = init.applyAll log)
+    (req : Request) :
+    (route now st req).1 = init.applyAll (log ++ (handle now st req).1.toList) := by
+  simp only [route, State.applyAll, h, List.foldl_append]
 
 end LeanChat.Server

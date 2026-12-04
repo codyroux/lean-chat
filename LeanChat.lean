@@ -41,6 +41,7 @@ import LeanChat.Client.Store
 import LeanChat.Client.Commands
 import LeanChat.OpenPGP.KeyFile
 import LeanChat.Server.Api
+import LeanChat.Server.Store
 import LeanChat.Server.Http
 import LeanChat.Net.Url
 import LeanChat.Net.HttpClient
@@ -91,7 +92,8 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
   profile directory: atomic writes, the lock; `LeanChat.Client.Commands` — `whoami`, `export-key`,
   `contact`, `seal`, `open`, and `keygen` for profiles.
 * `LeanChat.OpenPGP.KeyFile` — keys and fingerprints as files and text (shared by client and server).
-* `LeanChat.Server.Api` — the server's API as a pure function (with a mailbox lemma);
+* `LeanChat.Server.Api` — the server's API as a pure function, its changes as events (with mailbox and
+  log lemmas); `LeanChat.Server.Store` — the log of events (`--data`), replayed and compacted on start;
   `LeanChat.Server.Http` — `lean-chat-server serve` on `Std.Http.Server`.
 * `LeanChat.Net.Url` — server URLs; `LeanChat.Net.HttpClient` — an HTTP/1.1 client on `Std.Http`'s
   H1 machine and `Std.Async.TCP`, with time limits (and the proof that a response body stays within

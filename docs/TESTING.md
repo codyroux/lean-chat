@@ -7,9 +7,10 @@ lake test                    # run every test suite
 lake test -- cli trust       # run only suites whose name contains "cli" or "trust"
 lake test -- protocol        # the protocol core: honest runs, and the attack suite with each reason
 lake test -- offline fault lock   # the client store: offline chat, crash injection, the profile lock
-lake test -- server          # the server: the API, over HTTP/1.1 in memory, and as a process over TCP
+lake test -- server          # the server: the API, its log, over HTTP/1.1 in memory, as a process over TCP
 lake test -- url http-client # the HTTP client: URLs, the exchange without a network, sockets, processes
 lake test -- online          # chat through the server: in process, and as separate processes
+lake test -- e2e             # end to end: real processes, restarts, concurrent clients, an evil server
 lake exe trust-report        # audit the trust boundary and the axioms used by all declarations
 ```
 
@@ -90,15 +91,18 @@ and append it to `allSuites`.
 | `offline-chat` | `Test/Client/Offline.lean` | The commands in process, in a temporary home: `keygen` (new, again refused, `--import`, a public key refused), `whoami`, `export-key`, `contact add` (without, with a wrong, with the right fingerprint; the same key twice; a gpg-made key), `list`, `remove`; `seal` and `open`: shown once, then a replay; the sender cannot open it; an unknown contact, a removed contact; usage errors |
 | `fault-injection` | `Test/Client/Offline.lean` | A crash at each of six steps of saving the state (writing, before and after renaming, for the seen-set and the inbox): the profile loads and is consistent, a message in the inbox is in the seen-set, opening it again is a replay if its id was saved and a first delivery if not, and in the end it is in the inbox at most once |
 | `profile-lock` | `Test/Client/Offline.lean` | While the test holds a profile's lock, a second lock in process and a second `lean-chat open` process are refused (and show nothing); once it is released, the process opens the message; a further one reports a replay |
-| `server-api` | `Test/Server/Api.lean` | The pure `Server.route`: registration (taken and invalid names, non-keys, unusable keys, malformed JSON), lookup (the key reads back), posting (ids across mailboxes, upper-case fingerprints, non-messages, other armor kinds, short fingerprints, the size limit), fetching (order, `after`, `limit`, `next`, empty mailboxes, invalid parameters; a fetched message opens in Bob's client), health, 404, 405, malformed targets |
+| `server-api` | `Test/Server/Api.lean` | The pure `Server.route`: registration (taken and invalid names, a key already registered under another name, non-keys, unusable keys, malformed JSON), lookup (the key reads back), posting (ids across mailboxes, upper-case fingerprints, non-messages, other armor kinds, short fingerprints, a key nobody registered, the size limit), a full mailbox dropping its oldest message, fetching (order, `after`, `limit`, `next`, empty mailboxes, invalid parameters; a fetched message opens in Bob's client), health, 404, 405, malformed targets |
 | `server-http` | `Test/Server/Api.lean` | The handler behind `Std.Http.Server`'s HTTP/1.1 parser over an in-memory connection: status lines and JSON, state shared between connections, malformed JSON, a body over the limit (413), 404, 405, two requests on one keep-alive connection, garbage instead of HTTP |
 | `server-process` | `Test/Server/Api.lean` | `lean-chat-server serve --port 0` as its own process: it announces the port the OS chose; health, registration and lookup over real TCP |
+| `server-store` | `Test/Server/Store.lean` | The server's log: the events a run of requests makes (refusals and reads make none) rebuild its state; the log reads back through JSON; a torn last line dropped, a damaged line refused with its number, unknown events and non-JSON refused, blank lines skipped; compaction under a mailbox cap rebuilds the same state, ids continue. On disk through the HTTP handler: loading the directory again brings back users and mailboxes and ids continue; a torn last line dropped and the log rewritten; a smaller cap compacts the log; a damaged log stops the server |
 | `url` | `Test/Net/HttpClient.lean` | Server URLs: hosts, ports, paths and queries, case; refused: other schemes, no host, user names, IPv6 literals, bad ports, spaces, fragments, non-ASCII; rendering (default ports omitted); API paths under a base path; IPv4 addresses |
 | `http-client` | `Test/Net/HttpClient.lean` | The pure exchange: the GET and POST bytes (request line, `Host`, `Connection`, `User-Agent`, `Content-Length`); reserved and invalid headers, invalid methods refused. Responses whole and byte by byte, chunked (whole and in pieces), read to the end of the stream, after an interim `100`, `204`, empty; refused: truncated, nothing, not HTTP, two lengths; over the size limit by declared length, by chunks and to the end of the stream (the body kept stays within the limit), exactly the limit accepted |
 | `http-client-tcp` | `Test/Net/HttpClient.lean` | Over sockets: `Client.Remote` against the Stage 16 server in this process (health, register, a taken name with its status, lookup, unknown and invalid names, post, fetch with paging, a refused post, a base URL); fake servers that never answer (timed out on time), answer slowly in chunked pieces, hang up mid-body, or send too much; nothing listening; `https://` refused |
 | `http-client-process` | `Test/Net/HttpClient.lean` | `lean-chat dev http-get`/`http-post` as processes against `lean-chat-server`: health, a 404 with `-i` (exit 1), registering a key, `-o`, a bad URL, a missing URL (exit 2) |
 | `online-chat` | `Test/Client/Online.lean` | The online commands in process, against the Stage 16 server in this process: `register` (no server refused; the server remembered; again: already registered; a name taken by another key, an invalid name refused); `contact fetch` (no fingerprint: shown, nothing pinned, the server's fingerprint not suggested; a wrong one refused; the right one; again refused; at a terminal `no` pins nothing, `yes` pins; an unknown name); `send` (words, standard input, a non-contact refused); `inbox` (both messages in order, then none new); a message delivered again by the server: a replay, not shown; a message from someone not pinned: rejected; the cursor lost: everything rejected, nothing shown twice, the inbox on disk unchanged; paging two per page; the server down; usage errors |
 | `online-process` | `Test/Client/Online.lean` | The Stage 18 demo as processes: `lean-chat-server serve` and two `lean-chat` profiles: keygen, register, `contact fetch` (refused without a fingerprint and no terminal; pinned with it), send, inbox, reply, nothing new |
+| `e2e` | `Test/E2E/Scenarios.lean` | `lean-chat` processes (alice, bob, carol: keygen, register, pin each other) against a `lean-chat-server --data` process: messages between all three, each shown once; forwarding (bob encrypts alice's signed message again to carol): rejected by check 5, not shown; the server restarted on the same port and data: a message sent before is delivered, ids continue, users still registered; two `inbox` processes on one profile at once, three rounds: each message shown by exactly one, the other finds nothing or is refused (profile in use; the count is printed); bob's inbox on disk: every message once, in order |
+| `e2e-evil` | `Test/E2E/Scenarios.lean`, `Test/E2E/Evil.lean` | The same clients against an evil server (the real handler with a hostile mailbox read, test-only): a tampered byte (check 1); injected non-message, message from mallory, mallory signing as alice, alice's message to carol: all rejected with their reasons, none shown; each message twice in a page: shown once; the whole mailbox again to a new process: nothing shown again, but the genuine copy of the earlier tampered message is accepted (a rejected copy is not recorded as seen), and a new message among old ones is shown once; a server that never advances: `inbox` stops. Every client run has a time limit |
 | `protocol-honest` | `Test/Protocol/Attacks.lean` | `Protocol.Concrete` (the core over OpenPGP): Alice to Bob and back, accepted with exactly the envelope composed; several contacts, empty and long messages; the wire message is a profile message carrying Alice's tagged signature; composing refuses an invalid envelope. Every test key meets the hypotheses of `Concrete.receive_compose` |
 | `protocol-attacks` | `Test/Protocol/Attacks.lean` | Each attack rejected by its check (§2.2), with the reason printed: tampering, truncation and garbage (1); the wrong recipient (1); an unknown sender, Mallory signing as Alice, a signed non-envelope (2); no chat tag, the tag only in the unhashed area, gpg's signed envelope (3); Mallory's key pinned under Alice's fingerprint (4); Bob forwarding Alice's message to Carol (5); replays in the same session, re-encrypted, and after saving and reloading the seen-set (6). Controls: new ids, and the same id from another sender, are accepted |
 
@@ -191,6 +195,12 @@ Stage 18 adds `Client.ServerConfig.cursor_setCursor` (the mailbox cursor just sa
 back). `inbox` relies on the Stage 15 results for what matters: every message goes through
 `Client.accept`, so nothing is shown twice whatever the server re-delivers.
 
+Stage 19 adds, unconditionally: `Server.route_log` (the state after a request is the replay of the
+log with the request's event, so the state is always the replay of the log the server writes),
+`Server.keepLast_push` (a capped mailbox keeps the newest message), and `Server.fetch_store` restated
+for capped mailboxes. The end-to-end suites check the Stage 15 guarantees against real processes and
+a hostile server.
+
 The test vectors for RFC 7748, RFC 8032 and RFC 3394 are in `Test/Vectors/RfcData.lean` and
 `Test/Vectors/KeyWrapData.lean`. They were extracted mechanically from the RFC texts rather than typed in.
 
@@ -261,13 +271,17 @@ Windows.
 ## The server by hand
 
 ```bash
-lake exe lean-chat-server serve --port 8080          # logs one JSON line per request
+lake exe lean-chat-server serve --port 8080 --data ./server-data   # logs one JSON line per request
 curl -s localhost:8080/v1/health
 jq -Rs '{name: "alice", publicKey: .}' alice.asc | curl -s -X POST -d @- localhost:8080/v1/users
 curl -s localhost:8080/v1/users/alice
 jq -Rs '{message: .}' m.asc | curl -s -X POST -d @- localhost:8080/v1/mailbox/<bob's fingerprint, hex>
 curl -s 'localhost:8080/v1/mailbox/<bob's fingerprint, hex>?after=0&limit=10'
 ```
+
+A mailbox takes messages only once its key is registered (`404` before). With `--data`, stopping and
+starting the server keeps users and mailboxes: they are in `./server-data/log.jsonl`, one change per
+line. Without it, the state is in memory only.
 
 The same with the client's own HTTP stack (exit 0 on a 2xx status; `-i` shows the status and headers):
 
@@ -366,7 +380,3 @@ each violation and of each accepted look-alike.
 
 Known limitation: the executables' root modules (`Main.lean`, `ServerMain.lean`) are outside the audited
 library. Keep them as thin wrappers with no declarations of their own beyond the CLI spec and `main`.
-
-## Planned layers (see `docs/PLAN.md` §8)
-
-End-to-end tests with a real server (Stage 19).

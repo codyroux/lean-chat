@@ -1,0 +1,276 @@
+import LeanChat.Client.Online
+import Test.Framework
+import Test.Util
+import Test.Client.Offline
+import Test.Client.Online
+import Test.Server.Api
+import Test.Protocol.Attacks
+import Test.E2E.Evil
+
+/-!
+End-to-end tests (Stage 19): `lean-chat` processes in a temporary home, three profiles (alice, bob,
+carol) that register and pin each other by fingerprint.
+
+* `e2e`: against a `lean-chat-server` process with `--data` in a temporary directory.
+  * The happy path: messages between all three, each shown once.
+  * Forwarding: bob, a user turned attacker, decrypts alice's message to him and encrypts her signed
+    message again to carol. Carol's client rejects it (check 5) and does not show it.
+  * Restart: the server is stopped and started again on the same port and data directory. A message
+    sent before is delivered after, users are still registered, and ids continue (a message sent
+    after the restart is not hidden behind bob's cursor).
+  * Concurrent clients: two `inbox` processes on bob's profile at once, three times. Each message is
+    shown by exactly one of them; the other finds nothing new, or is refused because the profile is
+    in use. Bob's inbox on disk holds every message once.
+* `e2e-evil`: against the evil server (`Test.E2E.Evil`), running in this process.
+  * Tampering: a changed byte; rejected (check 1), not shown.
+  * Injection: something that is not a message, a message from mallory (not a contact), mallory
+    signing as alice, and alice's message to carol put in bob's mailbox: all rejected, none shown.
+  * Replay within a session: each message twice in the same page; shown once.
+  * Replay after the client restarts: the server ignores the cursor and sends the whole mailbox
+    again to a new `inbox` process. Nothing shown before is shown again. The one message shown is
+    the genuine copy of the message tampered with earlier: a rejected copy is not recorded as seen,
+    so it does not stop the real message. A new message among the old ones is shown once.
+  * A server that never advances `next`: `inbox` stops, and shows nothing.
+  * At the end, bob's inbox on disk holds exactly the genuine messages, once each.
+
+Every client run has a time limit (a hang is a failure, not a stuck test run).
+-/
+
+namespace LeanChat.Test.E2E
+open LeanChat LeanChat.Test LeanChat.OpenPGP LeanChat.Protocol LeanChat.Protocol.Concrete LeanChat.Client
+open LeanChat.Test.Unit.KeyGen (contains)
+open LeanChat.Test.Client.Offline (exe)
+open LeanChat.Test.Client.Online (fprOf)
+open LeanChat.Test.Server.Api (serverExe)
+open LeanChat.Test.Protocol.Attacks (mallory text idOf orThrow)
+
+/-- A `lean-chat-server serve --data` process. -/
+structure ServerProc where
+  child : IO.Process.Child { stdin := .null, stdout := .piped, stderr := .piped }
+  url : String
+
+def spawnServer (dir : System.FilePath) (port : Nat := 0) : IO ServerProc := do
+  let child ← IO.Process.spawn {
+    cmd := serverExe.toString
+    args := #["serve", "--port", toString port, "--quiet", "--data", dir.toString]
+    stdin := .null, stdout := .piped, stderr := .piped }
+  let line ← child.stdout.getLine
+  let url := line.trimAscii.toString.replace "lean-chat-server listening on " ""
+  unless url.startsWith "http://127.0.0.1:" do
+    let err ← child.stderr.readToEnd
+    discard child.wait
+    throw (IO.userError s!"the server did not start: {line}{err}")
+  return { child, url }
+
+def ServerProc.stop (s : ServerProc) : IO Unit := do
+  s.child.kill
+  discard s.child.wait
+
+def portOf (url : String) : Nat := ((url.splitOn ":").getLast?.bind String.toNat?).getD 0
+
+/-- Run `lean-chat ARGS --home HOME --profile PROFILE`, with a time limit: past it the process is
+    killed and the exit code is 124. -/
+def run (home : System.FilePath) (profile : String) (args : List String) (ms : Nat := 60000) :
+    IO IO.Process.Output := do
+  let child ← IO.Process.spawn {
+    cmd := exe.toString
+    args := (args ++ ["--home", home.toString, "--profile", profile]).toArray
+    stdin := .null, stdout := .piped, stderr := .piped }
+  let out ← IO.asTask child.stdout.readToEnd (prio := .dedicated)
+  let err ← IO.asTask child.stderr.readToEnd (prio := .dedicated)
+  let deadline := (← IO.monoMsNow) + ms
+  let mut code : Option UInt32 := none
+  repeat
+    code ← child.tryWait
+    if code.isSome || (← IO.monoMsNow) > deadline then break
+    IO.sleep 20
+  match code with
+  | some exitCode => return { exitCode, stdout := ← IO.ofExcept out.get, stderr := ← IO.ofExcept err.get }
+  | none =>
+    child.kill
+    discard child.wait
+    return { exitCode := 124, stdout := ← IO.ofExcept out.get,
+             stderr := (← IO.ofExcept err.get) ++ s!"\n(killed after {ms} ms)" }
+
+def count (s sub : String) : Nat := (s.splitOn sub).length - 1
+
+def expect (what : String) (o : IO.Process.Output) (code : UInt32 := 0) (has : String := "") : TestM Unit :=
+  check what (o.exitCode == code && (has.isEmpty || contains (o.stdout ++ o.stderr) has))
+    s!"exit {o.exitCode}: {o.stdout}{o.stderr}"
+
+/-- Create the profiles, register them on `url`, and have each pin every other by fingerprint. -/
+def setup (home : System.FilePath) (url : String) (names : List String) : TestM Unit := do
+  for n in names do
+    expect s!"keygen {n}" (← run home n ["keygen", s!"{n} <{n}@example.org>"])
+    expect s!"register {n}" (← run home n ["register", n, "--server", url])
+  for n in names do
+    for m in names do
+      if n != m then
+        let o ← run home n ["contact", "fetch", m, "--fingerprint", hexOf (← fprOf home m)]
+        unless o.exitCode == 0 do check s!"{n} pins {m}" false (o.stdout ++ o.stderr)
+
+def profile (home : System.FilePath) (name : String) : IO Profile := Profile.resolve (some home.toString) (some name)
+
+def serverOf (url : String) : IO Remote.Server := IO.ofExcept ((Remote.Server.parse url).mapError IO.userError)
+
+def armored (w : List UInt8) : String := Armor.encode { kind := .message, data := Bytes.ofList w }
+
+/-- The texts in a profile's inbox on disk, in order. -/
+def inboxTexts (home : System.FilePath) (name : String) : IO (List String) := do
+  return (← (← profile home name).loadState).inbox.map (·.env.text)
+
+/-! ## Against a real server process -/
+
+def honestSuite : Suite := .mk "e2e" do
+  let data ← IO.FS.createTempDir
+  let home ← IO.FS.createTempDir
+  let srvRef ← IO.mkRef (none : Option ServerProc)
+  try
+    let srv ← spawnServer data
+    srvRef.set (some srv)
+    let url := srv.url
+    setup home url ["alice", "bob", "carol"]
+    let fb ← fprOf home "bob"
+    let fc ← fprOf home "carol"
+    -- The happy path.
+    expect "alice sends to bob" (← run home "alice" ["send", "bob", "hello bob, from alice"]) (has := "sent to 'bob'")
+    expect "carol sends to bob" (← run home "carol" ["send", "bob", "hello bob, from carol"])
+    expect "bob sends to alice" (← run home "bob" ["send", "alice", "hello alice, from bob"])
+    let o ← run home "bob" ["inbox"]
+    check "bob's inbox: both messages, each once, with their senders"
+      (o.exitCode == 0 && count o.stdout "hello bob, from alice" == 1 && count o.stdout "hello bob, from carol" == 1 &&
+       contains o.stdout "From alice" && contains o.stdout "From carol") (o.stdout ++ o.stderr)
+    expect "alice's inbox: bob's message" (← run home "alice" ["inbox"]) (has := "hello alice, from bob")
+    expect "carol's inbox: nothing" (← run home "carol" ["inbox"]) (has := "no new messages")
+    expect "bob's inbox again: nothing new" (← run home "bob" ["inbox"]) (has := "no new messages")
+    -- Forwarding: bob encrypts alice's signed message to him again, to carol.
+    expect "alice sends bob a message for him only" (← run home "alice" ["send", "bob", "for bob only"])
+    expect "bob reads it" (← run home "bob" ["inbox"]) (has := "for bob only")
+    let rs ← serverOf url
+    let bobKey ← (← profile home "bob").loadSecret
+    let carolPub := (← (← profile home "carol").loadSecret).pub
+    let some last := (← Remote.fetch rs (hexOf fb) 0 500).messages.getLast?
+      | check "bob's mailbox has the message" false
+    let w ← IO.ofExcept ((decodeWire last.message).mapError IO.userError)
+    let signed ← orThrow "bob opens alice's message" (unsealBytes bobKey w)
+    let fwd ← orThrow "bob encrypts it to carol" (sealSigned carolPub (← EncryptionRandomness.generate) signed)
+    discard <| Remote.post rs (hexOf fc) (armored fwd)
+    let o ← run home "carol" ["inbox"]
+    check "carol's inbox: the forwarded message is rejected (addressed to someone else), not shown"
+      (o.exitCode == 1 && contains o.stderr "addressed to someone else" && !contains o.stdout "for bob only")
+      (o.stdout ++ o.stderr)
+    -- Restart: same port, same data directory.
+    expect "alice sends a message bob has not read yet" (← run home "alice" ["send", "bob", "sent before the restart"])
+    srv.stop
+    srvRef.set none
+    let srv2 ← spawnServer data (port := portOf url)
+    srvRef.set (some srv2)
+    checkEq "the server is back on the same URL" srv2.url url
+    expect "after the restart, bob's inbox has the message sent before" (← run home "bob" ["inbox"])
+      (has := "sent before the restart")
+    expect "alice sends after the restart" (← run home "alice" ["send", "bob", "sent after the restart"])
+    expect "bob's inbox has it: ids continue, so his cursor does not hide it" (← run home "bob" ["inbox"])
+      (has := "sent after the restart")
+    expect "the users are still registered" (← run home "carol" ["register", "carol"]) (has := "already registered")
+    -- Two inbox processes on one profile, at once.
+    let mut refused := 0
+    for round in [1:4] do
+      let texts := (List.range 3).map (s!"round {round} message {· + 1}")
+      for t in texts do
+        expect s!"alice sends '{t}'" (← run home "alice" ["send", "bob", t])
+      let t1 ← IO.asTask (run home "bob" ["inbox"]) (prio := .dedicated)
+      let t2 ← IO.asTask (run home "bob" ["inbox"]) (prio := .dedicated)
+      let o1 ← IO.ofExcept t1.get
+      let o2 ← IO.ofExcept t2.get
+      let both := o1.stdout ++ o2.stdout
+      check s!"round {round}: each message shown by exactly one of the two processes"
+        (texts.all (count both · == 1)) s!"first: {o1.stdout}{o1.stderr}\nsecond: {o2.stdout}{o2.stderr}"
+      for o in [o1, o2] do
+        let inUse := o.exitCode == 1 && contains o.stderr "in use by another lean-chat process"
+        if inUse then refused := refused + 1
+        check s!"round {round}: each process succeeds, or is refused because the profile is in use"
+          (o.exitCode == 0 || inUse) (o.stdout ++ o.stderr)
+    IO.println s!"    concurrent inbox: {refused} of 6 processes found the profile in use"
+    checkEq "bob's inbox on disk: every message once, in order" (← inboxTexts home "bob")
+      (["hello bob, from alice", "hello bob, from carol", "for bob only", "sent before the restart",
+        "sent after the restart"] ++
+       ((List.range 3).flatMap fun r => (List.range 3).map fun i => s!"round {r + 1} message {i + 1}"))
+    check "the server's log is in the data directory" (← (data / "log.jsonl").pathExists)
+  finally
+    if let some s ← srvRef.get then s.stop
+    IO.FS.removeDirAll home
+    IO.FS.removeDirAll data
+
+/-! ## Against the evil server -/
+
+def evilSuite : Suite := .mk "e2e-evil" do
+  let (evil, server, url) ← Evil.start
+  let home ← IO.FS.createTempDir
+  try
+    setup home url ["alice", "bob", "carol"]
+    let fa ← fprOf home "alice"
+    let fb ← fprOf home "bob"
+    let fc ← fprOf home "carol"
+    let boxB := hexOf fb
+    let bobPub := (← (← profile home "bob").loadSecret).pub
+    expect "control: alice sends, the evil server is honest for now" (← run home "alice" ["send", "bob", "genuine 1"])
+    expect "control: bob's inbox shows it" (← run home "bob" ["inbox"]) (has := "genuine 1")
+    -- Tampering.
+    expect "alice sends" (← run home "alice" ["send", "bob", "tampered in transit"])
+    evil.mode.set .tamper
+    let o ← run home "bob" ["inbox"]
+    check "a tampered message: rejected (cannot decrypt), not shown"
+      (o.exitCode == 1 && contains o.stderr "cannot decrypt" && !contains o.stdout "tampered in transit") (o.stdout ++ o.stderr)
+    evil.mode.set .honest
+    -- Injection.
+    let m ← mallory
+    let now ← KeyGen.now
+    evil.inject boxB "this is not a message"
+    let fromMallory ← orThrow "compose" (compose m bobPub (idOf 70) now (← EncryptionRandomness.generate) (text "hi, mallory here"))
+    evil.inject boxB (armored fromMallory)
+    let asAlice : ByteEnvelope := { fromFpr := fa, toFpr := fb, msgId := idOf 71, timestamp := now, body := text "send money" }
+    let signed ← orThrow "mallory signs" (m.primary.signMessage now (← orThrow "encode" (encodeEnvelope asAlice)))
+    evil.inject boxB (armored (← orThrow "seal" (sealSigned bobPub (← EncryptionRandomness.generate) signed)))
+    expect "alice sends carol a message" (← run home "alice" ["send", "carol", "for carol only"])
+    let some toCarol := (← evil.mailbox (hexOf fc)).getLast? | check "carol's mailbox" false
+    evil.inject boxB toCarol.message
+    let o ← run home "bob" ["inbox"]
+    check "four injected messages: all rejected, none shown"
+      (o.exitCode == 1 && contains o.stderr "4 message(s) rejected" && !contains o.stdout "From") (o.stdout ++ o.stderr)
+    for (what, reason) in [("not a message", "not an armored message"), ("from mallory", "not one of your contacts"),
+                           ("mallory signing as alice", "not the sender's"), ("alice's message to carol", "cannot decrypt")] do
+      check s!"injected ({what}): rejected, \"{reason}\"" (contains o.stderr reason) o.stderr
+    -- Replay within a session.
+    expect "alice sends" (← run home "alice" ["send", "bob", "genuine 2"])
+    evil.mode.set .duplicate
+    let o ← run home "bob" ["inbox"]
+    check "each message twice in a page: shown once, the copy rejected as a replay"
+      (o.exitCode == 1 && count o.stdout "genuine 2" == 1 && contains o.stderr "replay") (o.stdout ++ o.stderr)
+    -- Replay after the client restarts: the whole mailbox again, to a new process.
+    evil.mode.set .ignoreCursor
+    let o ← run home "bob" ["inbox"]
+    -- The message tampered with earlier is in the mailbox intact. Its tampered copy was rejected, so
+    -- it is not in the seen-set: this genuine copy is accepted, once. Everything else is rejected.
+    check "the whole mailbox again: the genuine copy of the tampered message is shown, nothing else"
+      (o.exitCode == 1 && count o.stdout "From" == 1 && contains o.stdout "tampered in transit" &&
+       contains o.stderr "replay") (o.stdout ++ o.stderr)
+    let o ← run home "bob" ["inbox"]
+    check "and again: nothing is shown, everything is rejected"
+      (o.exitCode == 1 && !contains o.stdout "From" && contains o.stderr "replay") (o.stdout ++ o.stderr)
+    expect "alice sends" (← run home "alice" ["send", "bob", "genuine 3"])
+    let o ← run home "bob" ["inbox"]
+    check "a new message among the old ones: only it is shown, once"
+      (count o.stdout "From" == 1 && count o.stdout "genuine 3" == 1) (o.stdout ++ o.stderr)
+    -- A server that never advances.
+    evil.mode.set .stuck
+    let o ← run home "bob" ["inbox"] (ms := 30000)
+    check "a server that never advances: inbox stops, shows nothing"
+      (o.exitCode != 124 && !contains o.stdout "From") (o.stdout ++ o.stderr)
+    evil.mode.set .honest
+    checkEq "bob's inbox on disk: the genuine messages, once each" (← inboxTexts home "bob")
+      ["genuine 1", "genuine 2", "tampered in transit", "genuine 3"]
+  finally
+    IO.FS.removeDirAll home
+    Std.Async.Async.block server.shutdown
+
+end LeanChat.Test.E2E

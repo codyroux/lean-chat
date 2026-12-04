@@ -49,8 +49,11 @@ def apiSuite : Suite := .mk "server-api" do
     reg "carol" "not a key",
     reg "carol" (armorKey { b.pub with subkeys := [] }),
     { method := "POST", target := "/v1/users", body := "{" },
-    { method := "POST", target := "/v1/users", body := jsonBody [("name", "x")] }]
-  checkEq "register alice: 201" (rs.map (·.status)) [201, 409, 201, 400, 400, 400, 400, 400]
+    { method := "POST", target := "/v1/users", body := jsonBody [("name", "x")] },
+    reg "bobby" (armorKey b.pub)]
+  checkEq "register alice: 201" (rs.map (·.status)) [201, 409, 201, 400, 400, 400, 400, 400, 409]
+  check "register a key already registered under another name: refused"
+    (contains (errOf (rs.getD 8 (failure 0 ""))) "already registered, as 'bob'")
   checkEq "register: the fingerprint returned is the lean-chat fingerprint"
     ((rs.head?.bind fun r => (r.body.getObjValAs? String "fingerprint").toOption)) (some (hexOf (fingerprint a.pub)))
   check "register: taken name" (contains (errOf (rs.getD 1 (failure 0 ""))) "taken")
@@ -73,8 +76,9 @@ def apiSuite : Suite := .mk "server-api" do
   let get (target : String) : Server.Request := { method := "GET", target }
   let (st, rs) := runAll st [post boxB m1, post boxB m2, post boxA m3,
     post boxB "hello", post (String.ofList (boxB.toList.take 10)) m1, post boxB (Armor.encode { kind := .publicKey, data := Bytes.ofList [1] }),
-    post boxB.toUpper m1]
-  checkEq "post: ids, and refusals" (rs.map (·.status)) [201, 201, 201, 400, 400, 400, 201]
+    post boxB.toUpper m1, post (hexOf (List.replicate 32 7)) m1]
+  checkEq "post: ids, and refusals" (rs.map (·.status)) [201, 201, 201, 400, 400, 400, 201, 404]
+  check "post to a key nobody registered: 404" (contains (errOf (rs.getD 7 (failure 0 ""))) "no registered user") 
   checkEq "post: increasing ids across mailboxes" (rs.take 3 |>.map fun r => (r.body.getObjValAs? Nat "id").toOption)
     [some 1, some 2, some 3]
   let ids (r : Server.Response) : List Nat :=
@@ -103,8 +107,14 @@ def apiSuite : Suite := .mk "server-api" do
     check "and Bob opens it" (receive b [pin a.pub] {} ((Armor.decode text).toOption.map (Bytes.toList ·.data) |>.getD []) matches .ok _)
   | _ => check "fetch one" false
   -- Size limit.
-  let small : State := { limits := { maxMessageBytes := 100 } }
+  let small : State := { st with limits := { maxMessageBytes := 100 } }
   checkEq "a message over the size limit: 413" (route now small (post boxB m1)).2.status 413
+  -- A full mailbox drops its oldest message.
+  let capped : State := { st with limits := { maxMailbox := 3 } }
+  let (capped, rs) := runAll capped [post boxB m1, post boxB m2]
+  checkEq "a mailbox capped at 3: posts still accepted" (rs.map (·.status)) [201, 201]
+  checkEq "a mailbox capped at 3: the newest 3 are kept" (ids (route now capped (get s!"/v1/mailbox/{boxB}")).2) [4, 5, 6]
+  checkEq "other mailboxes are not affected" (ids (route now capped (get s!"/v1/mailbox/{boxA}")).2) [3]
   -- Other endpoints.
   checkEq "health" (route now {} (get "/v1/health")).2.status 200
   checkEq "unknown endpoint: 404" (route now {} (get "/v2/health")).2.status 404

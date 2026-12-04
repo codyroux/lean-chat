@@ -3,7 +3,7 @@
 An end-to-end-encrypted chat server and client, written in Lean 4. It uses OpenPGP keys to sign and encrypt
 messages over HTTP/HTTPS, and comes with a machine-checked Dolev–Yao proof of confidentiality and authenticity.
 
-Status: stages 1–18 of 30 done (skeleton, CI, trust-boundary audit; byte encodings and ASCII armor;
+Status: stages 1–19 of 30 done (skeleton, CI, trust-boundary audit; byte encodings and ASCII armor;
 vendored C crypto built with Lean's bundled clang; all primitives bound, tested against official
 vectors and OpenSSL, with stated functional contracts; CFB and AES key wrap written in Lean with
 inverse proofs; OpenPGP packet framing, parsing identical to gpg's; v4 keys and fingerprints matching gpg's; signatures parsed, made and verified, interoperating with gpg; key generation, with keys gpg imports
@@ -14,7 +14,8 @@ matrix, cross-context replay, mutation and fuzz tests; the protocol core, generi
 with the six receive checks and an attack suite; offline chat by exchanging files, with profiles,
 pinned contacts and replay protection that survives crashes; the relay server: key directory and
 mailboxes over HTTP; the client's HTTP/1.1 stack; chat through the server, keys pinned by fingerprint:
-milestone M3, encrypted chat over HTTP). See [docs/PLAN.md](docs/PLAN.md)
+milestone M3, encrypted chat over HTTP; a server that keeps its state across restarts, and end-to-end
+tests with real processes, concurrent clients and an evil server). See [docs/PLAN.md](docs/PLAN.md)
 for the architecture, the formal model and the stages; [docs/BUILD.md](docs/BUILD.md) and
 [docs/TESTING.md](docs/TESTING.md) for how to build and test.
 
@@ -34,7 +35,7 @@ Chat through the relay server (two terminals, or two machines; the server is not
 pinned by the fingerprint a contact gives you, and every message is checked by the client):
 
 ```bash
-lake exe lean-chat-server serve --port 8080                       # the relay: key directory and mailboxes
+lake exe lean-chat-server serve --port 8080 --data ./server-data  # the relay: key directory and mailboxes
 lake exe lean-chat register alice --server http://127.0.0.1:8080 -p alice   # publishes Alice's key
 lake exe lean-chat register bob --server http://127.0.0.1:8080 -p bob
 lake exe lean-chat contact fetch alice --fingerprint '…' -p bob   # the fingerprint Alice gave Bob

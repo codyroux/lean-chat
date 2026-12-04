@@ -1,0 +1,101 @@
+import LeanChat.Server.Http
+
+/-!
+# The evil server (test only)
+
+The real server's handler with a hostile mailbox read, for the end-to-end tests: the server is part
+of the attacker (`docs/PLAN.md` §5), and these are things it can do that a client posting messages
+cannot. Every other request goes to the real handler. It lives under `Test/`, so it is never part of
+`lean-chat-server`.
+
+* `tamper`: change a byte in the middle of each message it serves.
+* `duplicate`: serve each message twice in the same page.
+* `ignoreCursor`: serve the mailbox from the start, whatever `after` the client sends.
+* `stuck`: serve the mailbox from the start and never advance `next`.
+* `inject`: put a message in a mailbox with no check at all, not even that it is an armored message.
+-/
+
+namespace LeanChat.Test.E2E.Evil
+open LeanChat LeanChat.OpenPGP LeanChat.Server
+open Std Std.Async Std.Http
+
+inductive Mode where
+  | honest
+  | tamper
+  | duplicate
+  | ignoreCursor
+  | stuck
+  deriving DecidableEq, Repr
+
+structure EvilServer where
+  inner : Server.Handler
+  mode : IO.Ref Mode
+
+/-- A message with one byte changed in the middle (armor kept valid). -/
+def tamperText (text : String) : String :=
+  match Armor.decode text with
+  | .ok blk =>
+    let i := blk.data.size / 2
+    Armor.encode { blk with data := blk.data.set! i (blk.data.get! i ^^^ 0x01) }
+  | .error _ => text
+
+def page (msgs : List Stored) (next : Nat) : Server.Response :=
+  ok (Lean.Json.mkObj [
+    ("messages", Lean.Json.arr (msgs.map fun m => Lean.Json.mkObj [("id", m.id), ("message", m.message)]).toArray),
+    ("next", next)])
+
+/-- What the evil server answers to a mailbox read. -/
+def evilFetch (mode : Mode) (st : State) (box : String) (params : List (String × String)) : Server.Response :=
+  let after := ((params.lookup "after").bind String.toNat?).getD 0
+  let limit := ((params.lookup "limit").bind String.toNat?).getD st.limits.defaultPage
+  let all := (st.mailboxes.getD box #[]).toList
+  let honest := (all.filter (·.id > after)).take limit
+  let nextOf (ms : List Stored) := (ms.getLast?.map (·.id)).getD after
+  match mode with
+  | .honest => page honest (nextOf honest)
+  | .tamper =>
+    let ms := honest.map fun m => { m with message := tamperText m.message }
+    page ms (nextOf ms)
+  | .duplicate => page (honest.flatMap fun m => [m, m]) (nextOf honest)
+  | .ignoreCursor => page (all.take limit) (nextOf (all.take limit))
+  | .stuck => page (all.take limit) after
+
+instance : Std.Http.Server.Handler EvilServer where
+  ResponseBody := Body.Full
+  onRequest e req := do
+    let method := toString req.line.method
+    let target := toString req.line.uri
+    let r ← match method, splitTarget target with
+      | "GET", some (["v1", "mailbox", f], params) =>
+        match mailboxKey f with
+        | some box =>
+          let st ← e.inner.state.atomically get
+          pure (evilFetch (← e.mode.get) st box params)
+        | none => pure (failure 400 "not a mailbox")
+      | _, _ => pure (← e.inner.respond method target req.body).2
+    Response.new |>.status (statusOf r.status) |>.json r.body.compress
+  onFailure _ _ := pure ()
+
+/-- Put `message` in `box` as the next message, unchecked. -/
+def EvilServer.inject (e : EvilServer) (box message : String) : IO Unit :=
+  e.inner.state.atomically (modify fun st => st.apply (.stored box ⟨st.nextId, message⟩))
+
+/-- The messages of `box`. -/
+def EvilServer.mailbox (e : EvilServer) (box : String) : IO (List Stored) := do
+  return ((← e.inner.state.atomically get).mailboxes.getD box #[]).toList
+
+/-- Start an evil server on a free port of 127.0.0.1 (honest until told otherwise); returns it, the
+    `Std.Http` server (to shut it down) and its URL. -/
+def start : IO (EvilServer × Std.Http.Server × String) := do
+  let inner ← Server.Handler.new { port := 0, log := false }
+  let e : EvilServer := { inner, mode := ← IO.mkRef .honest }
+  let (server, addr) ← Async.block do
+    let server ← Std.Http.Server.serve (.v4 ⟨inner.config.host, 0⟩) e inner.config.http
+    pure (server, server.localAddr)
+  let port := match addr with
+    | some (.v4 a) => a.port
+    | some (.v6 a) => a.port
+    | none => 0
+  return (e, server, s!"http://127.0.0.1:{port}")
+
+end LeanChat.Test.E2E.Evil
