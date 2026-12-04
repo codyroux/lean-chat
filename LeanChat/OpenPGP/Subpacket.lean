@@ -188,6 +188,13 @@ def creationTime (t : Nat) : RawSubpacket := ⟨false, creationTimeType, BigEndi
 def issuerFingerprint (fpr : List UInt8) : RawSubpacket := ⟨false, issuerFingerprintType, 4 :: fpr⟩
 def issuerKeyId (id : List UInt8) : RawSubpacket := ⟨false, issuerKeyIdType, id⟩
 def keyFlags (flags : UInt8) : RawSubpacket := ⟨false, keyFlagsType, [flags]⟩
+def prefSymmetric (algos : List UInt8) : RawSubpacket := ⟨false, prefSymmetricType, algos⟩
+def prefHash (algos : List UInt8) : RawSubpacket := ⟨false, prefHashType, algos⟩
+def prefCompression (algos : List UInt8) : RawSubpacket := ⟨false, prefCompressionType, algos⟩
+def features (flags : UInt8) : RawSubpacket := ⟨false, featuresType, [flags]⟩
+
+/-- Features (RFC 9580 §5.2.3.32): bit 0, version 1 SEIPD (with MDC). -/
+def featureSeipdV1 : UInt8 := 0x01
 
 /-- Key flags (RFC 9580 §5.2.3.29), first byte. -/
 def flagCertify : UInt8 := 0x01

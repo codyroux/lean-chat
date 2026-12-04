@@ -21,7 +21,10 @@ Any other version, algorithm, curve, point shape or KDF choice is rejected. Keys
 can still be listed (`pgp-dump`) and fingerprinted from their raw body (`fingerprintOfBody`), but they
 cannot become `PublicKey`s.
 
-**Fingerprint:** `SHA-1(0x99 ‖ body length as 2 bytes ‖ body)`; the key ID is its last 8 bytes.
+**Fingerprints:** the v4 fingerprint is `SHA-1(0x99 ‖ body length as 2 bytes ‖ body)`, and the key ID
+is its last 8 bytes. They are computed for display and gpg compatibility only. lean-chat identifies keys
+by the **lean-chat fingerprint**, `SHA-256` of the same input (`docs/PLAN.md`, D7), so no lean-chat
+decision depends on SHA-1.
 
 **Transferable public key** (§10.1): a primary key, direct signatures, one or more user IDs each
 followed by their signatures, then subkeys each followed by their signatures. `keyBlocks` groups a
@@ -234,6 +237,19 @@ theorem publicKeyBody_serialize (k : PublicKey) (hv : k.Valid) :
   simp only [publicKeyBody, PublicKey.serialize, List.cons_append, bind_apply, byte_cons, ne_eq,
     not_true_eq_false, ↓reduceIte, hb, hd, show 1 + 4 + 1 = 6 from rfl, hk, pure_apply]
 
+/-- The key parser reads a valid key's encoding as a prefix of any input. -/
+theorem publicKeyBody_prefix (k : PublicKey) (hv : k.Valid) (r : List UInt8) (pos : Nat) :
+    ∃ pos', publicKeyBody ⟨k.serialize ++ r, pos⟩ = .ok (k, ⟨r, pos'⟩) := by
+  obtain ⟨ht, hm⟩ := hv
+  obtain ⟨pos', hk⟩ := keyMaterial_serialize k.material hm r (pos + 1 + 4 + 1)
+  have hl := BigEndian.length_encodeList 4 k.created
+  have hd := BigEndian.decodeList_encodeList 4 k.created (by simpa using ht)
+  refine ⟨pos', ?_⟩
+  have hb := bytes_append' 4 (BigEndian.encodeList 4 k.created)
+    (k.material.algo :: (k.material.serialize ++ r)) (pos + 1) hl
+  simp only [publicKeyBody, PublicKey.serialize, List.cons_append, List.append_assoc, bind_apply,
+    byte_cons, ne_eq, not_true_eq_false, ↓reduceIte, hb, hd, hk, pure_apply]
+
 /-- Every valid key parses back from its encoding. -/
 theorem parsePublicKey_serialize (k : PublicKey) (hv : k.Valid) :
     parsePublicKey k.serialize = .ok k := by
@@ -278,10 +294,22 @@ theorem fingerprint_of_parsePublicKey {body : List UInt8} {k : PublicKey}
     (h : parsePublicKey body = .ok k) : k.fingerprint = fingerprintOfBody body := by
   rw [PublicKey.fingerprint, serialize_of_parsePublicKey h]
 
+/-- The lean-chat fingerprint of a key packet body: SHA-256 of the v4 fingerprint input (32 bytes).
+    This is the identity users compare and pin (`docs/PLAN.md`, D7). -/
+def chatFingerprintOfBody (body : List UInt8) : ByteArray :=
+  Crypto.Hash.sha256 (Bytes.ofList (fingerprintInput body))
+
+def PublicKey.chatFingerprint (k : PublicKey) : ByteArray := chatFingerprintOfBody k.serialize
+
+theorem chatFingerprint_of_parsePublicKey {body : List UInt8} {k : PublicKey}
+    (h : parsePublicKey body = .ok k) : k.chatFingerprint = chatFingerprintOfBody body := by
+  rw [PublicKey.chatFingerprint, serialize_of_parsePublicKey h]
+
 /-- Uppercase hex, as gpg prints fingerprints and key IDs. -/
 def upperHex (b : ByteArray) : String := (Hex.encode b).map Char.toUpper
 
-/-- gpg's spaced fingerprint form: `1E28 B469 CF9F 8557 4FB4  B35F 267C 3808 01A6 D33E`. -/
+/-- gpg's spaced fingerprint form: `1E28 B469 CF9F 8557 4FB4  B35F 267C 3808 01A6 D33E`. Groups of four
+    hex digits, with a double space in the middle; also used for 32-byte lean-chat fingerprints. -/
 def formatFingerprint (fpr : ByteArray) : String :=
   let groups := (List.range ((fpr.size + 1) / 2)).map fun i => upperHex (fpr.extract (2 * i) (2 * i + 2))
   let half := groups.length / 2

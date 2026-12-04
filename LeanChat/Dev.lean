@@ -10,6 +10,7 @@ import LeanChat.Crypto.Random
 import LeanChat.Crypto.Cfb
 import LeanChat.Crypto.KeyWrap
 import LeanChat.OpenPGP.Dump
+import LeanChat.Client.Keygen
 
 /-!
 # `lean-chat dev` — developer tools
@@ -235,11 +236,19 @@ def pgpDump (args : List String) : IO UInt32 := do
           match keyBlocks (infos.map (·.packet)) with
           | .ok blocks =>
             for b in blocks do
-              for l in Dump.keyBlockLines b do IO.println l
+              for l in Dump.keyIdentityLines b do IO.println l
               IO.println "self-signatures:"
               for l in Dump.selfSignatureLines b do IO.println l
               IO.println ""
           | .error e => IO.println s!"not a lean-chat public key: {e}"
+        else if infos.any (·.packet.tag == 5) then
+          IO.println ""
+          match secretKeyBlock (infos.map (·.packet)) with
+          | .ok b =>
+            for l in Dump.keyIdentityLines b.pub (secret := true) do IO.println l
+            IO.println "self-signatures:"
+            for l in Dump.selfSignatureLines b.pub do IO.println l
+          | .error e => IO.println s!"not a lean-chat secret key: {e}"
 
 /-- The packets of a file given as binary or armored OpenPGP data. -/
 def readPackets (file : String) : IO (List Packet) := do
@@ -284,6 +293,22 @@ def pgpVerify (args : List String) : IO UInt32 := do
     catch e => IO.eprintln s!"lean-chat dev pgp-verify: {e}"; return 2
   | _ => IO.eprintln "usage: lean-chat dev pgp-verify KEY SIGNATURE [FILE]"; return 2
 
+/-- `keygen-from SEED_HEX SCALAR_HEX TIME USERID PREFIX`: a key from given secrets, for reproducible
+    test fixtures. Never use it for a real identity: its secrets are on the command line. -/
+def keygenFrom (args : List String) : IO UInt32 := do
+  match args with
+  | [seedHex, scalarHex, time, userId, pathPrefix] =>
+    try
+      let seed ← hexArg "SEED_HEX" 32 seedHex
+      let scalar ← hexArg "SCALAR_HEX" 32 scalarHex
+      let some created := time.toNat? | throw (IO.userError s!"not a time: {time}")
+      let b ← orFail "keygen" (KeyGen.generate
+        { userId := Bytes.toList (Bytes.ofString userId), created, signSeed := seed, encScalar := scalar })
+      Client.Keygen.writeKeys b pathPrefix
+      return 0
+    catch e => IO.eprintln s!"lean-chat dev keygen-from: {e}"; return 1
+  | _ => IO.eprintln "usage: lean-chat dev keygen-from SEED_HEX SCALAR_HEX TIME USERID PREFIX"; return 2
+
 def spec : Cli.Spec where
   prog := "lean-chat dev"
   summary := "developer tools; FILE defaults to stdin, -o FILE redirects output"
@@ -313,6 +338,8 @@ def spec : Cli.Spec where
       stage := 6, handler := some pgpDump },
     { name := "pgp-verify", summary := "check a detached OpenPGP signature:  pgp-verify KEY SIGNATURE [FILE] (exit 0 good, 1 bad)",
       stage := 8, handler := some pgpVerify },
+    { name := "keygen-from", summary := "key from given secrets (test fixtures only):  keygen-from SEED_HEX SCALAR_HEX TIME USERID PREFIX",
+      stage := 9, handler := some keygenFrom },
     { name := "aes-cfb", summary := "CFB-128:  aes-cfb encrypt|decrypt KEY_HEX IV_HEX [FILE] [-o OUT]",
       stage := 5, handler := some aesCfb },
     { name := "aes-kw", summary := "RFC 3394 key wrap:  aes-kw wrap|unwrap KEK_HEX DATA_HEX", stage := 5,

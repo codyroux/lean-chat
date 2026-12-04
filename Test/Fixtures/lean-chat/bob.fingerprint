@@ -1,0 +1,6 @@
+pub   ed25519 2026-01-01 [SC]
+      B1A2 D146 4A20 33AE 9B5E  1B96 5307 0C56 D979 A328
+uid                      Bob Example <bob@example.org>
+sub   cv25519 2026-01-01 [E]
+      29CB 88E4 C545 B516 F7F6  2870 CA17 2C95 81C7 4B2E
+

@@ -13,7 +13,8 @@ def clientSpec : Cli.Spec where
   prog := "lean-chat"
   summary := "end-to-end encrypted chat client using OpenPGP keys"
   commands := [
-    { name := "keygen",   summary := "generate a new OpenPGP identity (Ed25519 + Cv25519)", stage := 9 },
+    { name := "keygen",   summary := "generate a new OpenPGP identity (Ed25519 + Cv25519)", stage := 9,
+      handler := some Client.Keygen.run },
     { name := "whoami",   summary := "show this profile's name and fingerprint",            stage := 15 },
     { name := "contact",  summary := "add, fetch, list, or remove pinned contacts",         stage := 15 },
     { name := "seal",     summary := "sign and encrypt a message to a contact (offline)",   stage := 15 },

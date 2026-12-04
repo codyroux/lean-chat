@@ -25,7 +25,8 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S06 Packet framing, MPIs, OIDs, packet dump | ✅ done | Both header formats, all length forms incl. partial chunks; `pgp-dump` header lines identical to `gpg --list-packets` on every fixture; packet-stream, MPI and OID roundtrip proofs |
 | S07 Public key packets & fingerprints | ✅ done | Profile keys (EdDSALegacy, ECDH Cv25519 + KDF) parsed fail-closed; fingerprints, key IDs and `--list-packets` key details identical to gpg's; RFC 9580 §A.1 sample key; parse/encode proofs (a parsed key re-encodes to its input, so its fingerprint is that of the input) |
 | S08 Signatures (parse, hash, verify) | ✅ done | Subpackets (hashed/unhashed, critical, notations, chat tag), hashing for document, certification and subkey-binding signatures, EdDSALegacy sign and verify. gpg's self-signatures, detached, inline and text-mode signatures verify; signature listings identical to gpg's; RFC 9580 §A.2 passes; bit-flip sweep. Proofs: subpacket and signature roundtrips, canonical re-encoding, honest signatures verify (under the Ed25519 contract) |
-| S09 Key generation & transferable keys | next | |
+| S09 Key generation & transferable keys | ✅ done | `lean-chat keygen`; unprotected secret keys parsed fail-closed (checksum, canonical form, secret must match public key); gpg imports our public and secret keys, reports all signatures good, lists our packets exactly as we do, signs with our key (we verify) and decrypts to our subkey. lean-chat fingerprint (D7). Proofs: secret key roundtrip and canonical re-encoding |
+| S10 Signed messages | next | |
 
 ---
 
@@ -40,6 +41,7 @@ These are my recommendations. Each one can be changed, but changing it later cos
 | D3 | Server trust | **The server is untrusted.** It is modelled as part of the attacker. | Trusted server | This makes the theorems strong and the server simple: it is just a key directory and mailbox relay. |
 | D4 | Key authenticity | **Out-of-band fingerprint verification (pinning).** The server's key directory is only a convenience. | TOFU, web of trust | This is the only option that keeps D3 meaningful. The "pinned key is genuine" premise becomes an explicit assumption. |
 | D5 | Proof technique | **Paulson's inductive method** (`parts` / `analz` / `synth` over a trace semantics), ported to Lean 4 | Rank functions, Tamarin/ProVerif + manual link | Well understood, fully in Lean, and it covers both secrecy (`analz`) and origin authentication (`parts`). |
+| D7 | Key identity | **The lean-chat fingerprint: SHA‑256(`99` ‖ length (2 bytes) ‖ primary key packet body)**, 32 bytes. It is what users compare out of band, what contacts are pinned by, what the envelope's `fromFpr`/`toFpr` carry and what mailboxes are addressed by. The v4 (SHA‑1) fingerprint is still computed and shown, for gpg users, but no lean-chat decision depends on it. | The v4 fingerprint (SHA‑1) | v4 OpenPGP mandates SHA‑1 in fingerprints, the SEIPDv1 MDC and the ECDH KDF input, and only a switch to v6 removes it (which loses gpg interop, see D1). Using SHA‑256 for our own identities removes SHA‑1 from every check lean-chat makes itself. What remains is inside the OpenPGP formats: the MDC (encrypted, collision attacks do not apply) and a KDF input (no security role). SHA‑1 is never accepted as a signature hash. The input differs from v5/v6 fingerprints (prefix `9A`/`9B`, 4-byte length), so the values cannot be confused. |
 | D6 | Not in the 30 stages | Passphrase-protected secret keys, groups, key revocation/rotation, forward secrecy | — | They don't serve the core goal. They are listed as stretch goals (§10). |
 
 ---
@@ -130,7 +132,12 @@ PKESKv3(recipient Cv25519 subkey)
 `envelope` is a canonical binary record with a proven decode/encode roundtrip and injectivity:
 
 ```
-"LCv1" | fromFpr[20] | toFpr[20] | msgId[16] | timestamp:u64 | bodyLen:u32 | body (UTF-8)
+"LCv1" | fromFpr[32] | toFpr[32] | msgId[16] | timestamp:u64 | bodyLen:u32 | body (UTF-8)
+```
+
+`fromFpr` and `toFpr` are lean-chat fingerprints (D7): SHA‑256, not the v4 SHA‑1 fingerprint.
+
+```
 ```
 
 **Chat tag (domain separation).** Every chat signature carries the notation `protocol@lean-chat` = `v1`
@@ -149,8 +156,8 @@ The receiver accepts a message only if **all** of these hold:
 1. It unseals with our secret key (the MDC check passes).
 2. The signature verifies under the **pinned** key of the contact whose fingerprint is `fromFpr`.
 3. The signature carries the chat tag in its hashed area. This blocks *cross-context replay*.
-4. `fromFpr` equals the signer's primary fingerprint.
-5. `toFpr` is **our** fingerprint. This blocks *surreptitious forwarding*, where Bob re-encrypts Alice's
+4. `fromFpr` equals the signer's lean-chat fingerprint.
+5. `toFpr` is **our** lean-chat fingerprint. This blocks *surreptitious forwarding*, where Bob re-encrypts Alice's
    signed message to Carol.
 6. `(fromFpr, msgId)` is not in the seen-set. This blocks replay (§2.3).
 
@@ -223,6 +230,7 @@ Test/                         -- `lake test` driver: Framework, Unit/, Vectors/,
                               --   Fixtures/ (deliberately bad modules the audit must catch)
 scripts/vendor-c.sh           -- re-vendor the C libraries from pinned, verified archives
 scripts/gen-gpg-fixtures.sh   -- regenerate the GnuPG test fixtures
+scripts/gen-lean-chat-fixtures.sh -- regenerate the lean-chat-made key fixtures and gpg's view of them
 scripts/interop-gpg.sh        -- gpg interop matrix (isolated GNUPGHOME)
 scripts/gen-dev-cert.sh       -- self-signed dev TLS cert via openssl CLI
 docs/  PLAN.md BUILD.md TESTING.md THREAT_MODEL.md ASSUMPTIONS.md SECURITY_PROOF.md
@@ -236,7 +244,7 @@ docs/  PLAN.md BUILD.md TESTING.md THREAT_MODEL.md ASSUMPTIONS.md SECURITY_PROOF
 |---|---|---|
 | Ed25519 sign/verify/keypair | Monocypher `crypto_ed25519_*` (RFC 8032) | C |
 | X25519 | Monocypher `crypto_x25519` | C |
-| SHA‑1 (fingerprints, MDC), SHA‑256, SHA‑512 | BearSSL `br_sha*` | C |
+| SHA‑1 (only where v4 OpenPGP mandates it: v4 fingerprints for display and the ECDH KDF input, the SEIPDv1 MDC; see D7), SHA‑256 (lean-chat fingerprints, signatures), SHA‑512 | BearSSL `br_sha*` | C |
 | AES‑256 single-block encrypt/decrypt | BearSSL `br_aes_ct64_*` (constant-time) | C |
 | OpenPGP CFB mode (SEIPDv1) | written by us | **Lean**, with a proof that decrypt∘encrypt = id |
 | AES Key Wrap (RFC 3394) | written by us | **Lean**, with a proof that unwrap∘wrap = some |
@@ -373,7 +381,7 @@ Nothing in the project uses the `axiom` keyword. Every assumption is a **named `
 | `Contracts.X25519Agree`, `X25519Size` | `x25519 a (x25519 b G) = x25519 b (x25519 a G)` | RFC 7748 vectors, random-input checks |
 | `Contracts.HashSizes` | SHA output sizes | NIST vectors |
 | `Environment.rngFresh` | Generated keys and nonces are fresh and unpredictable (symbolically: fresh atoms) | OS CSPRNG via Lean runtime |
-| `Environment.keyBinding` | The key an honest user pinned for B is B's genuine key | Out-of-band fingerprint check (UX in Stage 18). v4 fingerprints are SHA‑1, so this also relies on SHA‑1 second-preimage resistance for keys (collisions are practical, second preimages are not; the v6 stretch goal uses SHA‑256) |
+| `Environment.keyBinding` | The key an honest user pinned for B is B's genuine key | Out-of-band check of the lean-chat fingerprint (D7; UX in Stage 18). This relies on SHA‑256 second-preimage resistance, not on SHA‑1 |
 | `Environment.localSecrecy` | Honest users' secret-key files are not read by the attacker | OS file permissions; out of scope |
 | `Environment.localStateIntegrity` | An honest client's seen-set is never rolled back or deleted, and each key has exactly one client state (one device) | Durable atomic writes and a profile lock (§2.3). The proved `Store.accept` lemma covers what the code itself does; this assumption covers the rest (backups, reinstalls, multiple devices) |
 | `Environment.signatureDomain` | Honest users never produce signatures carrying the lean-chat tag outside lean-chat | The tag is a dedicated notation that ordinary gpg signing never adds. The `oracle` rule (§6.2) models every other use of the key |
@@ -471,8 +479,10 @@ commands that show progress.
 - Generate a primary Ed25519 key (certify + sign), a Cv25519 subkey (encrypt), a user ID, a positive
   certification and a subkey binding.
 - Preferences: AES‑256, SHA‑256/512, **compression: none**, MDC feature flag.
-- Serialize public and (unprotected) secret transferable keys.
-- *Demo:* `lean-chat keygen alice` → `gpg --import` accepts both keys; `gpg --check-sigs` reports all good.
+- Serialize and parse public and (unprotected) secret transferable keys.
+- The lean-chat fingerprint (D7).
+- *Demo:* `lean-chat keygen alice` → `gpg --import` accepts both keys; `gpg --check-sigs` reports all good;
+  gpg signs with our secret key and we verify, and gpg decrypts what it encrypts to our subkey.
 
 **S10 · Signed messages**
 - Literal data packet, one-pass signature and signature: sign and verify.
@@ -525,13 +535,13 @@ commands that show progress.
 
 **S15 · Client store & offline mode**
 - `~/.lean-chat/<profile>/`: `secret.asc` (created with 0600 permissions), `contacts.json` (name →
-  pinned fingerprint + key), `seen.json`, `inbox.jsonl`, `lock`.
+  pinned lean-chat fingerprint + key), `seen.json`, `inbox.jsonl`, `lock`.
 - Seen-set handling as in §2.3:
   - pure `Store.accept`, with a proved lemma that the seen-set contains every delivered id;
   - durable temp-file-and-rename writes, completed before a message is displayed;
   - an exclusive profile lock, so only one process writes at a time;
   - no pruning.
-- CLI: `keygen`, `whoami`, `export-key`, `contact add <name> <key.asc> --fingerprint <fpr>`,
+- CLI: `keygen`, `whoami`, `export-key`, `contact add <name> <key.asc> --fingerprint <lean-chat fingerprint>`,
   `seal <name>`, `open <file>`.
 - Key import (`contact add`) requires valid self-signatures (S08) and enforces key and signature
   expiration times, which S08 parses but does not yet check.
@@ -716,7 +726,7 @@ lake exe lean-chat --profile alice keygen --name alice
 lake exe lean-chat --profile alice register --server http://127.0.0.1:8080
 lake exe lean-chat --profile bob   keygen --name bob
 lake exe lean-chat --profile bob   register --server http://127.0.0.1:8080
-lake exe lean-chat --profile alice whoami          # prints fingerprint, give it to Bob out of band
+lake exe lean-chat --profile alice whoami          # prints the lean-chat fingerprint, give it to Bob out of band
 lake exe lean-chat --profile bob   contact fetch alice --fingerprint <ALICE_FPR>
 lake exe lean-chat --profile alice contact fetch bob   --fingerprint <BOB_FPR>
 lake exe lean-chat --profile alice send bob "hello"

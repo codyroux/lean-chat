@@ -1,6 +1,7 @@
 import LeanChat.OpenPGP.Packet
 import LeanChat.OpenPGP.Key
 import LeanChat.OpenPGP.Signature
+import LeanChat.OpenPGP.SecretKey
 import LeanChat.OpenPGP.Armor
 import LeanChat.Util.Hex
 import LeanChat.Util.Time
@@ -101,6 +102,18 @@ def gpgSignatureLines (sig : Signature) : List String :=
   sig.hashed.map (sub true) ++ sig.unhashed.map (sub false) ++
   [s!"\tdata: [{bitLength sig.r} bits]", s!"\tdata: [{bitLength sig.s} bits]"]
 
+/-- The detail lines `gpg --list-packets` prints for one of our unprotected secret keys: the public
+    lines, then the secret MPI's size and the checksum before the key ID. -/
+def gpgSecretKeyLines (subkey : Bool) (k : SecretKey) : List String :=
+  let pubLines := gpgKeyLines subkey k.pub
+  let nPub := pubLines.length - 2   -- pkey lines, between the title and the key ID
+  let mpiBytes := encodeMpi k.stored
+  [if subkey then ":secret sub key packet:" else ":secret key packet:"] ++
+    (pubLines.drop 1).take (pubLines.length - 2) ++
+    [s!"	skey[{nPub - 1}]: [{bitLength (stripZeros k.stored)} bits]",
+     s!"	checksum: {Hex.encode (Bytes.ofList (secretChecksum mpiBytes))}"] ++
+    pubLines.drop (pubLines.length - 1)
+
 /-- The detail lines gpg prints after the header, for the packets we decode; `[]` for the others. -/
 def gpgDetails (p : Packet) : List String :=
   match p.tag with
@@ -109,6 +122,10 @@ def gpgDetails (p : Packet) : List String :=
     | .ok k => gpgKeyLines (p.tag == 14) k
     | .error _ => []
   | 13 => [s!":user ID packet: \"{userIdText p.body}\""]
+  | 5 | 7 =>
+    match parseSecretKey p.body with
+    | .ok k => gpgSecretKeyLines (p.tag == 7) k
+    | .error _ => []
   | 2 =>
     match parseSignature p.body with
     | .ok sig => gpgSignatureLines sig
@@ -146,6 +163,11 @@ def details (p : Packet) : List String :=
       [s!"    not a lean-chat key: {e.msg}",
         s!"    fingerprint {formatFingerprint (fingerprintOfBody p.body)}"]
   | 13 => [s!"    \"{userIdText p.body}\""]
+  | 5 | 7 =>
+    match parseSecretKey p.body with
+    | .ok k => [s!"    {keySummary k.pub}, secret part unprotected and consistent",
+        s!"    fingerprint {formatFingerprint k.pub.fingerprint}"]
+    | .error e => [s!"    not a lean-chat secret key: {e.msg}"]
   | 2 =>
     match parseSignature p.body with
     | .ok sig =>
@@ -160,14 +182,20 @@ def details (p : Packet) : List String :=
 
 /-- A transferable public key in the layout of `gpg --fingerprint --with-subkey-fingerprints`. Usage
     flags (`[SC]`, `[E]`) come from the newest valid self-signature. -/
-def keyBlockLines (b : KeyBlock) : List String :=
+def keyBlockLines (b : KeyBlock) (secret : Bool := false) : List String :=
   let flags (f : Option UInt8) := (f.map fun x => s!" [{usageLetters x}]").getD ""
   let keyLines (label : String) (k : PublicKey) (f : Option UInt8) :=
     [s!"{label}   {k.material.gpgName} {Time.utcDate k.created}{flags f}",
       s!"      {formatFingerprint k.fingerprint}"]
-  keyLines "pub" b.primary (flagsFrom (userIdReports b)) ++
+  keyLines (if secret then "sec" else "pub") b.primary (flagsFrom (userIdReports b)) ++
     b.userIds.map (fun (u, _) => s!"uid                      {userIdText u}") ++
-    b.subkeys.flatMap (fun (k, sigs) => keyLines "sub" k (flagsFrom (subkeyReports b k sigs)))
+    b.subkeys.flatMap (fun (k, sigs) =>
+      keyLines (if secret then "ssb" else "sub") k (flagsFrom (subkeyReports b k sigs)))
+
+/-- The lean-chat fingerprint (what contacts compare, `docs/PLAN.md` D7), then the gpg-style listing. -/
+def keyIdentityLines (b : KeyBlock) (secret : Bool := false) : List String :=
+  ["lean-chat fingerprint:", s!"      {formatFingerprint b.primary.chatFingerprint}", ""] ++
+    keyBlockLines b secret
 
 /-- One line per self-signature: good or BAD, with the reason. -/
 def selfSignatureLines (b : KeyBlock) : List String :=
