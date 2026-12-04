@@ -38,28 +38,33 @@ open LeanChat.OpenPGP LeanChat.OpenPGP.Parser
 /-- `"LCv1"`. -/
 def magic : List UInt8 := [0x4C, 0x43, 0x76, 0x31]
 
-structure Envelope where
-  fromFpr : List UInt8
-  toFpr : List UInt8
-  msgId : List UInt8
-  timestamp : Nat
-  body : List UInt8
+/-- A chat envelope over any representation of its fields. `Protocol.Core` is generic over it; the
+    wire format below is the instance `ByteEnvelope`, and the symbolic model (Stage 25) has its own. -/
+structure Envelope (Fpr Id Time Body : Type) where
+  fromFpr : Fpr
+  toFpr : Fpr
+  msgId : Id
+  timestamp : Time
+  body : Body
   deriving Repr, DecidableEq, Inhabited
 
-def Envelope.encode (e : Envelope) : List UInt8 :=
+/-- The envelope as it is on the wire: fingerprints, id and body as bytes, the time in seconds. -/
+abbrev ByteEnvelope := Envelope (List UInt8) (List UInt8) Nat (List UInt8)
+
+def Envelope.encode (e : ByteEnvelope) : List UInt8 :=
   magic ++ e.fromFpr ++ e.toFpr ++ e.msgId ++ BigEndian.encodeList 8 e.timestamp ++
     BigEndian.encodeList 4 e.body.length ++ e.body
 
 /-- Whether bytes are valid UTF-8. -/
 def validUtf8 (l : List UInt8) : Bool := (String.fromUTF8? (Bytes.ofList l)).isSome
 
-def Envelope.Valid (e : Envelope) : Prop :=
+def Envelope.Valid (e : ByteEnvelope) : Prop :=
   e.fromFpr.length = 32 ∧ e.toFpr.length = 32 ∧ e.msgId.length = 16 ∧ e.timestamp < 2 ^ 64 ∧
     e.body.length < 2 ^ 32 ∧ validUtf8 e.body = true
 
-instance (e : Envelope) : Decidable e.Valid := by unfold Envelope.Valid; infer_instance
+instance (e : ByteEnvelope) : Decidable e.Valid := by unfold Envelope.Valid; infer_instance
 
-def envelopeBody : Parser Envelope := do
+def envelopeBody : Parser ByteEnvelope := do
   let m ← bytes 4
   if m ≠ magic then fail "not a lean-chat envelope (wrong magic)"
   let fromFpr ← bytes 32
@@ -72,17 +77,17 @@ def envelopeBody : Parser Envelope := do
   return { fromFpr, toFpr, msgId, timestamp := BigEndian.decodeList ts, body }
 
 /-- Decode an envelope: all of the input, strictly. -/
-def Envelope.decode (input : List UInt8) : Except ParseError Envelope :=
+def Envelope.decode (input : List UInt8) : Except ParseError ByteEnvelope :=
   match Parser.run envelopeBody input with
   | .ok e => if e.encode = input then .ok e else .error ⟨0, "envelope encoding is not canonical"⟩
   | .error e => .error e
 
 /-- The message text. -/
-def Envelope.text (e : Envelope) : String := (String.fromUTF8? (Bytes.ofList e.body)).getD ""
+def Envelope.text (e : ByteEnvelope) : String := (String.fromUTF8? (Bytes.ofList e.body)).getD ""
 
 /-! ## Proofs -/
 
-theorem envelopeBody_encode (e : Envelope) (hv : e.Valid) :
+theorem envelopeBody_encode (e : ByteEnvelope) (hv : e.Valid) :
     ∃ pos, envelopeBody ⟨e.encode, 0⟩ = .ok (e, ⟨[], pos⟩) := by
   obtain ⟨hf, ht, hm, hts, hb, hu⟩ := hv
   have h8 := BigEndian.length_encodeList 8 e.timestamp
@@ -100,12 +105,12 @@ theorem envelopeBody_encode (e : Envelope) (hv : e.Valid) :
     Bool.false_eq_true, hd8, pure_apply]
 
 /-- Every valid envelope decodes from its encoding. -/
-theorem decode_encode (e : Envelope) (hv : e.Valid) : Envelope.decode e.encode = .ok e := by
+theorem decode_encode (e : ByteEnvelope) (hv : e.Valid) : Envelope.decode e.encode = .ok e := by
   obtain ⟨p, h⟩ := envelopeBody_encode e hv
   simp [Envelope.decode, Parser.run, h]
 
 /-- A decoded envelope re-encodes to exactly its input. -/
-theorem encode_of_decode {input : List UInt8} {e : Envelope} (h : Envelope.decode input = .ok e) :
+theorem encode_of_decode {input : List UInt8} {e : ByteEnvelope} (h : Envelope.decode input = .ok e) :
     e.encode = input := by
   unfold Envelope.decode at h
   split at h
@@ -115,7 +120,7 @@ theorem encode_of_decode {input : List UInt8} {e : Envelope} (h : Envelope.decod
   · cases h
 
 /-- Distinct valid envelopes have distinct encodings. -/
-theorem encode_injective {e₁ e₂ : Envelope} (h₁ : e₁.Valid) (h₂ : e₂.Valid)
+theorem encode_injective {e₁ e₂ : ByteEnvelope} (h₁ : e₁.Valid) (h₂ : e₂.Valid)
     (he : e₁.encode = e₂.encode) : e₁ = e₂ := by
   have d := decode_encode e₁ h₁
   rw [he, decode_encode e₂ h₂] at d

@@ -5,6 +5,7 @@
 ```bash
 lake test                    # run every test suite
 lake test -- cli trust       # run only suites whose name contains "cli" or "trust"
+lake test -- protocol        # the protocol core: honest runs, and the attack suite with each reason
 lake exe trust-report        # audit the trust boundary and the axioms used by all declarations
 ```
 
@@ -80,6 +81,8 @@ and append it to `allSuites`.
 | `fuzz` | `Test/Unit/Mutation.lean` | 600 hostile inputs each (noise, corrupted, truncated with random tails) for the packet, key, signature, secret-key, literal, one-pass, PKESK, envelope, subpacket, signed-message, message and session-key parsers, opening, and armor: nothing throws, accepted inputs re-encode to themselves, opened messages are the original, armor never yields changed data |
 | `signed-roundtrip` | `Test/Unit/SignedMessage.lean` | Sign, read back, verify at sizes 0–39 and across the packet length boundaries up to 70 000 bytes; an encryption subkey cannot sign; all single-bit changes of our message: every accepted one lies in the literal date or the unhashed area and leaves the data, hashed area and signature value unchanged |
 | `sigs-sign` | `Test/Unit/Signature.lean` | Our signatures (SHA-256, SHA-512) verify and roundtrip; only the hashed area counts (moving the tag to the unhashed area drops it, unhashed additions are not signed); critical unknown subpackets, missing creation times and non-canonical lengths are rejected; subpacket length boundaries; notations |
+| `protocol-honest` | `Test/Protocol/Attacks.lean` | `Protocol.Concrete` (the core over OpenPGP): Alice to Bob and back, accepted with exactly the envelope composed; several contacts, empty and long messages; the wire message is a profile message carrying Alice's tagged signature; composing refuses an invalid envelope. Every test key meets the hypotheses of `Concrete.receive_compose` |
+| `protocol-attacks` | `Test/Protocol/Attacks.lean` | Each attack rejected by its check (§2.2), with the reason printed: tampering, truncation and garbage (1); the wrong recipient (1); an unknown sender, Mallory signing as Alice, a signed non-envelope (2); no chat tag, the tag only in the unhashed area, gpg's signed envelope (3); Mallory's key pinned under Alice's fingerprint (4); Bob forwarding Alice's message to Carol (5); replays in the same session, re-encrypted, and after saving and reloading the seen-set (6). Controls: new ids, and the same id from another sender, are accepted |
 
 Proofs checked by `lake build` (not runtime tests): `Hex.decode_encode`, `Base64.decode_encode`,
 `BigEndian.decode_encode`, `BigEndian.decodeList_encodeList` and `BigEndian.encodeList_decodeList`.
@@ -124,9 +127,13 @@ Stage 10 adds:
   a key's seed passes `verifyChatMessage` under that key. It verifies, its one-pass packet agrees, and it
   carries the chat tag in the hashed area.
 
-Stage 13 adds, unconditionally: `Protocol.decode_encode` (every valid envelope decodes from its
-encoding), `Protocol.encode_of_decode` (a decoded envelope re-encodes to exactly its input) and
-`Protocol.encode_injective`.
+Stage 11 adds:
+- **Unconditional:** `OpenPGP.parsePkesk_serialize`, `OpenPGP.serialize_of_parsePkesk`,
+  `OpenPGP.decodeSessionKey_sessionKeyBlock`.
+- **Under the contracts:** `OpenPGP.Seipd.decrypt_encrypt` (only the SHA-1 size is needed);
+  `OpenPGP.decryptSessionKey_encryptSessionKey` (the holder of the recipient subkey's secret recovers the
+  session key, by X25519 agreement and key-wrap inversion); `OpenPGP.decryptPackets_encryptPackets` (and
+  the plaintext, through the MDC check).
 
 Stage 12 adds:
 - **Unconditional:** `OpenPGP.parseMessage_serialize` (every valid message parses back from its
@@ -136,13 +143,20 @@ Stage 12 adds:
   `verifyChatMessage` under the sender's key. `OpenPGP.decryptPackets_encryptParts` is the
   decryption step.
 
-Stage 11 adds:
-- **Unconditional:** `OpenPGP.parsePkesk_serialize`, `OpenPGP.serialize_of_parsePkesk`,
-  `OpenPGP.decodeSessionKey_sessionKeyBlock`.
-- **Under the contracts:** `OpenPGP.Seipd.decrypt_encrypt` (only the SHA-1 size is needed);
-  `OpenPGP.decryptSessionKey_encryptSessionKey` (the holder of the recipient subkey's secret recovers the
-  session key, by X25519 agreement and key-wrap inversion); `OpenPGP.decryptPackets_encryptPackets` (and
-  the plaintext, through the MDC check).
+Stage 13 adds, unconditionally: `Protocol.decode_encode` (every valid envelope decodes from its
+encoding), `Protocol.encode_of_decode` (a decoded envelope re-encodes to exactly its input) and
+`Protocol.encode_injective`.
+
+Stage 14 adds:
+- **Unconditional, for every scheme** (`Protocol.Core`): `Core.receive_eq_ok` (`receive` accepts
+  exactly when checks 1–6 hold; the security proofs start from it), with the corollaries
+  `Core.receive_not_seen`, `Core.receive_addressed_to_us` and `Core.receive_signed_by_contact`;
+  `Core.receive_compose` (if the scheme is `Scheme.Correct` for two keys, the recipient accepts what
+  the sender composed, given the sender is pinned and the id unseen). `Concrete.SeenSet.contains_record`
+  (a recorded message's id is in the seen-set, so it is never accepted again).
+- **Under the contracts:** `Concrete.correct` (the OpenPGP scheme is `Scheme.Correct` for keys as
+  lean-chat makes them: a consistent Ed25519 primary key and one consistent ECDH subkey, offered for
+  encryption) and so `Concrete.receive_compose`: honest runs are accepted by the code the client runs.
 
 The test vectors for RFC 7748, RFC 8032 and RFC 3394 are in `Test/Vectors/RfcData.lean` and
 `Test/Vectors/KeyWrapData.lean`. They were extracted mechanically from the RFC texts rather than typed in.
@@ -302,4 +316,4 @@ library. Keep them as thin wrappers with no declarations of their own beyond the
 
 ## Planned layers (see `docs/PLAN.md` §8)
 
-Protocol attack suite (Stage 14) and end-to-end tests with a real server (Stage 19).
+End-to-end tests with a real server (Stage 19).

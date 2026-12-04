@@ -138,6 +138,12 @@ theorem ofBytes?_of_size {n : Nat} {b : ByteArray} (h : b.size = n) :
 theorem ofBytes?_val {n : Nat} (b : BytesN n) : (ofBytes? b.val : Option (BytesN n)) = some b :=
   ofBytes?_of_size b.property
 
+theorem val_of_ofBytes? {n : Nat} {b : ByteArray} {x : BytesN n} (h : ofBytes? b = some x) : x.val = b := by
+  unfold ofBytes? at h
+  split at h
+  · cases h; rfl
+  · cases h
+
 /-- `n` zero bytes. -/
 def zero (n : Nat) : BytesN n := ⟨⟨Array.replicate n 0⟩, by simp [ByteArray.size]⟩
 

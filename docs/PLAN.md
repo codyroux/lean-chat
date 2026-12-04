@@ -30,7 +30,8 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S11 Encryption & decryption | ✅ done | ECDH Cv25519 session keys (X25519, KDF, AES key wrap) and SEIPDv1 with MDC, checked in constant time before any plaintext is released. gpg decrypts ours (good MDC); we decrypt gpg's: streamed, hidden recipient, two recipients, signed and encrypted. Refused: compressed content, data without MDC, AEAD, password encryption, every bit flip that would change the plaintext. Proofs: PKESK roundtrip; the recipient recovers the session key and the plaintext (under the contracts) |
 | S12 Strict message grammar + codec proofs | ✅ done | **M2 reached.** `PKESK⁺ SEIPD{ OPS Literal Sig }` parsed strictly outside and inside (gpg's framings accepted, everything else refused); `dev seal`/`dev open`. gpg opens our sealed message (good MDC, good signature, notation), and we open gpg's. Proofs: parse ∘ serialize = id, so serialization is injective; seal/open theorem: a sealed message parses back, opens to the sealed data, and passes `verifyChatMessage` under the sender's key (under the contracts) |
 | S13 Interop matrix & mutation testing | ✅ done | `scripts/interop-gpg.sh`: all 8 cells green (and lean-chat using gpg-made secret keys), also run in CI. Cross-context replay: a gpg-signed valid envelope (no tag) and a tag patched into the unhashed area are rejected at check 3. 11 058 mutations of four sample messages: none yields a different accepted message. Fuzzing of every parser. The chat envelope codec (from S14) with proofs. Plausible replaced by fuzzing (see S13) |
-| S14 Protocol core (generic) + concrete instance | next | `Protocol.Envelope` already done in S13 |
+| S14 Protocol core (generic) + concrete instance | ✅ done | `Protocol.Scheme`, `Protocol.Core` (`compose`; `receive` with checks 1–6 and a reason for each rejection), `Protocol.Concrete` over OpenPGP, with contacts and a JSON seen-set. Attack suite: every attack rejected by its check, reasons printed. Proofs: `receive` accepts exactly when checks 1–6 hold (for any scheme); honest runs are accepted (for any correct scheme), and the OpenPGP scheme is correct (under the contracts), so the client's own code accepts honest messages |
+| S15 Client store & offline mode | next | The seen-set codec already exists (S14) |
 
 ---
 
@@ -549,6 +550,22 @@ commands that show progress.
   - a missing chat tag, or a tag only in the unhashed area;
   - a replay, both in the same session and after saving and reloading the seen-set.
 - *Demo:* `lake test` shows the attack suite with each rejection reason.
+- *As built:*
+  - `seal` and `unseal` are Lean keywords, so the `Scheme` operations are `sealFor` and `unsealWith`.
+    The others: `encode`/`decode` (envelope), `sign` (with the chat tag), `content` (the signed data,
+    unverified), `verify` (check 2), `checkTag` (check 3), `pubOf`, `fingerprint`. Operations return
+    `Except String`, so `compose` returns `Except String Wire`; the symbolic instance always succeeds.
+    `compose` also takes the time (the envelope's timestamp and the signature's creation time).
+  - `Envelope` is generic over its field types (`Envelope Fpr Id Time Body`); the wire codec is the
+    instance `ByteEnvelope`, and S25 can choose its own.
+  - Contacts and the seen-set are functions (`Fpr → Option PubKey`, `Fpr → MsgId → Bool`), so the client
+    backs them with files and the model with the trace. Lookup is by the envelope's `fromFpr`; check 4
+    then checks that the pinned key really has that fingerprint, which catches an inconsistent contact
+    list. Mallory signing an envelope that names Alice fails check 2.
+  - `Concrete.SeenSet` and its JSON form (planned for S15) were needed for the reload test.
+  - Proved: `Core.receive_eq_ok`, what acceptance means, for any scheme; `Core.receive_compose`, honest
+    runs are accepted, for any scheme that is `Scheme.Correct`; `Concrete.correct`, the OpenPGP scheme is
+    correct (under the contracts) for keys as lean-chat makes them.
 
 **S15 · Client store & offline mode**
 - `~/.lean-chat/<profile>/`: `secret.asc` (created with 0600 permissions), `contacts.json` (name →

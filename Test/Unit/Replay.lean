@@ -27,7 +27,7 @@ open LeanChat.Test.Unit.Encrypted (fixedRandomness)
 open LeanChat.Test.Unit.Message (dana encKey readFixture errorOf sealFrom)
 
 /-- The envelope of `lean-chat/envelope-dana-to-bob.bin`. -/
-def fixtureEnvelope : IO Envelope := do
+def fixtureEnvelope : IO ByteEnvelope := do
   let d ← dana
   let b ← bob
   return { fromFpr := Bytes.toList d.pub.primary.chatFingerprint,
@@ -52,7 +52,7 @@ def envelopeSuite : Suite := .mk "envelope" do
   bad "truncated body" file.dropLast "end of input"
   bad "truncated header" (file.take 50) "end of input"
   bad "body length larger than the body" (file.set 95 (file.getD 95 0 + 1)) "end of input"
-  bad "body not UTF-8" ({ e with body := [0xC3, 0x28] }.encode) "UTF-8"
+  bad "body not UTF-8" (({ e with body := [0xC3, 0x28] } : ByteEnvelope).encode) "UTF-8"
   bad "empty" [] "end of input"
   -- Roundtrips, including multi-byte UTF-8 and an empty body.
   for body in ["", "x", "héllo wörld ✓", String.ofList (List.replicate 300 'z')] do

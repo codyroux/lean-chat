@@ -536,7 +536,7 @@ def envelopeCmd (args : List String) : IO UInt32 := do
       let msgId ← match id with
         | some h => hexArg "--id" 16 h
         | none => Crypto.Random.bytesN 16
-      let e : Protocol.Envelope := {
+      let e : Protocol.ByteEnvelope := {
         fromFpr := Bytes.toList sender.primary.chatFingerprint
         toFpr := Bytes.toList recipient.primary.chatFingerprint
         msgId := Bytes.toList msgId.val
