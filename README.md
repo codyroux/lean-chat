@@ -3,7 +3,7 @@
 An end-to-end-encrypted chat server and client, written in Lean 4. It uses OpenPGP keys to sign and encrypt
 messages over HTTP/HTTPS, and comes with a machine-checked Dolev–Yao proof of confidentiality and authenticity.
 
-Status: stages 1–14 of 30 done (skeleton, CI, trust-boundary audit; byte encodings and ASCII armor;
+Status: stages 1–15 of 30 done (skeleton, CI, trust-boundary audit; byte encodings and ASCII armor;
 vendored C crypto built with Lean's bundled clang; all primitives bound, tested against official
 vectors and OpenSSL, with stated functional contracts; CFB and AES key wrap written in Lean with
 inverse proofs; OpenPGP packet framing, parsing identical to gpg's; v4 keys and fingerprints matching gpg's; signatures parsed, made and verified, interoperating with gpg; key generation, with keys gpg imports
@@ -11,11 +11,24 @@ and uses; signed messages carrying the lean-chat tag, verified by gpg; encryptio
 gpg, with the integrity check made before any plaintext is released; the strict lean-chat message format,
 sign-then-encrypt, opened by gpg and opening gpg's: milestone M2, OpenPGP interoperability; a gpg interop
 matrix, cross-context replay, mutation and fuzz tests; the protocol core, generic over its cryptography,
-with the six receive checks and an attack suite). See [docs/PLAN.md](docs/PLAN.md)
+with the six receive checks and an attack suite; offline chat by exchanging files, with profiles,
+pinned contacts and replay protection that survives crashes). See [docs/PLAN.md](docs/PLAN.md)
 for the architecture, the formal model and the stages; [docs/BUILD.md](docs/BUILD.md) and
 [docs/TESTING.md](docs/TESTING.md) for how to build and test.
 
-Try it:
+Chat offline, by exchanging files (profiles live in `~/.lean-chat`, or `$LEAN_CHAT_HOME`):
+
+```bash
+lake exe lean-chat keygen 'Alice <alice@example.org>' -p alice   # or: keygen --import a gpg secret key
+lake exe lean-chat keygen 'Bob <bob@example.org>' -p bob
+lake exe lean-chat export-key -p alice -o alice.asc               # give this file to Bob
+lake exe lean-chat whoami -p alice                                # Alice reads her fingerprint to Bob
+lake exe lean-chat contact add alice alice.asc --fingerprint '…' -p bob   # Bob pins it (and vice versa)
+lake exe lean-chat seal bob 'hello Bob' -p alice -o m.asc         # Alice writes to Bob
+lake exe lean-chat open m.asc -p bob                              # Bob reads it; opening it again: replay
+```
+
+Developer tools:
 
 ```bash
 lake exe lean-chat keygen 'Alice <alice@example.org>' alice   # writes alice.pub.asc and alice.sec.asc

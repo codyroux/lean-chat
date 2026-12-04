@@ -35,6 +35,10 @@ import LeanChat.Protocol.Envelope
 import LeanChat.Protocol.Scheme
 import LeanChat.Protocol.Core
 import LeanChat.Protocol.Concrete
+import LeanChat.OpenPGP.KeyCheck
+import LeanChat.Client.State
+import LeanChat.Client.Store
+import LeanChat.Client.Commands
 import LeanChat.Client.Keygen
 import LeanChat.OpenPGP.Dump
 import LeanChat.Dev
@@ -73,5 +77,11 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
   correctness of the OpenPGP scheme).
 * `LeanChat.OpenPGP.{SecretKey,KeyGen}` — unprotected secret keys (with roundtrip proofs) and key
   generation; `LeanChat.Client.Keygen` — the `lean-chat keygen` command.
+* `LeanChat.OpenPGP.KeyCheck` — whether a key may be used for chat at a given time (self-signatures,
+  expiration).
+* `LeanChat.Client.State` — the profile's state and `accept` (with the proofs that the seen-set
+  contains every delivered message and that nothing is delivered twice); `LeanChat.Client.Store` — the
+  profile directory: atomic writes, the lock; `LeanChat.Client.Commands` — `whoami`, `export-key`,
+  `contact`, `seal`, `open`, and `keygen` for profiles.
 * `LeanChat.Dev` — `lean-chat dev` developer tools.
 -/

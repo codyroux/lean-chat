@@ -1,0 +1,339 @@
+import LeanChat.Client.Commands
+import Test.Framework
+import Test.Util
+import Test.Unit.KeyGen
+import Test.Unit.Message
+import Test.Protocol.Attacks
+
+/-!
+The client store and offline mode (Stage 15).
+
+* `keycheck`: which keys `contact add` and `seal` accept: lean-chat's and gpg's keys; expired keys,
+  subkeys and self-signatures; broken, third-party and missing signatures; keys that may not sign or
+  have no encryption subkey; a renewed self-signature replacing an expired one.
+* `client-state`: the pure `accept` (deliveries, replays, the invariant), and the file formats.
+* `offline-chat`: the commands, in process, in a temporary home: keys, contacts (fingerprint checks),
+  seal, open, a message opened twice is shown once and then reported as a replay.
+* `fault-injection`: a crash at each step of saving the state never leaves a profile that would
+  accept, or show, a shown message again; files are never left partly written.
+* `profile-lock`: while one process holds a profile, a second `lean-chat` process is refused.
+-/
+
+namespace LeanChat.Test.Client.Offline
+open LeanChat LeanChat.Test LeanChat.OpenPGP LeanChat.Crypto LeanChat.Protocol LeanChat.Protocol.Concrete
+open LeanChat.Client
+open LeanChat.Test.Unit.KeyGen (bob created contains)
+open LeanChat.Test.Unit.Message (dana seedOf)
+open LeanChat.Test.Protocol.Attacks (alice carol mallory text idOf orThrow)
+
+def day : Nat := 86400
+
+def errOf {α : Type} : Except String α → String
+  | .ok _ => "ok"
+  | .error e => e
+
+/-- Bob's public key with its user ID certification replaced by one with these hashed subpackets
+    (plus `extra` signatures after it). -/
+def recert (b : SecretKeyBlock) (hashed : List RawSubpacket) (extra : List Packet := []) : IO KeyBlock := do
+  let seed ← seedOf b
+  let some (uid, _) := b.pub.userIds.head? | throw (IO.userError "no user ID")
+  let some cert := OpenPGP.sign seed 0x13 8 hashed (issuerHints b.pub.primary)
+      (userIdHashInput b.pub.primary uid)
+    | throw (IO.userError "sign failed")
+  return { b.pub with userIds := [(uid, ⟨2, cert.serialize⟩ :: extra)] }
+
+/-- Bob's public key with its subkey binding replaced by one with these hashed subpackets. -/
+def rebind (b : SecretKeyBlock) (hashed : List RawSubpacket) : IO KeyBlock := do
+  let seed ← seedOf b
+  let some (sub, _) := b.pub.subkeys.head? | throw (IO.userError "no subkey")
+  let some binding := OpenPGP.sign seed 0x18 8 hashed (issuerHints b.pub.primary)
+      (subkeyHashInput b.pub.primary sub)
+    | throw (IO.userError "sign failed")
+  return { b.pub with subkeys := [(sub, [⟨2, binding.serialize⟩])] }
+
+def readKeyFile (rel : String) : IO KeyBlock := do
+  orThrow rel (readKeyBlock (← IO.FS.readBinFile (fixture rel)))
+
+def keycheckSuite : Suite := .mk "keycheck" do
+  let b ← bob
+  let now := created + day
+  for (name, k) in [("Bob", b), ("Dana", ← dana), ("Alice", ← alice)] do
+    checkEq s!"{name}'s key (lean-chat) is usable" (errOf (checkKey k.pub now)) "ok"
+    checkEq s!"{name}'s key: the encryption subkey" (checkKey k.pub now |>.toOption) (k.pub.encryptionKey.toOption)
+  let gpgAlice ← readKeyFile "gpg/alice-pub.asc"
+  checkEq "gpg's key (Alice, ed25519 + cv25519) is usable" (errOf (checkKey gpgAlice (gpgAlice.primary.created + day))) "ok"
+  -- Expiration of the key, as lean-chat's keygen writes it.
+  let params := (LeanChat.Test.Unit.KeyGen.bobParams).map fun p => { p with expires := 30 * day }
+  let some expiring := params.bind KeyGen.generate | check "generate" false
+  checkEq "a key expiring in 30 days: usable after 29" (errOf (checkKey expiring.pub (created + 29 * day))) "ok"
+  check "a key expiring in 30 days: refused after 31"
+    (contains (errOf (checkKey expiring.pub (created + 31 * day))) "expired on 2026-01-31") (errOf (checkKey expiring.pub (created + 31 * day)))
+  let primary := b.pub.primary
+  let certWith (more : List RawSubpacket) :=
+    [Subpacket.issuerFingerprint (Bytes.toList primary.fingerprint), Subpacket.creationTime created] ++ more
+  -- An expired self-signature.
+  let k1 ← recert b (certWith [Subpacket.sigExpiration (10 * day), Subpacket.keyFlags 0x03])
+  checkEq "self-signature expiring in 10 days: usable after 9" (errOf (checkKey k1 (created + 9 * day))) "ok"
+  check "self-signature expiring in 10 days: refused after 11"
+    (contains (errOf (checkKey k1 (created + 11 * day))) "self-signature") (errOf (checkKey k1 (created + 11 * day)))
+  -- A renewed self-signature: the newest one counts.
+  let some uid := b.pub.userIds.head?.map (·.1) | check "uid" false
+  let some old := OpenPGP.sign (← seedOf b) 0x13 8 (certWith [Subpacket.keyExpiration day, Subpacket.keyFlags 0x03])
+      (issuerHints primary) (userIdHashInput primary uid) | check "sign" false
+  let some renewed := OpenPGP.sign (← seedOf b) 0x13 8
+      ([Subpacket.issuerFingerprint (Bytes.toList primary.fingerprint), Subpacket.creationTime (created + 5 * day),
+        Subpacket.keyFlags 0x03]) (issuerHints primary) (userIdHashInput primary uid) | check "sign" false
+  let k2 := { b.pub with userIds := [(uid, [⟨2, old.serialize⟩, ⟨2, renewed.serialize⟩])] }
+  checkEq "a key that expired after a day, renewed on day 5 without expiry: usable on day 10"
+    (errOf (checkKey k2 (created + 10 * day))) "ok"
+  let k2' := { b.pub with userIds := [(uid, [⟨2, old.serialize⟩])] }
+  check "the same key without the renewal: refused" (contains (errOf (checkKey k2' (created + 10 * day))) "expired")
+  -- Not allowed to sign.
+  let k3 ← recert b (certWith [Subpacket.keyFlags Subpacket.flagCertify])
+  check "a primary key that may only certify: refused" (contains (errOf (checkKey k3 now)) "not allowed to sign")
+  -- An expired encryption subkey.
+  let k4 ← rebind b ([Subpacket.issuerFingerprint (Bytes.toList primary.fingerprint), Subpacket.creationTime created,
+    Subpacket.keyExpiration (2 * day), Subpacket.keyFlags 0x0C])
+  checkEq "encryption subkey expiring after 2 days: usable after 1" (errOf (checkKey k4 now)) "ok"
+  check "encryption subkey expiring after 2 days: refused after 3"
+    (contains (errOf (checkKey k4 (created + 3 * day))) "encryption subkey") (errOf (checkKey k4 (created + 3 * day)))
+  -- No encryption subkey.
+  check "no encryption subkey: refused"
+    (contains (errOf (checkKey { b.pub with subkeys := [] } now)) "no usable encryption subkey")
+  -- A broken self-signature.
+  let some (_, [certPacket]) := b.pub.userIds.head? | check "cert" false
+  let broken : Packet := ⟨2, certPacket.body.set (certPacket.body.length - 5) (certPacket.body.getD (certPacket.body.length - 5) 0 ^^^ 1)⟩
+  check "a broken self-signature: refused"
+    (errOf (checkKey { b.pub with userIds := [(uid, [certPacket, broken])] } now) != "ok")
+  -- A certification by someone else (Mallory) on Bob's user ID.
+  let m ← mallory
+  let some third := OpenPGP.sign (← seedOf m) 0x10 8
+      [Subpacket.issuerFingerprint (Bytes.toList m.pub.primary.fingerprint), Subpacket.creationTime created]
+      (issuerHints m.pub.primary) (userIdHashInput primary uid) | check "sign" false
+  check "a third-party certification: refused (lean-chat does not interpret them)"
+    (errOf (checkKey { b.pub with userIds := [(uid, [certPacket, ⟨2, third.serialize⟩])] } now) != "ok")
+  -- A direct-key signature (as a revocation would be).
+  check "a direct-key signature: refused"
+    (contains (errOf (checkKey { b.pub with directSigs := [certPacket] } now)) "direct-key")
+  -- An encryption key as primary.
+  let some (sub, _) := b.pub.subkeys.head? | check "subkey" false
+  check "an encryption key as primary key: refused"
+    (contains (errOf (checkKey { b.pub with primary := sub } now)) "Ed25519")
+
+/-! ## The pure state -/
+
+def contactOf (name : String) (b : SecretKeyBlock) : Contact :=
+  { name, fingerprint := fingerprint b.pub, key := b.pub }
+
+def stateSuite : Suite := .mk "client-state" do
+  let a ← alice
+  let b ← bob
+  let rnd ← EncryptionRandomness.generate
+  let w1 ← orThrow "compose" (compose a b.pub (idOf 1) created rnd (text "one"))
+  let w2 ← orThrow "compose" (compose a b.pub (idOf 2) created rnd (text "two"))
+  let cs := [contactOf "alice" a]
+  let (st1, d1) := accept b cs {} w1
+  check "first message delivered, from 'alice'" (match d1 with
+    | .delivered d => d.sender == "alice" && d.env.text == "one"
+    | _ => false)
+  let (st2, d2) := accept b cs st1 w1
+  checkEq "the same message again: rejected as a replay" d2 (.rejected .replay)
+  checkEq "a rejection leaves the state unchanged" st2 st1
+  let st := acceptAll b cs {} [w1, w1, w2, w1, w2, text "junk"]
+  checkEq "acceptAll: two deliveries out of six" (st.inbox.map (·.env.text)) ["one", "two"]
+  check "acceptAll: the invariant holds" (decide st.Inv)
+  -- File formats.
+  checkEq "seen-set: JSON roundtrip" (SeenSet.parse st.seen.render |>.toOption) (some st.seen)
+  checkEq "inbox: JSON-lines roundtrip" (parseInbox (renderInbox st.inbox) |>.toOption) (some st.inbox)
+  checkEq "inbox: multi-byte text roundtrip"
+    (parseInbox (renderInbox [{ sender := "x", env := { (st.inbox.head?.map (·.env)).get! with body := text "héllo ✓ \"q\"\n2" } }])
+      |>.toOption |>.map (·.map (·.env.text))) (some ["héllo ✓ \"q\"\n2"])
+  let contacts := [contactOf "alice" a, contactOf "bob" b]
+  match parseContacts (renderContacts contacts) with
+  | .ok cs' =>
+    checkEq "contacts: JSON roundtrip (names)" (cs'.map (·.name)) ["alice", "bob"]
+    checkEq "contacts: JSON roundtrip (fingerprints)" (cs'.map (·.fingerprint)) (contacts.map (·.fingerprint))
+  | .error e => check "contacts parse" false e
+  -- A contact whose stored key does not match its pinned fingerprint is refused on loading.
+  let bad := renderContacts [{ contactOf "alice" a with key := b.pub }]
+  check "contacts: a key that does not match its pinned fingerprint is refused"
+    (contains (errOf (parseContacts bad)) "does not have the fingerprint")
+  -- Fingerprints as users type them.
+  let f := fingerprint a.pub
+  checkEq "fingerprint: as shown" (parseFingerprint (showFingerprint f)) (some f)
+  checkEq "fingerprint: lower case, no spaces" (parseFingerprint (hexOf f)) (some f)
+  checkEq "fingerprint: too short" (parseFingerprint (hexOf (f.take 20))) none
+  checkEq "fingerprint: not hex" (parseFingerprint ("zz" ++ (hexOf f).drop 2)) none
+  for (n, ok) in [("alice", true), ("bob-2.work_x", true), ("", false), (".hidden", false), ("a/b", false),
+                  ("a b", false), ("..", false)] do
+    checkEq s!"profile name '{n}'" (profileNameOk n) ok
+
+/-! ## The commands, in process -/
+
+/-- Run an IO action, capturing what it prints to stdout and stderr. -/
+def capture {α : Type} (act : IO α) : IO (α × String × String) := do
+  let out ← IO.mkRef ({} : IO.FS.Stream.Buffer)
+  let err ← IO.mkRef ({} : IO.FS.Stream.Buffer)
+  let r ← IO.withStdout (IO.FS.Stream.ofBuffer out) (IO.withStderr (IO.FS.Stream.ofBuffer err) act)
+  return (r, String.fromUTF8! (← out.get).data, String.fromUTF8! (← err.get).data)
+
+/-- Run a client command in the home `home`, with the profile `profile`. -/
+def lc (home : System.FilePath) (profile : String) (cmd : List String → IO UInt32) (args : List String) :
+    IO (UInt32 × String × String) :=
+  capture (cmd (args ++ ["--home", home.toString, "--profile", profile]))
+
+def offlineSuite : Suite := .mk "offline-chat" do
+  let home ← IO.FS.createTempDir
+  let file (n : String) : String := (home / n).toString
+  try
+    let (c, out, _) ← lc home "alice" Commands.keygen ["Alice <alice@example.org>"]
+    checkEq "keygen (alice): exit 0" c 0
+    check "keygen prints the lean-chat fingerprint" (contains out "lean-chat fingerprint")
+    let (c, _, err) ← lc home "alice" Commands.keygen ["Alice Again <a@example.org>"]
+    check "keygen again: refused, the key is kept" (c == 1 && contains err "already has a key") err
+    -- Bob's key: the reproducible fixture key, imported.
+    let (c, _, _) ← lc home "bob" Commands.keygen ["--import", (fixture "lean-chat/bob.sec.asc").toString]
+    checkEq "keygen --import (bob, a secret key file): exit 0" c 0
+    let (c, _, err) ← lc home "carol" Commands.keygen ["--import", (fixture "lean-chat/bob.pub.asc").toString]
+    check "keygen --import of a public key: refused" (c == 1) err
+    let (c, out, _) ← lc home "bob" Commands.whoami []
+    check "whoami (bob): the fixture key's fingerprint" (c == 0 && contains out (showFingerprint (fingerprint (← bob).pub))) out
+    check "whoami: usable" (contains out "status: usable")
+    discard <| lc home "alice" Commands.exportKey ["-o", file "alice.asc"]
+    discard <| lc home "bob" Commands.exportKey ["-o", file "bob.asc"]
+    let aliceKey ← orThrow "alice.asc" (readKeyBlock (← IO.FS.readBinFile (file "alice.asc")))
+    let fa := showFingerprint (fingerprint aliceKey)
+    let fb := showFingerprint (fingerprint (← bob).pub)
+    -- Contacts.
+    let (c, _, err) ← lc home "bob" Commands.contact ["add", "alice", file "alice.asc"]
+    check "contact add without --fingerprint: shows it, pins nothing" (c == 1 && contains err fa) err
+    let (c, _, err) ← lc home "bob" Commands.contact ["add", "alice", file "alice.asc", "--fingerprint", fb]
+    check "contact add with the wrong fingerprint: refused" (c == 1 && contains err "does not have the fingerprint") err
+    let (c, _, _) ← lc home "bob" Commands.contact ["add", "alice", file "alice.asc", "--fingerprint", fa]
+    checkEq "contact add with the right fingerprint (as shown, with spaces)" c 0
+    let (c, _, err) ← lc home "bob" Commands.contact ["add", "alice2", file "alice.asc", "--fingerprint", fa]
+    check "the same key under a second name: refused" (c == 1 && contains err "already pinned") err
+    let (c, _, _) ← lc home "alice" Commands.contact ["add", "bob", file "bob.asc", "--fingerprint", (hexOf (fingerprint (← bob).pub))]
+    checkEq "contact add (lower-case hex fingerprint)" c 0
+    let gpgAlice := (fixture "gpg/alice-pub.asc").toString
+    let gpgKey ← readKeyFile "gpg/alice-pub.asc"
+    let (c, _, err) ← lc home "bob" Commands.contact ["add", "gpgalice", gpgAlice, "--fingerprint", hexOf (fingerprint gpgKey)]
+    checkEq "contact add of a gpg-made key" c 0
+    unless c == 0 do check "gpg key" false err
+    let (_, out, _) ← lc home "bob" Commands.contact ["list"]
+    check "contact list" (contains out "alice" && contains out "gpgalice" && contains out fa) out
+    -- Seal and open.
+    let (c, _, _) ← lc home "alice" Commands.«seal» ["bob", "hello", "Bob", "-o", file "m1.asc"]
+    checkEq "seal (alice to bob)" c 0
+    let (c, out, _) ← lc home "bob" Commands.«open» [file "m1.asc"]
+    check "open (bob): shown, from alice" (c == 0 && contains out "From alice" && contains out "hello Bob") out
+    let (c, out, err) ← lc home "bob" Commands.«open» [file "m1.asc"]
+    check "open again: rejected as a replay, not shown" (c == 1 && contains err "replay" && !contains out "hello Bob") err
+    let (c, _, err) ← lc home "alice" Commands.«open» [file "m1.asc"]
+    check "the sender cannot open it" (c == 1 && contains err "not encrypted to this key") err
+    let (c, _, _) ← lc home "bob" Commands.«seal» ["gpgalice", "to gpg", "-o", file "m-gpg.asc"]
+    checkEq "seal to a gpg-made key" c 0
+    let (c, _, err) ← lc home "alice" Commands.«seal» ["nobody", "x"]
+    check "seal to an unknown contact: refused" (c == 1 && contains err "no contact named") err
+    let (c, _, err) ← lc home "alice" Commands.«seal» ["bob", "-o"]
+    check "usage error: exit 2" (c == 2) err
+    -- Bob removes Alice: her next message is from an unknown sender.
+    discard <| lc home "alice" Commands.«seal» ["bob", "second", "-o", file "m2.asc"]
+    let (c, _, _) ← lc home "bob" Commands.contact ["remove", "alice"]
+    checkEq "contact remove" c 0
+    let (c, _, err) ← lc home "bob" Commands.«open» [file "m2.asc"]
+    check "after removing alice: her message is from an unknown sender" (c == 1 && contains err "not one of your contacts") err
+    -- The profile on disk.
+    let p ← Profile.resolve (some home.toString) (some "bob")
+    let st ← p.loadState
+    checkEq "bob's inbox on disk" (st.inbox.map (·.env.text)) ["hello Bob"]
+    check "bob's seen-set has it" (decide st.Inv && st.seen.entries.length == 1)
+  finally
+    IO.FS.removeDirAll home
+
+/-! ## Fault injection -/
+
+def faultSuite : Suite := .mk "fault-injection" do
+  let a ← alice
+  let b ← bob
+  let rnd ← EncryptionRandomness.generate
+  let earlier ← orThrow "compose" (compose a b.pub (idOf 1) created rnd (text "earlier"))
+  let w ← orThrow "compose" (compose a b.pub (idOf 2) created rnd (text "the message"))
+  let points : List (String × Crash) := [
+    ("writing the seen-set's temporary file", { seen := some .writingTemp }),
+    ("before renaming the seen-set", { seen := some .beforeRename }),
+    ("after renaming the seen-set", { seen := some .afterRename }),
+    ("writing the inbox's temporary file", { inbox := some .writingTemp }),
+    ("before renaming the inbox", { inbox := some .beforeRename }),
+    ("after renaming the inbox", { inbox := some .afterRename })]
+  for (where_, crash) in points do
+    let home ← IO.FS.createTempDir
+    try
+      let p ← Profile.resolve (some home.toString) (some "bob")
+      p.ensureDir
+      p.saveSecret b
+      p.saveContacts [contactOf "alice" a]
+      -- An earlier message, so the crash happens while replacing existing files.
+      discard <| p.acceptMessage earlier
+      let crashed ← try discard (p.acceptMessage w crash); pure false catch _ => pure true
+      check s!"crash {where_}: the crash happened" crashed
+      -- What a new process finds.
+      let st ← p.loadState
+      check s!"crash {where_}: the profile loads, consistent" (decide st.Inv)
+      let key := (fingerprint a.pub, idOf 2)
+      let inInbox := st.inbox.any (·.key == key)
+      let inSeen := st.seen.contains key.1 key.2
+      check s!"crash {where_}: if the message is in the inbox, it is in the seen-set" (!inInbox || inSeen)
+      check s!"crash {where_}: the earlier message is still there" (st.inbox.any (·.env.text == "earlier"))
+      -- Opening it again.
+      let again ← p.acceptMessage w
+      if inSeen then
+        checkEq s!"crash {where_}: id saved, so opening again is a replay" again (.rejected .replay)
+      else
+        check s!"crash {where_}: id not saved (never shown), so opening again delivers it"
+          (again matches .delivered _)
+      let st' ← p.loadState
+      check s!"crash {where_}: in the end the message is in the inbox at most once"
+        ((st'.inbox.filter (·.key == key)).length ≤ 1)
+      check s!"crash {where_}: and it is never accepted a third time"
+        ((← p.acceptMessage w) == .rejected .replay)
+      IO.println s!"    crash {where_}: {if inSeen then "id saved; " ++ (if inInbox then "in the inbox" else "not in the inbox (lost, never shown)") else "nothing saved; delivered when opened again"}"
+    finally
+      IO.FS.removeDirAll home
+
+/-! ## The profile lock, across processes -/
+
+def exe : System.FilePath :=
+  ".lake" / "build" / "bin" / (if System.Platform.isWindows then "lean-chat.exe" else "lean-chat")
+
+def lockSuite : Suite := .mk "profile-lock" do
+  let a ← alice
+  let b ← bob
+  let home ← IO.FS.createTempDir
+  try
+    let p ← Profile.resolve (some home.toString) (some "bob")
+    p.ensureDir
+    p.saveSecret b
+    p.saveContacts [contactOf "alice" a]
+    let w ← orThrow "compose" (compose a b.pub (idOf 3) created (← EncryptionRandomness.generate) (text "locked?"))
+    let msg := home / "m.gpg"
+    IO.FS.writeBinFile msg (Bytes.ofList w)
+    let run := IO.Process.output { cmd := exe.toString, args := #["open", msg.toString, "--home", home.toString, "--profile", "bob"] }
+    check "the lean-chat executable exists" (← exe.pathExists) exe.toString
+    let (inner, second) ← p.withLock do
+      -- Another lock on the same profile, in this process: refused too.
+      let inner ← try discard (p.withLock (pure ())); pure "acquired" catch e => pure (toString e)
+      return (inner, ← run)
+    check "a second lock in the same process: refused" (contains inner "in use") inner
+    check "a second process on the locked profile: refused" (second.exitCode == 1 && contains second.stderr "in use")
+      s!"exit {second.exitCode}: {second.stderr}"
+    check "it did not show the message" (!contains second.stdout "locked?")
+    let third ← run
+    check "after the lock is released: the second process opens the message"
+      (third.exitCode == 0 && contains third.stdout "locked?") s!"exit {third.exitCode}: {third.stderr}"
+    let fourth ← run
+    check "and a further process reports a replay" (fourth.exitCode == 1 && contains fourth.stderr "replay")
+  finally
+    IO.FS.removeDirAll home
+
+end LeanChat.Test.Client.Offline

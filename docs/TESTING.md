@@ -6,6 +6,7 @@
 lake test                    # run every test suite
 lake test -- cli trust       # run only suites whose name contains "cli" or "trust"
 lake test -- protocol        # the protocol core: honest runs, and the attack suite with each reason
+lake test -- offline fault lock   # the client store: offline chat, crash injection, the profile lock
 lake exe trust-report        # audit the trust boundary and the axioms used by all declarations
 ```
 
@@ -81,6 +82,11 @@ and append it to `allSuites`.
 | `fuzz` | `Test/Unit/Mutation.lean` | 600 hostile inputs each (noise, corrupted, truncated with random tails) for the packet, key, signature, secret-key, literal, one-pass, PKESK, envelope, subpacket, signed-message, message and session-key parsers, opening, and armor: nothing throws, accepted inputs re-encode to themselves, opened messages are the original, armor never yields changed data |
 | `signed-roundtrip` | `Test/Unit/SignedMessage.lean` | Sign, read back, verify at sizes 0–39 and across the packet length boundaries up to 70 000 bytes; an encryption subkey cannot sign; all single-bit changes of our message: every accepted one lies in the literal date or the unhashed area and leaves the data, hashed area and signature value unchanged |
 | `sigs-sign` | `Test/Unit/Signature.lean` | Our signatures (SHA-256, SHA-512) verify and roundtrip; only the hashed area counts (moving the tag to the unhashed area drops it, unhashed additions are not signed); critical unknown subpackets, missing creation times and non-canonical lengths are rejected; subpacket length boundaries; notations |
+| `keycheck` | `Test/Client/Offline.lean` | Which keys may be pinned or sealed to: lean-chat's and gpg's are usable; expired keys (as `keygen` writes them), expired self-signatures and expired encryption subkeys are refused, a renewed self-signature counts; broken, third-party and direct-key signatures, a primary key that may not sign, no encryption subkey and an encryption key as primary are refused |
+| `client-state` | `Test/Client/Offline.lean` | The pure `accept`: a delivery, a replay (state unchanged), `acceptAll` keeps the invariant; JSON forms of the seen-set, the inbox (including multi-byte text) and contacts; a contact whose key does not match its pinned fingerprint is refused on loading; fingerprints as users type them; profile names |
+| `offline-chat` | `Test/Client/Offline.lean` | The commands in process, in a temporary home: `keygen` (new, again refused, `--import`, a public key refused), `whoami`, `export-key`, `contact add` (without, with a wrong, with the right fingerprint; the same key twice; a gpg-made key), `list`, `remove`; `seal` and `open`: shown once, then a replay; the sender cannot open it; an unknown contact, a removed contact; usage errors |
+| `fault-injection` | `Test/Client/Offline.lean` | A crash at each of six steps of saving the state (writing, before and after renaming, for the seen-set and the inbox): the profile loads and is consistent, a message in the inbox is in the seen-set, opening it again is a replay if its id was saved and a first delivery if not, and in the end it is in the inbox at most once |
+| `profile-lock` | `Test/Client/Offline.lean` | While the test holds a profile's lock, a second lock in process and a second `lean-chat open` process are refused (and show nothing); once it is released, the process opens the message; a further one reports a replay |
 | `protocol-honest` | `Test/Protocol/Attacks.lean` | `Protocol.Concrete` (the core over OpenPGP): Alice to Bob and back, accepted with exactly the envelope composed; several contacts, empty and long messages; the wire message is a profile message carrying Alice's tagged signature; composing refuses an invalid envelope. Every test key meets the hypotheses of `Concrete.receive_compose` |
 | `protocol-attacks` | `Test/Protocol/Attacks.lean` | Each attack rejected by its check (§2.2), with the reason printed: tampering, truncation and garbage (1); the wrong recipient (1); an unknown sender, Mallory signing as Alice, a signed non-envelope (2); no chat tag, the tag only in the unhashed area, gpg's signed envelope (3); Mallory's key pinned under Alice's fingerprint (4); Bob forwarding Alice's message to Carol (5); replays in the same session, re-encrypted, and after saving and reloading the seen-set (6). Controls: new ids, and the same id from another sender, are accepted |
 
@@ -158,6 +164,11 @@ Stage 14 adds:
   lean-chat makes them: a consistent Ed25519 primary key and one consistent ECDH subkey, offered for
   encryption) and so `Concrete.receive_compose`: honest runs are accepted by the code the client runs.
 
+Stage 15 adds, unconditionally: `Client.acceptAll_inv` (from the empty state, the seen-set contains every
+delivered message's sender and id) and `Client.acceptAll_nodup` (no sender and id is delivered twice),
+from the single steps `Client.accept_inv` and `Client.accept_nodup`; `Client.accept_delivered`,
+`Client.accept_seen_mono`.
+
 The test vectors for RFC 7748, RFC 8032 and RFC 3394 are in `Test/Vectors/RfcData.lean` and
 `Test/Vectors/KeyWrapData.lean`. They were extracted mechanically from the RFC texts rather than typed in.
 
@@ -219,7 +230,8 @@ bash scripts/interop-gpg.sh
 
 It makes a fresh lean-chat key (Lena) and a fresh gpg key (Greg) in a throwaway `GNUPGHOME`, and checks
 every direction of keygen, sign, encrypt and sign+encrypt, plus lean-chat sealing and opening with
-gpg-made secret keys. Each cell checks the receiving side's verdict and that the data arrives
+gpg-made secret keys, and offline chat (`seal`/`open`) between a profile holding Greg's key and one
+holding Lena's. Each cell checks the receiving side's verdict and that the data arrives
 unchanged. It prints the matrix and exits non-zero if any cell fails, printing that cell's log. A
 built-in cell that must fail checks that the harness detects failures. CI runs it on Ubuntu and
 Windows.

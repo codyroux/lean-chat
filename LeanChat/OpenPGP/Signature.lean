@@ -309,6 +309,15 @@ def Signature.issuerKeyId? (sig : Signature) : Option (List UInt8) :=
   | some id => some id
   | none => (Subpacket.find? (sig.hashed ++ sig.unhashed) Subpacket.issuerFingerprintType).map (·.drop 13)
 
+/-- Seconds after its creation that the signature expires (hashed; `0` or absent: never). -/
+def Signature.sigExpiration? (sig : Signature) : Option Nat :=
+  (Subpacket.find? sig.hashed Subpacket.sigExpirationType).bind Subpacket.time?
+
+/-- Seconds after the key's creation that the key expires, from a self-signature (hashed; `0` or
+    absent: never). -/
+def Signature.keyExpiration? (sig : Signature) : Option Nat :=
+  (Subpacket.find? sig.hashed Subpacket.keyExpirationType).bind Subpacket.time?
+
 /-- The key flags of a (self-)signature: its first key flags byte. -/
 def Signature.keyFlags? (sig : Signature) : Option UInt8 :=
   (Subpacket.find? sig.hashed Subpacket.keyFlagsType).bind (·.head?)

@@ -13,6 +13,7 @@
 #   sign+encrypt  gpg decrypts ours and verifies Lena's signature  |  lean-chat opens gpg's -s -e message
 #                 and verifies Greg's signature
 # plus a row where lean-chat uses gpg-made secret keys: it seals with Greg's key to Lena and opens it.
+# and offline chat (`lean-chat seal`/`open`) between a profile holding Greg's key and one holding Lena's.
 #
 # Usage: bash scripts/interop-gpg.sh     (exit 0 if every cell passes; logs of failures are printed)
 set -euo pipefail
@@ -131,6 +132,29 @@ gpg_keys_in_lean_chat() {
   lc dev open --require-tag greg.sec.asc lena.pub.asc sealed-to-greg.asc -o out2.txt
   cmp out2.txt msg.txt
 }
+# Offline chat (Stage 15) between a profile holding Greg's gpg-made key and one holding Lena's.
+fpr_of() { lc whoami -p "$1" | awk 'f { sub(/^ +/, ""); print; exit } /^lean-chat fingerprint/ { f = 1 }'; }
+offline_chat() {
+  export LEAN_CHAT_HOME="$work/home"
+  lc keygen --import greg.sec.asc -p greg
+  lc keygen --import lena.sec.asc -p lena
+  lc contact add lena lena.pub.asc --fingerprint "$(fpr_of lena)" -p greg
+  lc contact add greg greg.pub.asc --fingerprint "$(fpr_of greg)" -p lena
+  lc seal lena hello from greg -p greg -o g2l.asc
+  lc open g2l.asc -p lena > shown.txt
+  has 'From greg' shown.txt
+  has 'hello from greg' shown.txt
+  lc open g2l.asc -p lena > again.txt 2> again.err || true
+  has 'replay' again.err
+  lacks 'hello from greg' again.txt
+  # gpg (holding Lena's secret key since keygen_us) opens it too, and sees Greg's tagged signature.
+  gpg_ --status-fd 1 --output g2l.txt --decrypt g2l.asc > st.txt
+  has '^\[GNUPG:\] GOODSIG ' st.txt
+  has '^\[GNUPG:\] NOTATION_NAME protocol@lean-chat$' st.txt
+  echo "hi greg" | lc seal greg -p lena -o l2g.asc
+  lc open l2g.asc -p greg > shown2.txt
+  has 'hi greg' shown2.txt
+}
 # A cell that must fail: it checks that the harness really detects failures.
 harness_detects_failure() {
   has 'this text is not in the file' msg.txt
@@ -146,6 +170,7 @@ cell encrypt_gpg encrypt_gpg
 cell seal_us seal_us
 cell seal_gpg seal_gpg
 cell gpg_keys gpg_keys_in_lean_chat
+cell offline offline_chat
 cell harness harness_detects_failure
 if [ "${result[harness]}" = PASS ]; then
   echo "the test harness did not detect a failing check" >&2
@@ -161,6 +186,7 @@ printf '%-14s %-18s %-18s\n' sign "${result[sign_us]}" "${result[sign_gpg]}"
 printf '%-14s %-18s %-18s\n' encrypt "${result[encrypt_us]}" "${result[encrypt_gpg]}"
 printf '%-14s %-18s %-18s\n' sign+encrypt "${result[seal_us]}" "${result[seal_gpg]}"
 echo "lean-chat sealing and opening with gpg-made secret keys: ${result[gpg_keys]}"
+echo "offline chat between profiles with a gpg-made and a lean-chat key: ${result[offline]}"
 
 if [ "$fails" -gt 0 ]; then
   for name in "${!result[@]}"; do

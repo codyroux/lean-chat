@@ -30,20 +30,22 @@ def kdfHash : UInt8 := 8
 def kdfCipher : UInt8 := 9
 
 /-- Hashed subpackets of the user ID self-signature. -/
-def certificationSubpackets (primary : PublicKey) (created : Nat) : List RawSubpacket :=
+def certificationSubpackets (primary : PublicKey) (created : Nat) (expires : Nat := 0) : List RawSubpacket :=
   [Subpacket.issuerFingerprint (Bytes.toList primary.fingerprint),
-   Subpacket.creationTime created,
-   Subpacket.keyFlags (Subpacket.flagCertify ||| Subpacket.flagSign),
+   Subpacket.creationTime created] ++
+  (if expires = 0 then [] else [Subpacket.keyExpiration expires]) ++
+  [Subpacket.keyFlags (Subpacket.flagCertify ||| Subpacket.flagSign),
    Subpacket.prefSymmetric [9],
    Subpacket.prefHash [8, 10],
    Subpacket.prefCompression [0],
    Subpacket.features Subpacket.featureSeipdV1]
 
 /-- Hashed subpackets of the subkey binding signature. -/
-def bindingSubpackets (primary : PublicKey) (created : Nat) : List RawSubpacket :=
+def bindingSubpackets (primary : PublicKey) (created : Nat) (expires : Nat := 0) : List RawSubpacket :=
   [Subpacket.issuerFingerprint (Bytes.toList primary.fingerprint),
-   Subpacket.creationTime created,
-   Subpacket.keyFlags (Subpacket.flagEncryptComms ||| Subpacket.flagEncryptStorage)]
+   Subpacket.creationTime created] ++
+  (if expires = 0 then [] else [Subpacket.keyExpiration expires]) ++
+  [Subpacket.keyFlags (Subpacket.flagEncryptComms ||| Subpacket.flagEncryptStorage)]
 
 /-- The random and caller-chosen inputs of a new identity. -/
 structure Params where
@@ -54,6 +56,8 @@ structure Params where
   signSeed : Crypto.Ed25519.Seed
   /-- Clamped before use. -/
   encScalar : Crypto.X25519.Scalar
+  /-- Seconds after creation that both keys expire; `0`: never. -/
+  expires : Nat := 0
 
 /-- A new identity from its inputs. `none` only if a primitive broke its size contract. -/
 def generate (p : Params) : Option SecretKeyBlock := do
@@ -63,9 +67,9 @@ def generate (p : Params) : Option SecretKeyBlock := do
   let sc : Crypto.X25519.Scalar ← BytesN.ofBytes? (Bytes.ofList scalar)
   let xPub ← Crypto.X25519.publicKey sc
   let sub : PublicKey := ⟨p.created, .cv25519 (Bytes.toList xPub.val) kdfHash kdfCipher⟩
-  let cert ← sign p.signSeed 0x13 8 (certificationSubpackets primary p.created) (issuerHints primary)
+  let cert ← sign p.signSeed 0x13 8 (certificationSubpackets primary p.created p.expires) (issuerHints primary)
     (userIdHashInput primary p.userId)
-  let binding ← sign p.signSeed 0x18 8 (bindingSubpackets primary p.created) (issuerHints primary)
+  let binding ← sign p.signSeed 0x18 8 (bindingSubpackets primary p.created p.expires) (issuerHints primary)
     (subkeyHashInput primary sub)
   return {
     pub := { primary, userIds := [(p.userId, [⟨2, cert.serialize⟩])],
@@ -79,11 +83,11 @@ def now : IO Nat := do
   return t.toSecondsSinceUnixEpoch.val.toNat
 
 /-- A new identity with fresh secrets from the OS CSPRNG, created now. -/
-def generateIO (userId : List UInt8) : IO SecretKeyBlock := do
+def generateIO (userId : List UInt8) (expires : Nat := 0) : IO SecretKeyBlock := do
   let created ← now
   let signSeed ← Crypto.Random.bytesN 32
   let encScalar ← Crypto.Random.bytesN 32
-  match generate { userId, created, signSeed, encScalar } with
+  match generate { userId, created, signSeed, encScalar, expires } with
   | some b => pure b
   | none => throw (IO.userError "key generation failed: a primitive returned a result of the wrong size")
 

@@ -28,4 +28,9 @@ def utcDate (seconds : Nat) : String :=
   let (y, m, d) := civilFromDays (seconds / 86400)
   s!"{y}-{pad2 m}-{pad2 d}"
 
+/-- `YYYY-MM-DD HH:MM UTC` of a Unix timestamp. -/
+def utcDateTime (seconds : Nat) : String :=
+  let s := seconds % 86400
+  s!"{utcDate seconds} {pad2 (s / 3600)}:{pad2 (s % 3600 / 60)} UTC"
+
 end LeanChat.Time

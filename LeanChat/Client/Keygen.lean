@@ -13,7 +13,7 @@ import LeanChat.OpenPGP.Dump
 Existing files are never overwritten. It prints the lean-chat fingerprint, which is what contacts
 compare out of band (`docs/PLAN.md`, D7), and the key the way gpg lists it.
 
-The profile directory (`~/.lean-chat/<profile>/`) replaces the PREFIX argument in Stage 15.
+With one argument, `lean-chat keygen USERID` creates the key of a profile instead (`Client.Commands`).
 -/
 
 namespace LeanChat.Client.Keygen

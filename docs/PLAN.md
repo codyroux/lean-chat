@@ -31,7 +31,8 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S12 Strict message grammar + codec proofs | ✅ done | **M2 reached.** `PKESK⁺ SEIPD{ OPS Literal Sig }` parsed strictly outside and inside (gpg's framings accepted, everything else refused); `dev seal`/`dev open`. gpg opens our sealed message (good MDC, good signature, notation), and we open gpg's. Proofs: parse ∘ serialize = id, so serialization is injective; seal/open theorem: a sealed message parses back, opens to the sealed data, and passes `verifyChatMessage` under the sender's key (under the contracts) |
 | S13 Interop matrix & mutation testing | ✅ done | `scripts/interop-gpg.sh`: all 8 cells green (and lean-chat using gpg-made secret keys), also run in CI. Cross-context replay: a gpg-signed valid envelope (no tag) and a tag patched into the unhashed area are rejected at check 3. 11 058 mutations of four sample messages: none yields a different accepted message. Fuzzing of every parser. The chat envelope codec (from S14) with proofs. Plausible replaced by fuzzing (see S13) |
 | S14 Protocol core (generic) + concrete instance | ✅ done | `Protocol.Scheme`, `Protocol.Core` (`compose`; `receive` with checks 1–6 and a reason for each rejection), `Protocol.Concrete` over OpenPGP, with contacts and a JSON seen-set. Attack suite: every attack rejected by its check, reasons printed. Proofs: `receive` accepts exactly when checks 1–6 hold (for any scheme); honest runs are accepted (for any correct scheme), and the OpenPGP scheme is correct (under the contracts), so the client's own code accepts honest messages |
-| S15 Client store & offline mode | next | The seen-set codec already exists (S14) |
+| S15 Client store & offline mode | ✅ done | Profiles in `~/.lean-chat/<profile>/`; `keygen` (or `keygen --import` of a gpg key), `whoami`, `export-key`, `contact add/list/remove` (pinning a checked fingerprint), `seal`, `open`. Keys checked before use: good self-signatures only, expiration enforced. Pure `accept`, proved: the seen-set contains every delivered message, none is delivered twice. Seen-set written (temp file, rename) before the inbox, both before showing; crash injection at every step; a profile lock, tested across processes. Offline chat with a gpg-made key in the interop script |
+| S16 HTTP server | next | |
 
 ---
 
@@ -586,6 +587,21 @@ commands that show progress.
   - a second process on a locked profile is refused.
 - *Demo:* **Alice and Bob chat by exchanging files**, with no server. Their keys can come from gpg.
   Running `open` on the same file twice is rejected as a replay.
+- *As built:*
+  - The home is `--home`, else `$LEAN_CHAT_HOME`, else `~/.lean-chat`; the profile is `--profile`/`-p`
+    (default `default`). `keygen USERID` creates the profile's key, `keygen --import FILE` takes an
+    existing secret key (from gpg: `gpg --export-secret-keys` of a key without passphrase), and
+    `keygen USERID PREFIX` still writes two files.
+  - `OpenPGP.KeyCheck.checkKey` runs at `contact add`, at `keygen --import`, and on both keys at `seal`.
+    It is fail-closed: every signature in the key must be a good self-signature, so revocations and
+    third-party certifications are refused rather than interpreted.
+  - `Client.State.accept` is the pure step; the proofs are over `acceptAll` from the empty state
+    (`acceptAll_inv`, `acceptAll_nodup`), and the store checks the invariant when it loads a profile.
+  - The inbox is rewritten (temp file, rename) like the seen-set, instead of appended to, so it can
+    never hold a partial line. A crash after the seen-set is saved but before the inbox is loses the
+    message (never shown): at most once, never twice.
+  - Lean exposes no `fsync`: `flush` and `rename` make the files safe against a process crash, not
+    against power loss. That is part of `Environment.localStateIntegrity`.
 
 **S16 · HTTP server**
 - `lean-chat-server` on `Std.Http.Server`: router, JSON, the API from §2.1, an in-memory store, request
