@@ -259,39 +259,110 @@ def readPackets (file : String) : IO (List Packet) := do
   | .ok infos => pure (infos.map (·.packet))
   | .error e => throw (IO.userError s!"{file}: malformed packet stream {e}")
 
-/-- `pgp-verify KEY SIGNATURE [FILE]`: check a detached signature made by KEY's primary key. -/
+/-- The one key in a public key file; at least one user ID self-signature must verify. -/
+def readPublicKey (keyFile : String) : IO KeyBlock := do
+  let blocks ← match keyBlocks (← readPackets keyFile) with
+    | .ok bs => pure bs
+    | .error e => throw (IO.userError s!"{keyFile}: not a lean-chat public key: {e}")
+  let [b] := blocks | throw (IO.userError s!"{keyFile}: expected one key, found {blocks.length}")
+  if !(userIdReports b).any (·.result matches .ok ()) then
+    throw (IO.userError s!"{keyFile}: no user ID self-signature verifies")
+  return b
+
+/-- The secret key in a secret key file. -/
+def readSecretKey (file : String) : IO SecretKeyBlock := do
+  match secretKeyBlock (← readPackets file) with
+  | .ok b => pure b
+  | .error e => throw (IO.userError s!"{file}: not a lean-chat secret key: {e}")
+
+/-- Take `NAME VALUE` out of an argument list. -/
+def takeOption (name : String) : List String → Except String (Option String × List String)
+  | [] => .ok (none, [])
+  | a :: rest =>
+    if a == name then
+      match rest with
+      | v :: rest' => do
+        let (_, others) ← takeOption name rest'
+        return (some v, others)
+      | [] => .error s!"{name} needs a value"
+    else do
+      let (v, others) ← takeOption name rest
+      return (v, a :: others)
+
+/-- `pgp-sign SECRETKEY [FILE] [--time T] [-o OUT]`: an armored signed message carrying the chat tag. -/
+def pgpSign (args : List String) : IO UInt32 := do
+  match takeOption "--time" args with
+  | .error e => IO.eprintln s!"lean-chat dev pgp-sign: {e}"; return 2
+  | .ok (time, args) =>
+    withArgs "pgp-sign" 2 args fun a => do
+      let some keyFile := a.positional.head?
+        | throw (IO.userError "usage: pgp-sign SECRETKEY [FILE] [--time T] [-o OUT]")
+      let b ← readSecretKey keyFile
+      let created ← match time with
+        | some t => match t.toNat? with
+          | some n => pure n
+          | none => throw (IO.userError s!"not a time: {t}")
+        | none => KeyGen.now
+      let data ← readInput a.positional[1]?
+      match b.primary.signMessage created (Bytes.toList data) with
+      | .ok m => writeOutput a.output (Armor.encode { kind := .message, data := Bytes.ofList m.serialize }).toUTF8
+      | .error e => throw (IO.userError e)
+
+def pgpVerifyUsage : String :=
+  "usage: lean-chat dev pgp-verify [--require-tag] KEY SIGNED [-o OUT]   (signed message)\n" ++
+  "       lean-chat dev pgp-verify [--require-tag] KEY SIGNATURE [FILE]   (detached signature)"
+
+/--
+`pgp-verify KEY SIGNED` checks a signed message (one-pass signature, literal data, signature) made by
+KEY's primary key, and with `-o OUT` writes its data; `pgp-verify KEY SIGNATURE [FILE]` checks a
+detached signature. Both report whether the signature carries the lean-chat tag; with `--require-tag`
+a signature without it counts as bad. Exit codes: 0 good, 1 bad, 2 error.
+-/
 def pgpVerify (args : List String) : IO UInt32 := do
-  match args with
-  | keyFile :: sigFile :: rest =>
-    if rest.length > 1 then
-      IO.eprintln "usage: lean-chat dev pgp-verify KEY SIGNATURE [FILE]"; return 2
+  let requireTag := args.contains "--require-tag"
+  match parseIoArgs (args.filter (· != "--require-tag")) with
+  | .ok { positional := keyFile :: sigFile :: rest, output } =>
+    if rest.length > 1 then IO.eprintln pgpVerifyUsage; return 2
     try
-      let blocks ← match keyBlocks (← readPackets keyFile) with
-        | .ok bs => pure bs
-        | .error e => throw (IO.userError s!"{keyFile}: not a lean-chat public key: {e}")
-      let [b] := blocks | throw (IO.userError s!"{keyFile}: expected one key, found {blocks.length}")
-      if !(userIdReports b).any (·.result matches .ok ()) then
-        throw (IO.userError s!"{keyFile}: no user ID self-signature verifies")
-      let sigPacket ← match (← readPackets sigFile).filter (·.tag == 2) with
-        | [p] => pure p
-        | ps => throw (IO.userError s!"{sigFile}: expected one signature packet, found {ps.length}")
-      let sig ← match parseSignature sigPacket.body with
-        | .ok sig => pure sig
-        | .error e => throw (IO.userError s!"{sigFile}: {e}")
-      let doc ← readInput rest.head?
+      let b ← readPublicKey keyFile
+      let ps ← readPackets sigFile
+      let (result, sig, data?) ← if ps.any (fun p => p.tag == 4 || p.tag == 8 || p.tag == 11) then
+          if !rest.isEmpty then
+            throw (IO.userError s!"{sigFile} is a signed message, which contains its data: give no FILE")
+          match parseSignedMessage ps with
+          | .ok m => pure (verifyMessage b.primary m, m.sig, some m.literal.data)
+          | .error e => throw (IO.userError s!"{sigFile}: {e}")
+        else
+          if output.isSome then throw (IO.userError "-o applies to signed messages only")
+          let sigPacket ← match ps.filter (·.tag == 2) with
+            | [p] => pure p
+            | ps => throw (IO.userError s!"{sigFile}: expected one signature packet, found {ps.length}")
+          let sig ← match parseSignature sigPacket.body with
+            | .ok sig => pure sig
+            | .error e => throw (IO.userError s!"{sigFile}: {e}")
+          let doc ← readInput rest.head?
+          pure (verifyDocument b.primary sig (Bytes.toList doc), sig, none)
       let uid := (b.userIds.head?.map (Dump.userIdText ·.1)).getD ""
-      match verifyDocument b.primary sig (Bytes.toList doc) with
+      match result with
       | .ok () =>
         IO.println s!"Good signature from \"{uid}\""
         IO.println s!"  key {formatFingerprint b.primary.fingerprint}"
         IO.println s!"  {sigTypeName sig.sigType} signature, {hashAlgoName sig.hashAlgo}, made {
-          (sig.creationTime?.map Time.utcDate).getD "?"}{if sig.hasChatTag then ", lean-chat tag" else ""}"
+          (sig.creationTime?.map Time.utcDate).getD "?"}"
+        match checkChatTag sig with
+        | .ok () => IO.println "  lean-chat tag: yes, in the hashed area"
+        | .error e =>
+          IO.println s!"  lean-chat tag: no ({e})"
+          if requireTag then
+            IO.println "BAD: --require-tag was given and the signature is not a lean-chat signature"
+            return 1
+        if let (some out, some d) := (output, data?) then writeOutput (some out) (Bytes.ofList d)
         return 0
       | .error e =>
         IO.println s!"BAD signature: {e}"
         return 1
     catch e => IO.eprintln s!"lean-chat dev pgp-verify: {e}"; return 2
-  | _ => IO.eprintln "usage: lean-chat dev pgp-verify KEY SIGNATURE [FILE]"; return 2
+  | _ => IO.eprintln pgpVerifyUsage; return 2
 
 /-- `keygen-from SEED_HEX SCALAR_HEX TIME USERID PREFIX`: a key from given secrets, for reproducible
     test fixtures. Never use it for a real identity: its secrets are on the command line. -/
@@ -336,7 +407,9 @@ def spec : Cli.Spec where
       stage := 4, handler := some ed25519Verify },
     { name := "pgp-dump", summary := "list OpenPGP packets:  pgp-dump [--gpg] [FILE] (binary or armored; --gpg: gpg --list-packets format)",
       stage := 6, handler := some pgpDump },
-    { name := "pgp-verify", summary := "check a detached OpenPGP signature:  pgp-verify KEY SIGNATURE [FILE] (exit 0 good, 1 bad)",
+    { name := "pgp-sign", summary := "make a signed message with the chat tag:  pgp-sign SECRETKEY [FILE] [--time T] [-o OUT]",
+      stage := 10, handler := some pgpSign },
+    { name := "pgp-verify", summary := "check a signed message or detached signature:  pgp-verify [--require-tag] KEY SIGNED [-o OUT] | KEY SIGNATURE [FILE] (exit 0 good, 1 bad)",
       stage := 8, handler := some pgpVerify },
     { name := "keygen-from", summary := "key from given secrets (test fixtures only):  keygen-from SEED_HEX SCALAR_HEX TIME USERID PREFIX",
       stage := 9, handler := some keygenFrom },

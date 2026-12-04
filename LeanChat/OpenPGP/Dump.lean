@@ -2,6 +2,7 @@ import LeanChat.OpenPGP.Packet
 import LeanChat.OpenPGP.Key
 import LeanChat.OpenPGP.Signature
 import LeanChat.OpenPGP.SecretKey
+import LeanChat.OpenPGP.SignedMessage
 import LeanChat.OpenPGP.Armor
 import LeanChat.Util.Hex
 import LeanChat.Util.Time
@@ -10,9 +11,10 @@ import LeanChat.Util.Time
 # Human-readable packet listings
 
 Used by `lean-chat dev pgp-dump`. `gpgLines` reproduces what `gpg --list-packets` prints for a packet:
-the header line for every packet, and the detail lines too for the packets we decode so far (keys,
-subkeys, user IDs, signatures). Our parser can therefore be compared with gpg's line by line; `Test/Unit/Packet.lean`
-and `Test/Unit/Key.lean` do this for every gpg fixture.
+the header line for every packet, and the detail lines too for the packets we decode (keys, subkeys,
+user IDs, signatures, one-pass signatures, literal data). Our parser can therefore be compared with
+gpg's line by line; `Test/Unit/{Packet,Key,Signature,KeyGen,SignedMessage}.lean` do this for every gpg
+fixture.
 -/
 
 namespace LeanChat.OpenPGP.Dump
@@ -83,6 +85,7 @@ def gpgSubpacketText (sp : RawSubpacket) : String :=
   | 22 => nums "pref-zip-algos:"
   | 23 => hexes "keyserver preferences:"
   | 27 => hexes "key flags:"
+  | 28 => "signer's user ID"
   | 30 => hexes "features:"
   | 33 => match d with
     | v :: fpr => s!"issuer fpr v{v.toNat} {upperHex (Bytes.ofList fpr)}"
@@ -130,10 +133,31 @@ def gpgDetails (p : Packet) : List String :=
     match parseSignature p.body with
     | .ok sig => gpgSignatureLines sig
     | .error _ => []
+  | 4 =>
+    match parseOnePass p.body with
+    | .ok o =>
+      [s!":onepass_sig packet: keyid {upperHex (Bytes.ofList o.keyId)}",
+        s!"	version 3, sigclass 0x{hexByte o.sigType}, digest {o.hashAlgo.toNat}, " ++
+          s!"pubkey {algoEdDsaLegacy.toNat}, last={if o.last then 1 else 0}"]
+    | .error _ => []
+  | 11 =>
+    match parseLiteral p.body with
+    | .ok l =>
+      [":literal data packet:",
+        s!"	mode {Char.ofNat l.format.toNat} ({(hexByte l.format).toUpper}), created {l.date}, " ++
+          s!"name=\"{userIdText l.filename}\",",
+        s!"	raw data: {l.data.length} bytes"]
+    | .error _ => []
   | _ => []
 
-/-- Header line and details, as `gpg --list-packets` prints them. -/
-def gpgLines (i : PacketInfo) : List String := gpgHeaderLine i :: gpgDetails i.packet
+/-- Header line and details, as `gpg --list-packets` prints them. For literal data sent in partial
+    chunks gpg does not know the length while listing, and says so. -/
+def gpgLines (i : PacketInfo) : List String :=
+  let details := gpgDetails i.packet
+  gpgHeaderLine i ::
+    if i.packet.tag == 11 && i.lengthDesc == "partial" && !details.isEmpty then
+      details.dropLast ++ ["	raw data: unknown length"]
+    else details
 
 /-- Pad a string on the right to `n` characters. -/
 def padRight (s : String) (n : Nat) : String := s.pushn ' ' (n - s.length)
@@ -178,6 +202,18 @@ def details (p : Packet) : List String :=
         (notations sig.unhashed).map (fun n => s!"    unhashed notation {userIdText n.name}={userIdText n.value}") ++
         (if sig.hasChatTag then ["    carries the lean-chat tag"] else [])
     | .error e => [s!"    not a lean-chat signature: {e.msg}"]
+  | 4 =>
+    match parseOnePass p.body with
+    | .ok o =>
+      [s!"    announces a {sigTypeName o.sigType} signature, {hashAlgoName o.hashAlgo}, key ID " ++
+        s!"{upperHex (Bytes.ofList o.keyId)}{if o.last then "" else " (another one-pass signature follows)"}"]
+    | .error e => [s!"    not a lean-chat one-pass signature: {e.msg}"]
+  | 11 =>
+    match parseLiteral p.body with
+    | .ok l =>
+      [s!"    format {Char.ofNat l.format.toNat}, file name \"{userIdText l.filename}\", date " ++
+        s!"{Time.utcDate l.date}, {l.data.length} bytes of data"]
+    | .error e => [s!"    not a lean-chat literal packet: {e.msg}"]
   | _ => []
 
 /-- A transferable public key in the layout of `gpg --fingerprint --with-subkey-fingerprints`. Usage

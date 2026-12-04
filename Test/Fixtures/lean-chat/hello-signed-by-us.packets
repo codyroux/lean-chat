@@ -1,0 +1,17 @@
+# off=0 ctb=c4 tag=4 hlen=2 plen=13 new-ctb
+:onepass_sig packet: keyid 53070C56D979A328
+	version 3, sigclass 0x00, digest 8, pubkey 22, last=1
+# off=15 ctb=cb tag=11 hlen=2 plen=23 new-ctb
+:literal data packet:
+	mode b (62), created 1767225600, name="",
+	raw data: 17 bytes
+# off=40 ctb=c2 tag=2 hlen=2 plen=147 new-ctb
+:signature packet: algo 22, keyid 53070C56D979A328
+	version 4, created 1767225600, md5len 0, sigclass 0x00
+	digest algo 8, begin of digest 8c 08
+	hashed subpkt 33 len 21 (issuer fpr v4 B1A2D1464A2033AE9B5E1B9653070C56D979A328)
+	hashed subpkt 2 len 4 (sig created 2026-01-01)
+	hashed subpkt 20 len 28 (notation: protocol@lean-chat=v1)
+	subpkt 16 len 8 (issuer key ID 53070C56D979A328)
+	data: [256 bits]
+	data: [253 bits]

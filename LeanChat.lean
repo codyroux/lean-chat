@@ -23,6 +23,9 @@ import LeanChat.OpenPGP.Subpacket
 import LeanChat.OpenPGP.Signature
 import LeanChat.OpenPGP.SecretKey
 import LeanChat.OpenPGP.KeyGen
+import LeanChat.OpenPGP.Literal
+import LeanChat.OpenPGP.OnePass
+import LeanChat.OpenPGP.SignedMessage
 import LeanChat.Client.Keygen
 import LeanChat.OpenPGP.Dump
 import LeanChat.Dev
@@ -48,6 +51,8 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
   parse/encode proofs).
 * `LeanChat.OpenPGP.{Subpacket,Signature}` — signature subpackets and v4 EdDSALegacy signatures: parse,
   encode, hash, sign, verify, self-signature checks (with roundtrip and sign/verify proofs).
+* `LeanChat.OpenPGP.{Literal,OnePass,SignedMessage}` — literal data and one-pass signature packets,
+  signed messages with the chat tag: sign, read, verify (with roundtrip and sign/verify proofs).
 * `LeanChat.OpenPGP.{SecretKey,KeyGen}` — unprotected secret keys (with roundtrip proofs) and key
   generation; `LeanChat.Client.Keygen` — the `lean-chat keygen` command.
 * `LeanChat.Dev` — `lean-chat dev` developer tools.

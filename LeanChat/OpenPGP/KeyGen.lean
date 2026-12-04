@@ -45,10 +45,6 @@ def bindingSubpackets (primary : PublicKey) (created : Nat) : List RawSubpacket 
    Subpacket.creationTime created,
    Subpacket.keyFlags (Subpacket.flagEncryptComms ||| Subpacket.flagEncryptStorage)]
 
-/-- Unhashed hint: the issuer key ID. -/
-def issuerHints (primary : PublicKey) : List RawSubpacket :=
-  [Subpacket.issuerKeyId (Bytes.toList primary.keyId)]
-
 /-- The random and caller-chosen inputs of a new identity. -/
 structure Params where
   /-- The user ID, normally `Name <email>` in UTF-8. -/

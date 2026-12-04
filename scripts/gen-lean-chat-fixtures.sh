@@ -13,6 +13,18 @@
 #   hello-sig-by-gpg.asc       gpg's detached signature of ../gpg/hello.txt with the imported secret key
 #   hello-enc-to-bob.gpg       ../gpg/hello.txt encrypted by gpg to the subkey; the script checks that gpg
 #                              decrypts it with the imported secret subkey (lean-chat decrypts it in S11)
+# Signed messages (Stage 10):
+#   hello-signed-by-us.asc     ../gpg/hello.txt signed by `lean-chat dev pgp-sign` (reproducible: Ed25519
+#                              is deterministic and the time is fixed); carries the chat tag
+#   hello-signed-by-us.verify  gpg's status lines for `--verify` of it; the script fails unless gpg
+#                              reports a good signature and the notation, and returns the data unchanged
+#   hello-signed-by-gpg.gpg    gpg --sign -z 0 of ../gpg/hello.txt with Bob's imported key (no chat tag)
+#   hello-signed-by-gpg-text.gpg   the same with --textmode (format t, signature type 0x01; gpg stores
+#                              the data with CRLF line endings)
+#   stdin-signed-by-gpg.gpg    400 lines "line of stdin data for lean-chat" signed from a pipe, which gpg
+#                              writes with partial body lengths (its listing stops after the literal packet)
+#   hello-signed-compressed.gpg    gpg --sign with gpg's default compression (lean-chat refuses it)
+# and a `.packets` file (`gpg --list-packets`) for each uncompressed signed message.
 #
 # Usage: bash scripts/gen-lean-chat-fixtures.sh
 set -euo pipefail
@@ -63,5 +75,31 @@ if ! gpg_ --decrypt hello-enc-to-bob.gpg | cmp -s - "$hello"; then
   echo "gpg could not decrypt with the imported lean-chat secret subkey" >&2
   exit 1
 fi
+
+# Signed messages: ours, checked by gpg, and gpg's, for lean-chat to check.
+rm -f hello-signed-by-us.asc
+(cd "$root" && lake exe lean-chat dev pgp-sign "$out/bob.sec.asc" "$hello" --time "$created" \
+  -o "$out/hello-signed-by-us.asc")
+gpg --batch --status-fd 1 --verify hello-signed-by-us.asc > hello-signed-by-us.verify 2>/dev/null || true
+for want in '^\[GNUPG:\] GOODSIG ' '^\[GNUPG:\] NOTATION_NAME protocol@lean-chat$' '^\[GNUPG:\] NOTATION_DATA v1$'; do
+  if ! grep -q "$want" hello-signed-by-us.verify; then
+    echo "gpg --verify of our signed message lacks $want:" >&2
+    cat hello-signed-by-us.verify >&2
+    exit 1
+  fi
+done
+if ! gpg_ --decrypt hello-signed-by-us.asc | cmp -s - "$hello"; then
+  echo "gpg does not return the data of our signed message unchanged" >&2
+  exit 1
+fi
+
+gpg_ -z 0 --local-user bob@example.org --output hello-signed-by-gpg.gpg --sign "$hello"
+gpg_ -z 0 --textmode --local-user bob@example.org --output hello-signed-by-gpg-text.gpg --sign "$hello"
+for _ in $(seq 1 400); do printf 'line of stdin data for lean-chat\n'; done |
+  gpg_ -z 0 --local-user bob@example.org --sign > stdin-signed-by-gpg.gpg
+gpg_ --local-user bob@example.org --output hello-signed-compressed.gpg --sign "$hello"
+for f in hello-signed-by-us.asc hello-signed-by-gpg.gpg hello-signed-by-gpg-text.gpg stdin-signed-by-gpg.gpg; do
+  gpg --batch --list-packets "$f" > "${f%.*}.packets" 2>/dev/null
+done
 
 echo "fixtures written to $out"

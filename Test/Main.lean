@@ -11,6 +11,7 @@ import Test.Unit.Packet
 import Test.Unit.Key
 import Test.Unit.Signature
 import Test.Unit.KeyGen
+import Test.Unit.SignedMessage
 
 /-!
 # `lake test` driver
@@ -65,6 +66,10 @@ def allSuites : List Suite := [
   LeanChat.Test.Unit.KeyGen.structureSuite,
   LeanChat.Test.Unit.KeyGen.rejectSuite,
   LeanChat.Test.Unit.KeyGen.randomSuite,
+  LeanChat.Test.Unit.SignedMessage.gpgSuite,
+  LeanChat.Test.Unit.SignedMessage.verifySuite,
+  LeanChat.Test.Unit.SignedMessage.rejectSuite,
+  LeanChat.Test.Unit.SignedMessage.roundtripSuite,
   LeanChat.Test.Unit.Packet.mpiSuite
 ]
 

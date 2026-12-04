@@ -31,7 +31,7 @@ EdDSALegacy signs the *digest* with Ed25519. Hashes: SHA2-256 (8) and SHA2-512 (
    lean-chat tag), and a hashed creation time is present;
 3. any issuer fingerprint or key ID names this key;
 4. the hash is supported, the digest starts with the two stored bytes, and Ed25519 verifies.
-Expiration times are parsed but not yet enforced; the key-import stage (S11) does that.
+Expiration times are parsed but not yet enforced; the key-import stage (S15) does that.
 
 Proved:
 * `parseSignature_serialize` and `serialize_of_parseSignature`: encoding roundtrip, and a parsed
@@ -232,6 +232,10 @@ def Signature.ed25519? (sig : Signature) : Option Crypto.Ed25519.Signature :=
   if sig.r.length ≤ 32 ∧ sig.s.length ≤ 32 then
     BytesN.ofBytes? (Bytes.ofList (padLeft 32 sig.r ++ padLeft 32 sig.s))
   else none
+
+/-- The unhashed hint our signatures carry, as gpg's do: the issuer key ID. -/
+def issuerHints (key : PublicKey) : List RawSubpacket :=
+  [Subpacket.issuerKeyId (Bytes.toList key.keyId)]
 
 /-- Sign `data` (already in its hashed form, see "Signed data") with an Ed25519 seed. -/
 def sign (seed : Crypto.Ed25519.Seed) (sigType hashAlgo : UInt8) (hashed unhashed : List RawSubpacket)

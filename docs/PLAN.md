@@ -26,7 +26,8 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S07 Public key packets & fingerprints | ✅ done | Profile keys (EdDSALegacy, ECDH Cv25519 + KDF) parsed fail-closed; fingerprints, key IDs and `--list-packets` key details identical to gpg's; RFC 9580 §A.1 sample key; parse/encode proofs (a parsed key re-encodes to its input, so its fingerprint is that of the input) |
 | S08 Signatures (parse, hash, verify) | ✅ done | Subpackets (hashed/unhashed, critical, notations, chat tag), hashing for document, certification and subkey-binding signatures, EdDSALegacy sign and verify. gpg's self-signatures, detached, inline and text-mode signatures verify; signature listings identical to gpg's; RFC 9580 §A.2 passes; bit-flip sweep. Proofs: subpacket and signature roundtrips, canonical re-encoding, honest signatures verify (under the Ed25519 contract) |
 | S09 Key generation & transferable keys | ✅ done | `lean-chat keygen`; unprotected secret keys parsed fail-closed (checksum, canonical form, secret must match public key); gpg imports our public and secret keys, reports all signatures good, lists our packets exactly as we do, signs with our key (we verify) and decrypts to our subkey. lean-chat fingerprint (D7). Proofs: secret key roundtrip and canonical re-encoding |
-| S10 Signed messages | next | |
+| S10 Signed messages | ✅ done | One-pass signature + literal data + signature, read strictly (compression refused). Our signed messages carry the chat tag; gpg verifies them, shows the notation and lists them as we do. gpg's signed messages (binary, text mode, streamed) verify and are reported as untagged. Proofs: literal, one-pass and signed-message roundtrips; honest messages verify and carry the tag (under the Ed25519 contract) |
+| S11 Encryption & decryption | next | |
 
 ---
 
@@ -487,6 +488,8 @@ commands that show progress.
 **S10 · Signed messages**
 - Literal data packet, one-pass signature and signature: sign and verify.
 - Our signatures carry the chat tag as a hashed, non-critical notation (§2.2).
+- The literal packet's format, file name and date are not signed (RFC 9580 §5.2.4), so receivers
+  ignore them. Ours are `b`, empty, and the signature time.
 - *Demo:* our signed message passes `gpg --verify`, which shows the notation and still accepts the
   signature. A `gpg --sign -z0` message passes our *signature* verification, and our tag check reports it
   as untagged.
