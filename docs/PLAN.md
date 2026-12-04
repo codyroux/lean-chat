@@ -33,7 +33,8 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S14 Protocol core (generic) + concrete instance | ✅ done | `Protocol.Scheme`, `Protocol.Core` (`compose`; `receive` with checks 1–6 and a reason for each rejection), `Protocol.Concrete` over OpenPGP, with contacts and a JSON seen-set. Attack suite: every attack rejected by its check, reasons printed. Proofs: `receive` accepts exactly when checks 1–6 hold (for any scheme); honest runs are accepted (for any correct scheme), and the OpenPGP scheme is correct (under the contracts), so the client's own code accepts honest messages |
 | S15 Client store & offline mode | ✅ done | Profiles in `~/.lean-chat/<profile>/`; `keygen` (or `keygen --import` of a gpg key), `whoami`, `export-key`, `contact add/list/remove` (pinning a checked fingerprint), `seal`, `open`. Keys checked before use: good self-signatures only, expiration enforced. Pure `accept`, proved: the seen-set contains every delivered message, none is delivered twice. Seen-set written (temp file, rename) before the inbox, both before showing; crash injection at every step; a profile lock, tested across processes. Offline chat with a gpg-made key in the interop script |
 | S16 HTTP server | ✅ done | `lean-chat-server serve` on `Std.Http.Server`: the §2.1 API as a pure function (`Server.route`) behind a thin handler, in-memory store under a mutex, body and message size limits, one JSON log line per request. Tested pure, through the HTTP/1.1 parser in memory, and as a separate process over TCP; `curl` demo. Proof: a stored message is in the next fetch |
-| S17 HTTP client | next | |
+| S17 HTTP client | ✅ done | `Net.HttpClient` on `Std.Http`'s H1 machine in its client direction, over `Std.Async.TCP`: one request per connection, fixed-length, chunked and read-to-end bodies, time limits on lookup, connect and the whole exchange, a response size limit. `Net.Url` (strict `http://`/`https://` URLs), `Client.Remote` (typed calls to the §2.1 API), `dev http-get`/`http-post`. Tested pure (byte by byte, malformed, truncated, oversized), over sockets against the server and fake servers (silent, slow, hanging up, flooding), and as processes. Proof: the body kept in memory never exceeds the limit |
+| S18 Online chat (MVP) | next | |
 
 ---
 
@@ -627,6 +628,25 @@ commands that show progress.
   works out; otherwise it is a minimal Content-Length-only client written by hand. Includes URL parsing,
   timeouts and JSON.
 - *Demo:* `lean-chat dev http-get http://127.0.0.1:8080/v1/health`.
+- *As built:*
+  - The H1 machine worked out. `Std.Http` has no client of its own, but its machine is pure and
+    direction-aware, so `Net.HttpClient` uses it as is: `Exchange.start` gives the request bytes,
+    `Exchange.feed` takes the bytes received, and only `request` does I/O. Responses may be
+    fixed-length, chunked, or read to the end of the stream; interim `1xx` heads are skipped.
+  - One request per connection (`Connection: close`). Time limits: looking up the host and connecting
+    (10 s each by default), and the exchange itself (30 s). A read is cancelled when its time is up
+    (`Selectable.one` over `recvSelector` and a timer, as `Std.Http`'s server does): a read abandoned
+    by `Async.race` on a silent server never finishes and kept the process from exiting. Host names go to the OS resolver
+    (`Std.Async.DNS`) and each address is tried in turn. Responses over 16 MiB are refused; proved:
+    `Exchange.feed_bounded`, the body held in memory never exceeds the limit, whatever the server sends.
+  - `Net.Url`: `http://` and `https://` only, no user names, fragments or IPv6 literals, visible ASCII
+    paths (no percent-decoding). A base path is allowed (`http://host/chat`) and prefixed to API paths.
+    `https://` URLs parse but are refused until S21.
+  - `Client.Remote`: `health`, `register`, `lookup` (`none` on 404), `post`, `fetch`; a refusal is an
+    error with the server's message and the status. Answers are only checked for shape: the client
+    checks keys and messages itself (S18).
+  - `lean-chat dev http-get [-i] [--timeout MS] URL` and `dev http-post … URL [FILE]`: exit 0 on 2xx.
+  - `parseIPv4` moved from `Server.Http` to `Net.Url`.
 
 **S18 · Online chat (MVP)**
 - Client commands:

@@ -8,6 +8,7 @@ lake test -- cli trust       # run only suites whose name contains "cli" or "tru
 lake test -- protocol        # the protocol core: honest runs, and the attack suite with each reason
 lake test -- offline fault lock   # the client store: offline chat, crash injection, the profile lock
 lake test -- server          # the server: the API, over HTTP/1.1 in memory, and as a process over TCP
+lake test -- url http-client # the HTTP client: URLs, the exchange without a network, sockets, processes
 lake exe trust-report        # audit the trust boundary and the axioms used by all declarations
 ```
 
@@ -91,6 +92,10 @@ and append it to `allSuites`.
 | `server-api` | `Test/Server/Api.lean` | The pure `Server.route`: registration (taken and invalid names, non-keys, unusable keys, malformed JSON), lookup (the key reads back), posting (ids across mailboxes, upper-case fingerprints, non-messages, other armor kinds, short fingerprints, the size limit), fetching (order, `after`, `limit`, `next`, empty mailboxes, invalid parameters; a fetched message opens in Bob's client), health, 404, 405, malformed targets |
 | `server-http` | `Test/Server/Api.lean` | The handler behind `Std.Http.Server`'s HTTP/1.1 parser over an in-memory connection: status lines and JSON, state shared between connections, malformed JSON, a body over the limit (413), 404, 405, two requests on one keep-alive connection, garbage instead of HTTP |
 | `server-process` | `Test/Server/Api.lean` | `lean-chat-server serve --port 0` as its own process: it announces the port the OS chose; health, registration and lookup over real TCP |
+| `url` | `Test/Net/HttpClient.lean` | Server URLs: hosts, ports, paths and queries, case; refused: other schemes, no host, user names, IPv6 literals, bad ports, spaces, fragments, non-ASCII; rendering (default ports omitted); API paths under a base path; IPv4 addresses |
+| `http-client` | `Test/Net/HttpClient.lean` | The pure exchange: the GET and POST bytes (request line, `Host`, `Connection`, `User-Agent`, `Content-Length`); reserved and invalid headers, invalid methods refused. Responses whole and byte by byte, chunked (whole and in pieces), read to the end of the stream, after an interim `100`, `204`, empty; refused: truncated, nothing, not HTTP, two lengths; over the size limit by declared length, by chunks and to the end of the stream (the body kept stays within the limit), exactly the limit accepted |
+| `http-client-tcp` | `Test/Net/HttpClient.lean` | Over sockets: `Client.Remote` against the Stage 16 server in this process (health, register, a taken name with its status, lookup, unknown and invalid names, post, fetch with paging, a refused post, a base URL); fake servers that never answer (timed out on time), answer slowly in chunked pieces, hang up mid-body, or send too much; nothing listening; `https://` refused |
+| `http-client-process` | `Test/Net/HttpClient.lean` | `lean-chat dev http-get`/`http-post` as processes against `lean-chat-server`: health, a 404 with `-i` (exit 1), registering a key, `-o`, a bad URL, a missing URL (exit 2) |
 | `protocol-honest` | `Test/Protocol/Attacks.lean` | `Protocol.Concrete` (the core over OpenPGP): Alice to Bob and back, accepted with exactly the envelope composed; several contacts, empty and long messages; the wire message is a profile message carrying Alice's tagged signature; composing refuses an invalid envelope. Every test key meets the hypotheses of `Concrete.receive_compose` |
 | `protocol-attacks` | `Test/Protocol/Attacks.lean` | Each attack rejected by its check (§2.2), with the reason printed: tampering, truncation and garbage (1); the wrong recipient (1); an unknown sender, Mallory signing as Alice, a signed non-envelope (2); no chat tag, the tag only in the unhashed area, gpg's signed envelope (3); Mallory's key pinned under Alice's fingerprint (4); Bob forwarding Alice's message to Carol (5); replays in the same session, re-encrypted, and after saving and reloading the seen-set (6). Controls: new ids, and the same id from another sender, are accepted |
 
@@ -176,6 +181,9 @@ from the single steps `Client.accept_inv` and `Client.accept_nodup`; `Client.acc
 Stage 16 adds, unconditionally: `Server.fetch_store` (a message stored in a mailbox is in the next
 fetch from it, from any earlier id, if the page is large enough).
 
+Stage 17 adds, unconditionally: `Net.Exchange.feed_bounded` (whatever bytes a server sends, the response
+body the client holds stays within its limit).
+
 The test vectors for RFC 7748, RFC 8032 and RFC 3394 are in `Test/Vectors/RfcData.lean` and
 `Test/Vectors/KeyWrapData.lean`. They were extracted mechanically from the RFC texts rather than typed in.
 
@@ -252,6 +260,14 @@ jq -Rs '{name: "alice", publicKey: .}' alice.asc | curl -s -X POST -d @- localho
 curl -s localhost:8080/v1/users/alice
 jq -Rs '{message: .}' m.asc | curl -s -X POST -d @- localhost:8080/v1/mailbox/<bob's fingerprint, hex>
 curl -s 'localhost:8080/v1/mailbox/<bob's fingerprint, hex>?after=0&limit=10'
+```
+
+The same with the client's own HTTP stack (exit 0 on a 2xx status; `-i` shows the status and headers):
+
+```bash
+lake exe lean-chat dev http-get http://127.0.0.1:8080/v1/health
+lake exe lean-chat dev http-get -i http://127.0.0.1:8080/v1/users/alice
+jq -Rs '{name: "alice", publicKey: .}' alice.asc | lake exe lean-chat dev http-post http://127.0.0.1:8080/v1/users
 ```
 
 ## Cross-checking against OpenSSL by hand

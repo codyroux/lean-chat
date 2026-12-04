@@ -3,7 +3,7 @@
 An end-to-end-encrypted chat server and client, written in Lean 4. It uses OpenPGP keys to sign and encrypt
 messages over HTTP/HTTPS, and comes with a machine-checked Dolev–Yao proof of confidentiality and authenticity.
 
-Status: stages 1–16 of 30 done (skeleton, CI, trust-boundary audit; byte encodings and ASCII armor;
+Status: stages 1–17 of 30 done (skeleton, CI, trust-boundary audit; byte encodings and ASCII armor;
 vendored C crypto built with Lean's bundled clang; all primitives bound, tested against official
 vectors and OpenSSL, with stated functional contracts; CFB and AES key wrap written in Lean with
 inverse proofs; OpenPGP packet framing, parsing identical to gpg's; v4 keys and fingerprints matching gpg's; signatures parsed, made and verified, interoperating with gpg; key generation, with keys gpg imports
@@ -13,7 +13,7 @@ sign-then-encrypt, opened by gpg and opening gpg's: milestone M2, OpenPGP intero
 matrix, cross-context replay, mutation and fuzz tests; the protocol core, generic over its cryptography,
 with the six receive checks and an attack suite; offline chat by exchanging files, with profiles,
 pinned contacts and replay protection that survives crashes; the relay server: key directory and
-mailboxes over HTTP). See [docs/PLAN.md](docs/PLAN.md)
+mailboxes over HTTP; the client's HTTP/1.1 stack). See [docs/PLAN.md](docs/PLAN.md)
 for the architecture, the formal model and the stages; [docs/BUILD.md](docs/BUILD.md) and
 [docs/TESTING.md](docs/TESTING.md) for how to build and test.
 
@@ -29,12 +29,12 @@ lake exe lean-chat seal bob 'hello Bob' -p alice -o m.asc         # Alice writes
 lake exe lean-chat open m.asc -p bob                              # Bob reads it; opening it again: replay
 ```
 
-The relay server (the client talks to it from Stage 18; `curl` works now, see
+The relay server (chat through it comes in Stage 18; `curl` and the client's HTTP tools work now, see
 [docs/TESTING.md](docs/TESTING.md)):
 
 ```bash
 lake exe lean-chat-server serve --port 8080
-curl -s localhost:8080/v1/health
+lake exe lean-chat dev http-get http://127.0.0.1:8080/v1/health     # or: curl -s localhost:8080/v1/health
 ```
 
 Developer tools:

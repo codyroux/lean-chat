@@ -42,6 +42,9 @@ import LeanChat.Client.Commands
 import LeanChat.OpenPGP.KeyFile
 import LeanChat.Server.Api
 import LeanChat.Server.Http
+import LeanChat.Net.Url
+import LeanChat.Net.HttpClient
+import LeanChat.Client.Remote
 import LeanChat.Client.Keygen
 import LeanChat.OpenPGP.Dump
 import LeanChat.Dev
@@ -89,5 +92,8 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
 * `LeanChat.OpenPGP.KeyFile` — keys and fingerprints as files and text (shared by client and server).
 * `LeanChat.Server.Api` — the server's API as a pure function (with a mailbox lemma);
   `LeanChat.Server.Http` — `lean-chat-server serve` on `Std.Http.Server`.
+* `LeanChat.Net.Url` — server URLs; `LeanChat.Net.HttpClient` — an HTTP/1.1 client on `Std.Http`'s
+  H1 machine and `Std.Async.TCP`, with time limits (and the proof that a response body stays within
+  its limit); `LeanChat.Client.Remote` — typed calls to the server's API.
 * `LeanChat.Dev` — `lean-chat dev` developer tools.
 -/

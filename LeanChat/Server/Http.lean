@@ -1,6 +1,7 @@
 import Std.Http
 import LeanChat.Server.Api
 import LeanChat.OpenPGP.KeyGen
+import LeanChat.Net.Url
 
 /-!
 # `lean-chat-server serve`: the API over HTTP/1.1
@@ -96,15 +97,6 @@ def runForever (config : Config) : IO Unit := Async.block do
   out.flush
   server.waitShutdown
 
-/-- `a.b.c.d`. -/
-def parseIPv4 (s : String) : Option Net.IPv4Addr :=
-  match (s.splitOn ".").mapM String.toNat? with
-  | some [a, b, c, d] =>
-    if a < 256 ∧ b < 256 ∧ c < 256 ∧ d < 256 then
-      some (.ofParts a.toUInt8 b.toUInt8 c.toUInt8 d.toUInt8)
-    else none
-  | _ => none
-
 def serveUsage : String :=
   "usage: lean-chat-server serve [--host 127.0.0.1] [--port 8080] [--max-body BYTES] [--quiet]\n" ++
   "       --port 0 picks a free port; --host 0.0.0.0 listens on every interface"
@@ -114,7 +106,7 @@ def serveCmd (args : List String) : IO UInt32 := do
   let rec parse (c : Config) : List String → Except String Config
     | [] => .ok c
     | "--quiet" :: rest => parse { c with log := false } rest
-    | "--host" :: v :: rest => match parseIPv4 v with
+    | "--host" :: v :: rest => match LeanChat.Net.parseIPv4 v with
       | some a => parse { c with host := a } rest
       | none => .error s!"--host: not an IPv4 address: {v}"
     | "--port" :: v :: rest => match v.toNat? with

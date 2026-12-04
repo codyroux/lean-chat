@@ -1,0 +1,100 @@
+import LeanChat.Net.HttpClient
+
+/-!
+# The server's API, from the client (`docs/PLAN.md` §2.1)
+
+Typed calls to the endpoints of `Server.Api`, over `Net.HttpClient`. A refusal by the server (any status
+other than the one the call expects) is an `IO` error carrying the server's own `error` text and the
+status; `lookup` returns `none` for an unknown name.
+
+The server is untrusted: these functions only check that answers are well-formed. What they return
+(keys, fingerprints, messages) is checked by the client: keys against pinned fingerprints, messages
+by `Protocol.Core.receive`.
+-/
+
+namespace LeanChat.Client.Remote
+
+open LeanChat.Net
+
+/-- A server: its base URL and the HTTP client's settings. -/
+structure Server where
+  url : Url
+  http : Net.Config := {}
+
+def Server.parse (url : String) : Except String Server := do
+  return { url := ← Url.parse url }
+
+/-- A user as the server reports it. -/
+structure User where
+  name : String
+  /-- Lower-case hex, as sent by the server (not yet checked against anything). -/
+  fingerprint : String
+  publicKey : String
+  deriving Repr
+
+structure Message where
+  id : Nat
+  message : String
+  deriving Repr, DecidableEq
+
+/-- A page of a mailbox; `next` is the id to pass as `after` for the next page. -/
+structure Page where
+  messages : List Message
+  next : Nat
+  deriving Repr
+
+/-- The server's refusal, as an error message. -/
+def refusal (status : Nat) (j : Lean.Json) : IO.Error :=
+  match j.getObjValAs? String "error" with
+  | .ok e => IO.userError s!"the server refused: {e} (HTTP {status})"
+  | .error _ => IO.userError s!"the server refused (HTTP {status})"
+
+def field {α : Type} [Lean.FromJson α] (j : Lean.Json) (name : String) : IO α :=
+  match j.getObjValAs? α name with
+  | .ok a => pure a
+  | .error e => throw (IO.userError s!"unexpected answer from the server: {e}")
+
+/-- Call `path` and require the status `expect`. -/
+def call (srv : Server) (method path : String) (expect : Nat) (body : Option Lean.Json := none) :
+    IO Lean.Json := do
+  let (status, j) ← requestJson srv.http method (srv.url.resolve path) body
+  if status ≠ expect then throw (refusal status j)
+  return j
+
+/-- A user name or fingerprint as a path segment: the characters the API allows, nothing else. -/
+def segment (s : String) : IO String := do
+  unless !s.isEmpty && s.all (fun c => c.isAlphanum || c == '.' || c == '_' || c == '-') do
+    throw (IO.userError s!"not a valid name: {s}")
+  return s
+
+/-- `GET /v1/health`: the server's version. -/
+def health (srv : Server) : IO String := do
+  let j ← call srv "GET" "/v1/health" 200
+  field j "version"
+
+/-- `POST /v1/users`: register `name` with an armored public key; the fingerprint the server computed. -/
+def register (srv : Server) (name publicKey : String) : IO String := do
+  let j ← call srv "POST" "/v1/users" 201 (some (Lean.Json.mkObj [("name", name), ("publicKey", publicKey)]))
+  field j "fingerprint"
+
+/-- `GET /v1/users/{name}`; `none` if the server knows no such user. -/
+def lookup (srv : Server) (name : String) : IO (Option User) := do
+  let (status, j) ← requestJson srv.http "GET" (srv.url.resolve s!"/v1/users/{← segment name}")
+  if status == 404 then return none
+  if status ≠ 200 then throw (refusal status j)
+  return some { name := ← field j "name", fingerprint := ← field j "fingerprint", publicKey := ← field j "publicKey" }
+
+/-- `POST /v1/mailbox/{fpr}`: deliver an armored message; its id on the server. -/
+def post (srv : Server) (fpr : String) (message : String) : IO Nat := do
+  let j ← call srv "POST" s!"/v1/mailbox/{← segment fpr}" 201 (some (Lean.Json.mkObj [("message", message)]))
+  field j "id"
+
+/-- `GET /v1/mailbox/{fpr}?after=…&limit=…`: the messages after id `after`, oldest first. -/
+def fetch (srv : Server) (fpr : String) (after : Nat := 0) (limit : Nat := 50) : IO Page := do
+  let j ← call srv "GET" s!"/v1/mailbox/{← segment fpr}?after={after}&limit={limit}" 200
+  let items : Array Lean.Json ← field j "messages"
+  let messages ← items.toList.mapM fun m => do
+    pure ({ id := ← field m "id", message := ← field m "message" } : Message)
+  return { messages, next := ← field j "next" }
+
+end LeanChat.Client.Remote

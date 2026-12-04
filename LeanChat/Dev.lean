@@ -13,6 +13,7 @@ import LeanChat.OpenPGP.Dump
 import LeanChat.OpenPGP.Message
 import LeanChat.Protocol.Envelope
 import LeanChat.Client.Keygen
+import LeanChat.Net.HttpClient
 
 /-!
 # `lean-chat dev` — developer tools
@@ -561,6 +562,58 @@ def keygenFrom (args : List String) : IO UInt32 := do
     catch e => IO.eprintln s!"lean-chat dev keygen-from: {e}"; return 1
   | _ => IO.eprintln "usage: lean-chat dev keygen-from SEED_HEX SCALAR_HEX TIME USERID PREFIX"; return 2
 
+/-- `http-get`/`http-post` options: `-i` (show status and headers), `--timeout MS`, `--type TYPE`. -/
+structure HttpArgs where
+  showHead : Bool := false
+  timeoutMs : Option Nat := none
+  contentType : String := "application/json"
+  rest : List String := []
+
+def parseHttpArgs : List String → Except String HttpArgs
+  | [] => .ok {}
+  | "-i" :: rest => return { ← parseHttpArgs rest with showHead := true }
+  | "--timeout" :: v :: rest => match v.toNat? with
+    | some n => if n > 0 then return { ← parseHttpArgs rest with timeoutMs := some n }
+                else .error "--timeout: must be positive"
+    | none => .error s!"--timeout: not a number of milliseconds: {v}"
+  | "--type" :: v :: rest => return { ← parseHttpArgs rest with contentType := v }
+  | a :: rest => do let r ← parseHttpArgs rest; return { r with rest := a :: r.rest }
+
+/-- Send one request; write the body (after the status line and headers with `-i`). Exit 0 on a 2xx
+    status, 1 otherwise. -/
+def httpCmd (cmd method : String) (args : List String) : IO UInt32 := do
+  let usage := if method == "GET" then "http-get [-i] [--timeout MS] URL [-o OUT]"
+    else "http-post [-i] [--timeout MS] [--type TYPE] URL [FILE] [-o OUT]"
+  match parseHttpArgs args with
+  | .error e => IO.eprintln s!"lean-chat dev {cmd}: {e}"; IO.eprintln s!"usage: lean-chat dev {usage}"; return 2
+  | .ok h =>
+  match parseIoArgs h.rest with
+  | .error e => IO.eprintln s!"lean-chat dev {cmd}: {e}"; return 2
+  | .ok a =>
+  let maxPositional := if method == "GET" then 1 else 2
+  let some urlText := a.positional.head?
+    | IO.eprintln s!"usage: lean-chat dev {usage}"; return 2
+  if a.positional.length > maxPositional then
+    IO.eprintln s!"usage: lean-chat dev {usage}"; return 2
+  try
+    let url ← match Net.Url.parse urlText with
+      | .ok u => pure u
+      | .error e => throw (IO.userError e)
+    let cfg : Net.Config := match h.timeoutMs with
+      | some ms => { timeoutMs := ms, connectTimeoutMs := ms }
+      | none => {}
+    let req : Net.Request ← if method == "GET" then pure { url }
+      else pure { method, url, headers := [("Content-Type", h.contentType)], body := ← readInput a.positional[1]? }
+    let r ← Net.request cfg req
+    let headText := if h.showHead then
+        s!"HTTP {r.status}\n" ++ String.join (r.headers.map fun (k, v) => s!"{k}: {v}\n") ++ "\n"
+      else ""
+    writeOutput a.output (headText.toUTF8 ++ r.body)
+    if 200 ≤ r.status ∧ r.status < 300 then return 0
+    IO.eprintln s!"lean-chat dev {cmd}: HTTP {r.status}"
+    return 1
+  catch e => IO.eprintln s!"lean-chat dev {cmd}: {e}"; return 1
+
 def spec : Cli.Spec where
   prog := "lean-chat dev"
   summary := "developer tools; FILE defaults to stdin, -o FILE redirects output"
@@ -609,7 +662,11 @@ def spec : Cli.Spec where
     { name := "aes-kw", summary := "RFC 3394 key wrap:  aes-kw wrap|unwrap KEK_HEX DATA_HEX", stage := 5,
       handler := some aesKw },
     { name := "x25519", summary := "X25519:  x25519 SCALAR_HEX [POINT_HEX, default: base point]", stage := 4,
-      handler := some x25519 }
+      handler := some x25519 },
+    { name := "http-get", summary := "HTTP GET, print the body:  http-get [-i] [--timeout MS] URL [-o OUT] (exit 0 on 2xx)",
+      stage := 17, handler := some (httpCmd "http-get" "GET") },
+    { name := "http-post", summary := "HTTP POST of FILE:  http-post [-i] [--timeout MS] [--type TYPE] URL [FILE] [-o OUT] (exit 0 on 2xx)",
+      stage := 17, handler := some (httpCmd "http-post" "POST") }
   ]
 
 def run (args : List String) : IO UInt32 := Cli.run spec args
