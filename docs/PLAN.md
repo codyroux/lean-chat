@@ -29,7 +29,8 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S10 Signed messages | ✅ done | One-pass signature + literal data + signature, read strictly (compression refused). Our signed messages carry the chat tag; gpg verifies them, shows the notation and lists them as we do. gpg's signed messages (binary, text mode, streamed) verify and are reported as untagged. Proofs: literal, one-pass and signed-message roundtrips; honest messages verify and carry the tag (under the Ed25519 contract) |
 | S11 Encryption & decryption | ✅ done | ECDH Cv25519 session keys (X25519, KDF, AES key wrap) and SEIPDv1 with MDC, checked in constant time before any plaintext is released. gpg decrypts ours (good MDC); we decrypt gpg's: streamed, hidden recipient, two recipients, signed and encrypted. Refused: compressed content, data without MDC, AEAD, password encryption, every bit flip that would change the plaintext. Proofs: PKESK roundtrip; the recipient recovers the session key and the plaintext (under the contracts) |
 | S12 Strict message grammar + codec proofs | ✅ done | **M2 reached.** `PKESK⁺ SEIPD{ OPS Literal Sig }` parsed strictly outside and inside (gpg's framings accepted, everything else refused); `dev seal`/`dev open`. gpg opens our sealed message (good MDC, good signature, notation), and we open gpg's. Proofs: parse ∘ serialize = id, so serialization is injective; seal/open theorem: a sealed message parses back, opens to the sealed data, and passes `verifyChatMessage` under the sender's key (under the contracts) |
-| S13 Interop matrix & mutation testing | next | |
+| S13 Interop matrix & mutation testing | ✅ done | `scripts/interop-gpg.sh`: all 8 cells green (and lean-chat using gpg-made secret keys), also run in CI. Cross-context replay: a gpg-signed valid envelope (no tag) and a tag patched into the unhashed area are rejected at check 3. 11 058 mutations of four sample messages: none yields a different accepted message. Fuzzing of every parser. The chat envelope codec (from S14) with proofs. Plausible replaced by fuzzing (see S13) |
+| S14 Protocol core (generic) + concrete instance | next | `Protocol.Envelope` already done in S13 |
 
 ---
 
@@ -524,7 +525,13 @@ commands that show progress.
   rejected.
 - Mutation tests: every single-byte change and truncation of sample messages must produce an error, never
   a crash or acceptance.
-- Property tests (Plausible) for the codecs.
+- Property tests (Plausible) for the codecs. *Done differently:* every codec's roundtrip and
+  canonical-encoding properties are theorems by now, so random roundtrip tests would only re-check
+  proved facts, at the cost of a new dependency. Instead a fuzz suite feeds every parser hostile input
+  (noise, corrupted and truncated encodings) and checks that nothing throws and that whatever is
+  accepted re-encodes to its input.
+- The replay test needs a valid envelope, so `Protocol.Envelope` (codec and proofs, planned for S14)
+  was written here, with `lean-chat dev envelope`.
 - *Demo:* `bash scripts/interop-gpg.sh` prints the matrix, all green. `lake test` runs a few thousand
   mutations.
 

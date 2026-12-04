@@ -3,15 +3,15 @@
 	version 3, sigclass 0x00, digest 8, pubkey 22, last=1
 # off=15 ctb=ac tag=11 hlen=2 plen=32
 :literal data packet:
-	mode b (62), created 1796380151, name="hello.txt",
+	mode b (62), created 1796383116, name="hello.txt",
 	raw data: 17 bytes
 # off=49 ctb=88 tag=2 hlen=2 plen=134
 :signature packet: algo 22, keyid 53070C56D979A328
-	version 4, created 1796380151, md5len 0, sigclass 0x00
-	digest algo 8, begin of digest 4f 51
+	version 4, created 1796383116, md5len 0, sigclass 0x00
+	digest algo 8, begin of digest dc f9
 	hashed subpkt 33 len 21 (issuer fpr v4 B1A2D1464A2033AE9B5E1B9653070C56D979A328)
 	hashed subpkt 2 len 4 (sig created 2026-12-04)
 	hashed subpkt 28 len 15 (signer's user ID)
 	subpkt 16 len 8 (issuer key ID 53070C56D979A328)
-	data: [254 bits]
+	data: [256 bits]
 	data: [256 bits]

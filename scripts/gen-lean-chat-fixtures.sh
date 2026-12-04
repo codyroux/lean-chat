@@ -49,6 +49,11 @@
 #                              with the lean-chat notation
 #   hello-sealed-by-gpg.gpg    gpg --sign --encrypt -z 0: signed by Bob, encrypted to Dana
 # and `.packets` listings of both.
+# Cross-context replay (Stage 13):
+#   envelope-dana-to-bob.bin   a valid chat envelope from Dana to Bob (`lean-chat dev envelope`, fixed id
+#                              and time), with ../gpg/hello.txt as its body
+#   replay-untagged.gpg        that envelope signed by Dana and encrypted to Bob by gpg, so without the
+#                              chat tag: valid in every respect except that it was not signed for chat
 #
 # Usage: bash scripts/gen-lean-chat-fixtures.sh
 set -euo pipefail
@@ -202,5 +207,11 @@ enc --local-user bob@example.org --recipient dana@example.org --output hello-sea
 for f in hello-sealed-by-us.asc hello-sealed-by-gpg.gpg; do
   gpg --batch --list-only --list-packets "$f" > "${f%.*}.packets" 2>/dev/null
 done
+
+# Cross-context replay: a chat envelope signed with gpg, which adds no chat tag.
+(cd "$root" && lake exe lean-chat dev envelope "$out/dana.pub.asc" "$out/bob.pub.asc" "$hello" \
+  --id 000102030405060708090a0b0c0d0e0f --time "$created" -o "$out/envelope-dana-to-bob.bin")
+enc --local-user dana@example.org --recipient bob@example.org --output replay-untagged.gpg \
+  --sign --encrypt envelope-dana-to-bob.bin
 
 echo "fixtures written to $out"

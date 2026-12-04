@@ -28,3 +28,9 @@ jobs:
       - name: Trust-boundary audit
         shell: bash
         run: lake exe trust-report
+
+      # Every direction of keygen, sign, encrypt and sign+encrypt between lean-chat and the runner's
+      # gpg (Ubuntu's package, or the one in Git for Windows), with fresh keys in a throwaway GNUPGHOME.
+      - name: GnuPG interop matrix
+        shell: bash
+        run: bash scripts/interop-gpg.sh

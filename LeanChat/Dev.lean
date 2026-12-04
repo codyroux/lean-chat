@@ -11,6 +11,7 @@ import LeanChat.Crypto.Cfb
 import LeanChat.Crypto.KeyWrap
 import LeanChat.OpenPGP.Dump
 import LeanChat.OpenPGP.Message
+import LeanChat.Protocol.Envelope
 import LeanChat.Client.Keygen
 
 /-!
@@ -514,6 +515,36 @@ def openCmd (args : List String) : IO UInt32 := do
     catch e => IO.eprintln s!"lean-chat dev open: {e}"; return 2
   | _ => IO.eprintln openUsage; return 2
 
+/--
+`envelope FROMKEY TOKEY [FILE] [--id HEX] [--time T] [-o OUT]`: the binary chat envelope of the UTF-8
+text in FILE from FROMKEY to TOKEY (by their lean-chat fingerprints). `--id` fixes the 16-byte message
+id (random by default). Stage 14 builds the full chat protocol on it; this is for tests and fixtures.
+-/
+def envelopeCmd (args : List String) : IO UInt32 := do
+  match takeOption "--time" args with
+  | .error e => IO.eprintln s!"lean-chat dev envelope: {e}"; return 2
+  | .ok (time, args) =>
+  match takeOption "--id" args with
+  | .error e => IO.eprintln s!"lean-chat dev envelope: {e}"; return 2
+  | .ok (id, args) =>
+    withArgs "envelope" 3 args fun a => do
+      let (fromFile, toFile) ← match a.positional with
+        | f :: t :: _ => pure (f, t)
+        | _ => throw (IO.userError "usage: envelope FROMKEY TOKEY [FILE] [--id HEX] [--time T] [-o OUT]")
+      let sender ← readPublicKey fromFile
+      let recipient ← readPublicKey toFile
+      let msgId ← match id with
+        | some h => hexArg "--id" 16 h
+        | none => Crypto.Random.bytesN 16
+      let e : Protocol.Envelope := {
+        fromFpr := Bytes.toList sender.primary.chatFingerprint
+        toFpr := Bytes.toList recipient.primary.chatFingerprint
+        msgId := Bytes.toList msgId.val
+        timestamp := ← timeOrNow time
+        body := Bytes.toList (← readInput a.positional[2]?) }
+      if !decide e.Valid then throw (IO.userError "the body must be valid UTF-8, shorter than 4 GiB")
+      writeOutput a.output (Bytes.ofList e.encode)
+
 /-- `keygen-from SEED_HEX SCALAR_HEX TIME USERID PREFIX`: a key from given secrets, for reproducible
     test fixtures. Never use it for a real identity: its secrets are on the command line. -/
 def keygenFrom (args : List String) : IO UInt32 := do
@@ -563,6 +594,8 @@ def spec : Cli.Spec where
       stage := 12, handler := some sealCmd },
     { name := "open", summary := "decrypt and verify:  open [--require-tag] SECRETKEY SENDERKEY [FILE] [-o OUT] (exit 0 good, 1 bad)",
       stage := 12, handler := some openCmd },
+    { name := "envelope", summary := "a chat envelope:  envelope FROMKEY TOKEY [FILE] [--id HEX] [--time T] [-o OUT]",
+      stage := 13, handler := some envelopeCmd },
     { name := "pgp-encrypt", summary := "encrypt to a key:  pgp-encrypt KEY [FILE] [--time T] [-o OUT]",
       stage := 11, handler := some pgpEncrypt },
     { name := "pgp-decrypt", summary := "decrypt with a secret key:  pgp-decrypt SECRETKEY [FILE] [-o OUT] (exit 0 ok, 1 refused)",

@@ -14,6 +14,8 @@ import Test.Unit.KeyGen
 import Test.Unit.SignedMessage
 import Test.Unit.Encrypted
 import Test.Unit.Message
+import Test.Unit.Replay
+import Test.Unit.Mutation
 
 /-!
 # `lake test` driver
@@ -79,6 +81,10 @@ def allSuites : List Suite := [
   LeanChat.Test.Unit.Message.gpgSuite,
   LeanChat.Test.Unit.Message.grammarSuite,
   LeanChat.Test.Unit.Message.roundtripSuite,
+  LeanChat.Test.Unit.Replay.envelopeSuite,
+  LeanChat.Test.Unit.Replay.replaySuite,
+  LeanChat.Test.Unit.Mutation.mutationSuite,
+  LeanChat.Test.Unit.Mutation.fuzzSuite,
   LeanChat.Test.Unit.Packet.mpiSuite
 ]
 
