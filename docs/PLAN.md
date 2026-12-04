@@ -28,7 +28,8 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S09 Key generation & transferable keys | ✅ done | `lean-chat keygen`; unprotected secret keys parsed fail-closed (checksum, canonical form, secret must match public key); gpg imports our public and secret keys, reports all signatures good, lists our packets exactly as we do, signs with our key (we verify) and decrypts to our subkey. lean-chat fingerprint (D7). Proofs: secret key roundtrip and canonical re-encoding |
 | S10 Signed messages | ✅ done | One-pass signature + literal data + signature, read strictly (compression refused). Our signed messages carry the chat tag; gpg verifies them, shows the notation and lists them as we do. gpg's signed messages (binary, text mode, streamed) verify and are reported as untagged. Proofs: literal, one-pass and signed-message roundtrips; honest messages verify and carry the tag (under the Ed25519 contract) |
 | S11 Encryption & decryption | ✅ done | ECDH Cv25519 session keys (X25519, KDF, AES key wrap) and SEIPDv1 with MDC, checked in constant time before any plaintext is released. gpg decrypts ours (good MDC); we decrypt gpg's: streamed, hidden recipient, two recipients, signed and encrypted. Refused: compressed content, data without MDC, AEAD, password encryption, every bit flip that would change the plaintext. Proofs: PKESK roundtrip; the recipient recovers the session key and the plaintext (under the contracts) |
-| S12 Strict message grammar + codec proofs | next | |
+| S12 Strict message grammar + codec proofs | ✅ done | **M2 reached.** `PKESK⁺ SEIPD{ OPS Literal Sig }` parsed strictly outside and inside (gpg's framings accepted, everything else refused); `dev seal`/`dev open`. gpg opens our sealed message (good MDC, good signature, notation), and we open gpg's. Proofs: parse ∘ serialize = id, so serialization is injective; seal/open theorem: a sealed message parses back, opens to the sealed data, and passes `verifyChatMessage` under the sender's key (under the contracts) |
+| S13 Interop matrix & mutation testing | next | |
 
 ---
 
@@ -510,6 +511,8 @@ commands that show progress.
   trailing data). Encoder for the same.
 - Proofs: `parse (serialize m) = some m` for profile messages, so `serialize` is injective.
 - *Demo:* `lean-chat dev seal/open` (sign+encrypt / decrypt+verify) round trips with gpg in both directions.
+- Sealing checks that its result is a valid profile message (rather than assuming it), so
+  `openMessage_sealMessage` can rely on it.
 - **Milestone M2: full OpenPGP interoperability with GnuPG for our profile.**
 
 **S13 · Interop matrix & mutation testing**

@@ -30,6 +30,7 @@ import LeanChat.OpenPGP.SignedMessage
 import LeanChat.OpenPGP.Seipd
 import LeanChat.OpenPGP.Pkesk
 import LeanChat.OpenPGP.EncryptedMessage
+import LeanChat.OpenPGP.Message
 import LeanChat.Client.Keygen
 import LeanChat.OpenPGP.Dump
 import LeanChat.Dev
@@ -59,6 +60,8 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
   signed messages with the chat tag: sign, read, verify (with roundtrip and sign/verify proofs).
 * `LeanChat.OpenPGP.{Pkesk,Seipd,EncryptedMessage}` and `LeanChat.Crypto.EcdhKdf` — ECDH session
   keys, SEIPDv1 with MDC, encrypted messages (with decrypt-after-encrypt proofs).
+* `LeanChat.OpenPGP.Message` — the strict lean-chat message grammar `PKESK⁺ SEIPD{ OPS Literal Sig }`:
+  parse, encode (injective), seal, open (with the seal/open theorem).
 * `LeanChat.OpenPGP.{SecretKey,KeyGen}` — unprotected secret keys (with roundtrip proofs) and key
   generation; `LeanChat.Client.Keygen` — the `lean-chat keygen` command.
 * `LeanChat.Dev` — `lean-chat dev` developer tools.

@@ -10,6 +10,7 @@ import LeanChat.Crypto.Random
 import LeanChat.Crypto.Cfb
 import LeanChat.Crypto.KeyWrap
 import LeanChat.OpenPGP.Dump
+import LeanChat.OpenPGP.Message
 import LeanChat.Client.Keygen
 
 /-!
@@ -312,6 +313,29 @@ def pgpSign (args : List String) : IO UInt32 := do
       | .ok m => writeOutput a.output (Armor.encode { kind := .message, data := Bytes.ofList m.serialize }).toUTF8
       | .error e => throw (IO.userError e)
 
+/-- Print the verdict on a signature by `b`'s primary key, and the chat tag status. Whether the
+    signature is accepted: good, and tagged if `requireTag`. -/
+def reportSignature (b : KeyBlock) (sig : Signature) (result : Except String Unit) (requireTag : Bool) :
+    IO Bool := do
+  let uid := (b.userIds.head?.map (Dump.userIdText ·.1)).getD ""
+  match result with
+  | .ok () =>
+    IO.println s!"Good signature from \"{uid}\""
+    IO.println s!"  key {formatFingerprint b.primary.fingerprint}"
+    IO.println s!"  {sigTypeName sig.sigType} signature, {hashAlgoName sig.hashAlgo}, made {
+      (sig.creationTime?.map Time.utcDate).getD "?"}"
+    match checkChatTag sig with
+    | .ok () => IO.println "  lean-chat tag: yes, in the hashed area"; return true
+    | .error e =>
+      IO.println s!"  lean-chat tag: no ({e})"
+      if requireTag then
+        IO.println "BAD: --require-tag was given and the signature is not a lean-chat signature"
+        return false
+      return true
+  | .error e =>
+    IO.println s!"BAD signature: {e}"
+    return false
+
 def pgpVerifyUsage : String :=
   "usage: lean-chat dev pgp-verify [--require-tag] KEY SIGNED [-o OUT]   (signed message)\n" ++
   "       lean-chat dev pgp-verify [--require-tag] KEY SIGNATURE [FILE]   (detached signature)"
@@ -346,25 +370,10 @@ def pgpVerify (args : List String) : IO UInt32 := do
             | .error e => throw (IO.userError s!"{sigFile}: {e}")
           let doc ← readInput rest.head?
           pure (verifyDocument b.primary sig (Bytes.toList doc), sig, none)
-      let uid := (b.userIds.head?.map (Dump.userIdText ·.1)).getD ""
-      match result with
-      | .ok () =>
-        IO.println s!"Good signature from \"{uid}\""
-        IO.println s!"  key {formatFingerprint b.primary.fingerprint}"
-        IO.println s!"  {sigTypeName sig.sigType} signature, {hashAlgoName sig.hashAlgo}, made {
-          (sig.creationTime?.map Time.utcDate).getD "?"}"
-        match checkChatTag sig with
-        | .ok () => IO.println "  lean-chat tag: yes, in the hashed area"
-        | .error e =>
-          IO.println s!"  lean-chat tag: no ({e})"
-          if requireTag then
-            IO.println "BAD: --require-tag was given and the signature is not a lean-chat signature"
-            return 1
+      if ← reportSignature b sig result requireTag then
         if let (some out, some d) := (output, data?) then writeOutput (some out) (Bytes.ofList d)
         return 0
-      | .error e =>
-        IO.println s!"BAD signature: {e}"
-        return 1
+      else return 1
     catch e => IO.eprintln s!"lean-chat dev pgp-verify: {e}"; return 2
   | _ => IO.eprintln pgpVerifyUsage; return 2
 
@@ -438,6 +447,73 @@ def pgpDecrypt (args : List String) : IO UInt32 := do
     catch e => IO.eprintln s!"lean-chat dev pgp-decrypt: {e}"; return 2
   | _ => IO.eprintln "usage: lean-chat dev pgp-decrypt SECRETKEY [FILE] [-o OUT]"; return 2
 
+/-- Read a message given as binary or armored OpenPGP data. -/
+def readMessage (raw : ByteArray) : IO Message := do
+  let data ← match Dump.binaryOrArmored raw with
+    | .ok d => pure d
+    | .error e => throw (IO.userError e)
+  match parseMessage (Bytes.toList data) with
+  | .ok m => pure m
+  | .error e => throw (IO.userError s!"not a lean-chat message: {e}")
+
+/--
+`seal SECRETKEY RECIPIENTKEY [FILE] [--time T] [-o OUT]`: sign FILE with SECRETKEY's primary key (with
+the chat tag) and encrypt the signed message to RECIPIENTKEY's encryption subkey; an armored message.
+`--insecure-fixed-random HEX` replaces the OS randomness, for reproducible test fixtures only.
+-/
+def sealCmd (args : List String) : IO UInt32 := do
+  match takeOption "--time" args with
+  | .error e => IO.eprintln s!"lean-chat dev seal: {e}"; return 2
+  | .ok (time, args) =>
+  match takeOption "--insecure-fixed-random" args with
+  | .error e => IO.eprintln s!"lean-chat dev seal: {e}"; return 2
+  | .ok (fixed, args) =>
+    withArgs "seal" 3 args fun a => do
+      let (secFile, recFile) ← match a.positional with
+        | s :: r :: _ => pure (s, r)
+        | _ => throw (IO.userError "usage: seal SECRETKEY RECIPIENTKEY [FILE] [--time T] [-o OUT]")
+      let me ← readSecretKey secFile
+      let recipient ← readPublicKey recFile
+      let sub ← match recipient.encryptionKey with
+        | .ok k => pure k
+        | .error e => throw (IO.userError s!"{recFile}: {e}")
+      let seed : Crypto.Ed25519.Seed ← orFail "secret key" (BytesN.ofBytes? (Bytes.ofList me.primarySecret))
+      let created ← timeOrNow time
+      let data ← readInput a.positional[2]?
+      let rnd ← match fixed with
+        | some h => fixedRandomness h
+        | none => EncryptionRandomness.generate
+      let some m := sealMessage seed me.pub.primary sub rnd created (Bytes.toList data)
+        | throw (IO.userError "sealing failed (not an Ed25519 signing key, or a primitive broke its contract)")
+      writeOutput a.output (Armor.encode { kind := .message, data := Bytes.ofList m.serialize }).toUTF8
+
+def openUsage : String := "usage: lean-chat dev open [--require-tag] SECRETKEY SENDERKEY [FILE] [-o OUT]"
+
+/--
+`open SECRETKEY SENDERKEY [FILE] [-o OUT]`: decrypt a lean-chat message with SECRETKEY, read the signed
+message inside, and check its signature by SENDERKEY's primary key. The data is written only if the
+message decrypts and the signature is good (and, with `--require-tag`, carries the chat tag).
+Exit codes: 0 good, 1 refused or bad, 2 usage or I/O error.
+-/
+def openCmd (args : List String) : IO UInt32 := do
+  let requireTag := args.contains "--require-tag"
+  match parseIoArgs (args.filter (· != "--require-tag")) with
+  | .ok { positional := secFile :: senderFile :: rest, output } =>
+    if rest.length > 1 then IO.eprintln openUsage; return 2
+    try
+      let me ← readSecretKey secFile
+      let sender ← readPublicKey senderFile
+      let m ← readMessage (← readInput rest.head?)
+      match openMessage me.decryptionKeys m with
+      | .error e => IO.println s!"REFUSED: {e}"; return 1
+      | .ok sm =>
+        if ← reportSignature sender sm.sig (verifyMessage sender.primary sm) requireTag then
+          writeOutput output (Bytes.ofList sm.literal.data)
+          return 0
+        else return 1
+    catch e => IO.eprintln s!"lean-chat dev open: {e}"; return 2
+  | _ => IO.eprintln openUsage; return 2
+
 /-- `keygen-from SEED_HEX SCALAR_HEX TIME USERID PREFIX`: a key from given secrets, for reproducible
     test fixtures. Never use it for a real identity: its secrets are on the command line. -/
 def keygenFrom (args : List String) : IO UInt32 := do
@@ -483,6 +559,10 @@ def spec : Cli.Spec where
       stage := 6, handler := some pgpDump },
     { name := "pgp-sign", summary := "make a signed message with the chat tag:  pgp-sign SECRETKEY [FILE] [--time T] [-o OUT]",
       stage := 10, handler := some pgpSign },
+    { name := "seal", summary := "sign and encrypt:  seal SECRETKEY RECIPIENTKEY [FILE] [--time T] [-o OUT]",
+      stage := 12, handler := some sealCmd },
+    { name := "open", summary := "decrypt and verify:  open [--require-tag] SECRETKEY SENDERKEY [FILE] [-o OUT] (exit 0 good, 1 bad)",
+      stage := 12, handler := some openCmd },
     { name := "pgp-encrypt", summary := "encrypt to a key:  pgp-encrypt KEY [FILE] [--time T] [-o OUT]",
       stage := 11, handler := some pgpEncrypt },
     { name := "pgp-decrypt", summary := "decrypt with a secret key:  pgp-decrypt SECRETKEY [FILE] [-o OUT] (exit 0 ok, 1 refused)",

@@ -3,7 +3,7 @@
 	data: [263 bits]
 	data: [392 bits]
 # off=96 ctb=84 tag=1 hlen=2 plen=94
-:pubkey enc packet: version 3, algo 18, keyid FF3DEB9CF4C36285
+:pubkey enc packet: version 3, algo 18, keyid 6926CCA32042F8C0
 	data: [263 bits]
 	data: [392 bits]
 # off=192 ctb=d2 tag=18 hlen=2 plen=75 new-ctb

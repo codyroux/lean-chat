@@ -40,6 +40,15 @@
 #   hello-enc-compressed-to-bob.gpg    compression forced with --compress-algo zlib (lean-chat refuses it)
 #   hello-signenc-to-bob.gpg   signed by Bob and encrypted to Bob, no compression
 # and a `.packets` file (`gpg --list-only --list-packets`: outer packets only) for each.
+# Sealed messages (Stage 12), between Bob and Dana, a second reproducible lean-chat key:
+#   dana.pub.asc, dana.sec.asc     Dana's key, from fixed secrets like Bob's
+#   hello-sealed-by-us.asc     ../gpg/hello.txt sealed by `lean-chat dev seal`: signed by Dana (with the chat
+#                              tag) and encrypted to Bob; reproducible
+#   hello-sealed-by-us.decrypt gpg's status lines for decrypting it; the script fails unless gpg decrypts it
+#                              (good MDC) to exactly ../gpg/hello.txt and reports a good signature by Dana
+#                              with the lean-chat notation
+#   hello-sealed-by-gpg.gpg    gpg --sign --encrypt -z 0: signed by Bob, encrypted to Dana
+# and `.packets` listings of both.
 #
 # Usage: bash scripts/gen-lean-chat-fixtures.sh
 set -euo pipefail
@@ -160,6 +169,37 @@ enc --local-user bob@example.org --recipient bob@example.org --output hello-sign
 for f in hello-enc-by-us.asc big-enc-to-bob.gpg hello-enc-to-bob-hidden.gpg hello-enc-to-bob-and-carol.gpg \
     hello-enc-to-carol.gpg hello-enc-default-to-bob.gpg hello-enc-compressed-to-bob.gpg \
     hello-signenc-to-bob.gpg; do
+  gpg --batch --list-only --list-packets "$f" > "${f%.*}.packets" 2>/dev/null
+done
+
+# Sealed messages between Bob and Dana.
+dana_seed=505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f
+dana_scalar=707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f
+rm -f dana.pub.asc dana.sec.asc
+(cd "$root" && lake exe lean-chat dev keygen-from "$dana_seed" "$dana_scalar" "$created" \
+  'Dana Example <dana@example.org>' "$out/dana" >/dev/null)
+gpg_ --import dana.pub.asc
+gpg_ --import dana.sec.asc
+dana_keyid="$(gpg --with-colons --list-keys dana@example.org | awk -F: '/^pub:/ { print $5; exit }')"
+(cd "$root" && lake exe lean-chat dev seal "$out/dana.sec.asc" "$out/bob.pub.asc" "$hello" \
+  --time "$created" --insecure-fixed-random "$fixed_random" -o "$out/hello-sealed-by-us.asc")
+gpg_ --status-fd 1 --output decrypted.tmp --decrypt hello-sealed-by-us.asc > hello-sealed-by-us.decrypt || true
+for want in '^\[GNUPG:\] DECRYPTION_OKAY$' '^\[GNUPG:\] GOODMDC$' "^\\[GNUPG:\\] GOODSIG $dana_keyid " \
+    '^\[GNUPG:\] NOTATION_NAME protocol@lean-chat$' '^\[GNUPG:\] NOTATION_DATA v1$'; do
+  if ! grep -q "$want" hello-sealed-by-us.decrypt; then
+    echo "gpg's decryption of our sealed message lacks $want:" >&2
+    cat hello-sealed-by-us.decrypt >&2
+    exit 1
+  fi
+done
+if ! cmp -s decrypted.tmp "$hello"; then
+  echo "gpg opened our sealed message to something other than $hello" >&2
+  exit 1
+fi
+rm -f decrypted.tmp
+enc --local-user bob@example.org --recipient dana@example.org --output hello-sealed-by-gpg.gpg \
+  --sign --encrypt "$hello"
+for f in hello-sealed-by-us.asc hello-sealed-by-gpg.gpg; do
   gpg --batch --list-only --list-packets "$f" > "${f%.*}.packets" 2>/dev/null
 done
 
