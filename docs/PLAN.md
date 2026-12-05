@@ -44,7 +44,8 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S25 Symbolic instance & trace semantics | ✅ done | `Model.Symbolic : Scheme` (envelopes as nested pairs, `sign A ⦃tag chat, p⦄`, sealing as `⦃crypt (pubEK B) (key (sess k)), crypt (sess k) s⦄`), correct for every pair of agents; `Sym.receive_eq_ok`: what `Core.receive` accepts, as terms. `Model.Trace`: events, `spies`, `used`, the seen-set read from the trace, and the rules `fake`, `gen`, `send` (runs `Core.compose`), `recv` (runs `Core.receive`), `oracle`. `honest_run_possible`; `#eval honestTrace`. `Model.Attacks`: forwarding without check 5 and cross-context replay without check 3, each an explicit trace; the real `Core.receive` refuses both. Texts made unguessable (the attacker invents its own with `gen`). Symbolic attack suite in `lake test`. Standard axioms only |
 | S26 Long-term key secrecy & regularity | ✅ done | `Model.KeySecrecy`, for runs with any receive function: no long-term key enters the traffic (`longTerm_parts_spies`), so an agent's private keys are seen, or learned, exactly when it is compromised (`priEK_parts_spies`, `priSK_analz_spies`, …); a chat signature by an honest agent anywhere in the traffic signs an envelope that agent sent as is (`chatSig_parts_spies`, `chatSig_encodeEnv_parts_spies`), and `oracle` signatures are never chat signatures; `sent_says`, `sent_honest`, `delivered_honest`; freshness: what an event contains is used from then on, so an id or a body belongs to at most one `sent` event (`sent_unique_nonce`, `sent_unique_text`). Standard axioms only |
 | S27 Session-key secrecy | ✅ done | `Model.SessionKeys`, for runs with any receive function: the session key of a message sent to an honest recipient is never learned (`sessKey_secret`, `sent_sessKey_secret`); to a compromised one it is (`sessKey_analz_of_bad`). Single-message lemmas (`analz_insert_sealed`, `analz_insert_sealed_open`, `analz_send_key`) and two invariants (`key_used_of_crypt`: no ciphertext under an unused key; `analz_insert_fresh`) compute each rule's effect on `analz` exactly, so Paulson's `analz_image_freshK` is not needed. `sent_suffix`: a `sent` event lies just below its message. Standard axioms only. |
-| S28 Confidentiality theorem | next | |
+| S28 Confidentiality theorem | ✅ done | `Model.Confidentiality`: `confidentiality` — when an agent sends body `t` to an honest `B`, the attacker never learns `text t` (`text_secret`, for runs with any receive function) and no client but `B`'s delivers it (`delivered_only_to`, for `Trace`: check 5 plus `chatSig_parts_spies_origin`, every chat signature in the traffic is on an envelope its signer sent or on something the attacker can build). Sharpness: `text_analz_of_bad`. Standard axioms only; the `Assumptions` hypothesis of §6.3 comes with S30's concrete statements. |
+| S29 Authenticity & no-replay | next | |
 
 ---
 
@@ -966,6 +967,29 @@ commands that show progress.
 - `confidentiality` (§6.3): text secrecy from session-key secrecy, plus "delivered only to B", from the
   unseal semantics and the `to = me` check.
 - *Check:* `#print axioms confidentiality` → standard axioms only.
+- *As built:*
+  - In `Model.Confidentiality`. The statement is §6.3's, with the time added to the events (S25):
+    `sent A B n time t ∈ evs → B ∉ bad → text t ∉ analz (spies bad evs) ∧
+    ∀ C a m time', delivered C a m time' t ∈ evs → C = B`.
+    - `A ∉ bad` is not a hypothesis, because `sent` implies it (`sent_honest`).
+    - There is no `(asm : Assumptions)` yet. In the symbolic model the assumptions are built into
+      the rules: keys are agents (`keyBinding`), and the `oracle` rule never makes chat signatures
+      (`signatureDomain`). S30 states them and derives the concrete corollaries in
+      `Security.lean`.
+  - **Text secrecy** (`text_secret`) holds for runs with any receive function. It is proved like
+    S27, with `analz_send_text` in place of `analz_send_key`. The body is fresh at its `send`, so
+    it identifies the send, and no trace-shape hypothesis is needed. It does not use session-key
+    secrecy: each step's effect on `analz` is computed exactly.
+  - **Delivered only to `B`** (`delivered_only_to`) is about the client's code, so it is stated for
+    `Trace`. The delivering client `C` is the envelope's recipient (check 5, via
+    `Sym.receive_eq_ok`). The signed envelope it opened falls into one of two cases, by the new
+    `chatSig_parts_spies_origin` (for any signer, honest or not):
+    - an envelope its signer sent: bodies belong to one `sent` event (`sent_unique_text`), so
+      that send went to `C`, and `C = B`;
+    - something the attacker can build: building an envelope needs its body
+      (`body_mem_analz_of_synth`), which contradicts text secrecy.
+  - `text_analz_of_bad`: a body sent to a compromised agent is learned, so the hypothesis `B ∉ bad`
+    is needed.
 
 **S29 · Authenticity & no-replay**
 - `authenticity`: origin from `parts` and the signature lemma, plus agreement on sender, recipient, id and

@@ -266,6 +266,14 @@ teaches); `key_used_of_crypt` (no ciphertext under an unused key) and `analz_ins
 `sent_suffix` (a `sent` event lies just below its message). `#print axioms` on each shows only
 `propext`, `Classical.choice` and `Quot.sound`.
 
+Stage 28 (`Model/Confidentiality.lean`) proves `confidentiality` (§6.3): for a message sent to an
+honest recipient, `text_secret` (the attacker never learns the body) and `delivered_only_to` (no other
+client delivers it). Supporting lemmas: `analz_send_text`, `chatSig_parts_spies_origin` (every chat
+signature in the traffic, by any signer, is on an envelope its signer sent or on something the
+attacker can build), `body_mem_analz_of_synth`; sharpness: `text_analz_of_bad`. `#print axioms
+confidentiality` shows only `propext`, `Classical.choice` and `Quot.sound`; `trust-report` checks
+the same for every declaration.
+
 The test vectors for RFC 7748, RFC 8032 and RFC 3394 are in `Test/Vectors/RfcData.lean` and
 `Test/Vectors/KeyWrapData.lean`. They were extracted mechanically from the RFC texts rather than typed in.
 

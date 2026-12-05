@@ -62,6 +62,7 @@ import LeanChat.Model.Trace
 import LeanChat.Model.Attacks
 import LeanChat.Model.KeySecrecy
 import LeanChat.Model.SessionKeys
+import LeanChat.Model.Confidentiality
 
 /-!
 # LeanChat
@@ -128,4 +129,6 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
 * `LeanChat.Model.KeySecrecy` — honest private keys never seen, chat signatures by honest agents
   only from `send`, regularity of events, freshness (Stage 26); `LeanChat.Model.SessionKeys` — the
   session key of a message to an honest recipient is never learned (Stage 27).
+* `LeanChat.Model.Confidentiality` — `confidentiality`: a message to an honest recipient is read by
+  no one else, and delivered by no other client (Stage 28).
 -/
