@@ -56,6 +56,7 @@ import LeanChat.Dev
 import LeanChat.Model.Set
 import LeanChat.Model.Msg
 import LeanChat.Model.Closure
+import LeanChat.Model.ClosureLemmas
 
 /-!
 # LeanChat
@@ -113,5 +114,6 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
 * `LeanChat.Dev` — `lean-chat dev` developer tools.
 * `LeanChat.Model.Set` — sets as predicates (no Mathlib); `LeanChat.Model.Msg` — the symbolic terms
   (agents, keys, tags, messages); `LeanChat.Model.Closure` — `parts`, `analz`, `synth`, `keysFor`
-  and their basic lemmas (Stage 23, the start of the security proof).
+  and their basic lemmas (Stage 23, the start of the security proof); `LeanChat.Model.ClosureLemmas`
+  — how the operators combine, ciphertexts under `analz`, and the `fake` lemmas (Stage 24).
 -/

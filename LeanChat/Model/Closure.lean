@@ -22,7 +22,7 @@ Proved here (unconditionally): increasing, monotone, idempotent and transitive f
 `analz` change when an atom, a pair, a signature (and, for `parts`, a ciphertext) is inserted; the
 inversion lemmas for `synth` (a key, a nonce, a ciphertext or a signature can only be built from
 what it needs). The interactions between the operators and ciphertext insertion for `analz` are
-Stage 24.
+in `Model.ClosureLemmas` (Stage 24).
 -/
 
 namespace LeanChat.Model

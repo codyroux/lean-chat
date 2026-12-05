@@ -231,6 +231,14 @@ monotone (`parts_mono`, …), idempotent (`parts_idem`, `analz_idem`, `synth_ide
 `analz_insert_key`, `analz_insert_mpair`, `analz_insert_sign`; the `keysFor` rules; and the `synth`
 inversion lemmas. Small `example`s at the end of `Model/Closure.lean` show typical use.
 
+Stage 24 completes the closure library (`Model/ClosureLemmas.lean`), also unconditional:
+`parts_synth`, `analz_synth`, `analz_synth_union`, `synth_analz_idem`; `analz_insert_crypt` (key
+not extractable), `analz_insert_decrypt` (key extractable), `analz_crypt_if`; the absorption and
+cut rules and `analz_insert_cong`; the fake-message lemmas (`fake_parts_insert`,
+`fake_analz_insert`, `synth_analz_insert_eq`, and no new key, nonce, signature or ciphertext); and
+`keysFor_synth`, `keysFor_parts_insert`. Its examples compute what an attacker learns from a chat
+message.
+
 The test vectors for RFC 7748, RFC 8032 and RFC 3394 are in `Test/Vectors/RfcData.lean` and
 `Test/Vectors/KeyWrapData.lean`. They were extracted mechanically from the RFC texts rather than typed in.
 

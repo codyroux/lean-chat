@@ -40,7 +40,8 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S21 HTTPS client with pinning | ✅ done | **M4 reached:** chat over HTTPS. `--server-pin 'sha256//…'` (curl's `--pinnedpubkey` format: SHA-256 of the key's `SubjectPublicKeyInfo`; `lean-chat-server` prints its pin) or `--server-ca FILE` (BearSSL's chain validation, date and server name), saved by `register` in `server.json`. A pin is checked before any request byte is sent, against the key BearSSL used, re-encoded in Lean. `dev tls-pin`, `dev http-get --server-pin/--server-ca`. Pins match openssl's and curl's. A wrong pin, a wrong CA, another name, a date outside the validity, an `https://` server without pin or CA: refused |
 | S22 Interactive chat & polish | ✅ done | `lean-chat chat NAME`: typed lines sent, the mailbox polled by a task (every `--interval` seconds), each message through `Client.accept` and saved before it is shown, under the profile lock for the whole session (`inbox` refused meanwhile). Sender's signed time shown; rejected messages and server failures reported (once, then the recovery); `/who`, `/help`, `/quit`. Message text shown safely everywhere (`displayLines`: control and bidirectional characters escaped, lines indented; proved). Tested in process against the evil server and as two chat processes. `docs/USER-GUIDE.md`; BUILD and TESTING finalized |
 | S23 Dolev–Yao message algebra & closures | ✅ done | `Model.Msg` (agents, keys with `invKey`, tags, terms) and `Model.Closure`: `parts`, `analz`, `synth` as inductive sets, `keysFor`. Proved: increasing, monotone, idempotent, transitive; `analz ⊆ parts`, `parts ∘ analz = parts`, `analz ∘ parts = parts`; the insertion rules for atoms, pairs and signatures (and ciphertexts for `parts`); `synth` inversion. Sets as predicates (`Model.Set`; no Mathlib). Standard axioms only |
-| S24 Closure lemma library | next | |
+| S24 Closure lemma library | ✅ done | `Model.ClosureLemmas`: `parts (synth H) = parts H ∪ synth H`, `analz (synth H) = analz H ∪ synth H`, `analz (synth G ∪ H) = analz (G ∪ H) ∪ synth G`, `synth ∘ analz` idempotent; a ciphertext under `analz` with its key extractable or not (`analz_insert_decrypt`, `analz_insert_crypt`, `analz_crypt_if`); absorption and cut rules, `analz_insert_cong`; fake messages teach nothing (`synth_analz_insert_eq`) and add no key, nonce, signature or ciphertext the attacker could not make; `keysFor_synth`, `keysFor_parts_insert`. Examples: what the attacker learns from a chat message, computed by the rewrite rules. Standard axioms only |
+| S25 Symbolic instance & trace semantics | next | |
 
 ---
 
@@ -833,6 +834,18 @@ commands that show progress.
 - Paulson's core results: `parts (synth H)`, `analz (synth H)`, `synth (analz H)` interactions; `analz`
   under insertion of `crypt` and `sign` terms (key known or not known); `parts_insert_*` rewrite set.
 - *Check:* all lemmas proved. Small `example`s document typical use.
+- *As built:*
+  - In `Model.ClosureLemmas`. Signatures need no case split under `analz` (they hide nothing):
+    `analz_insert_sign` (S23) is unconditional.
+  - Beyond Paulson's list, the `fake` lemmas the trace inductions will use directly:
+    `synth_analz_insert_eq` (after a fake message the attacker can build exactly what it could
+    before), `fake_analz_key`, `fake_analz_nonce`, `fake_parts_key`, `fake_parts_nonce`,
+    `fake_parts_sign` (no new signature by an agent whose signing key is not extractable),
+    `fake_parts_crypt`.
+  - `Model.Set` gained `union_self`, `union_eq_left`, `union_eq_right`.
+  - The main example computes, with the rewrite rules, that an attacker holding Bob's public key
+    and its own private key learns neither the session key nor the text of a (simplified) chat
+    message from Alice to Bob.
 
 **S25 · Symbolic instance & trace semantics**
 - `Model.Symbolic : Scheme`, then `Trace` (§6.2), using `Core.compose`/`Core.receive` instantiated

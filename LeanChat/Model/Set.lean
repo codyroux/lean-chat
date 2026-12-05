@@ -102,6 +102,15 @@ theorem insert_union (a : α) (s t : Set α) : insert a s ∪ t = insert a (s �
 @[simp] theorem union_empty (s : Set α) : s ∪ ∅ = s :=
   ext fun _ => ⟨fun h => h.elim id (fun h => absurd h not_mem_empty), Or.inl⟩
 
+@[simp] theorem union_self (s : Set α) : s ∪ s = s :=
+  ext fun _ => or_self_iff
+
+theorem union_eq_right {s t : Set α} (h : s ⊆ t) : s ∪ t = t :=
+  Subset.antisymm (union_subset_iff.mpr ⟨h, Subset.refl _⟩) (subset_union_right _ _)
+
+theorem union_eq_left {s t : Set α} (h : t ⊆ s) : s ∪ t = s :=
+  Subset.antisymm (union_subset_iff.mpr ⟨Subset.refl _, h⟩) (subset_union_left _ _)
+
 theorem image_mono {f : α → β} {s t : Set α} (h : s ⊆ t) : image f s ⊆ image f t :=
   fun _ ⟨a, ha, e⟩ => ⟨a, h ha, e⟩
 
