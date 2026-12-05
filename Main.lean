@@ -31,7 +31,8 @@ def clientSpec : Cli.Spec where
       handler := some Client.Commands.send },
     { name := "inbox",    summary := "fetch, decrypt, and verify new messages",             stage := 18,
       handler := some Client.Commands.inbox },
-    { name := "chat",     summary := "interactive chat session with a contact",             stage := 22 },
+    { name := "chat",     summary := "interactive chat session with a contact",             stage := 22,
+      handler := some Client.Commands.chat },
     { name := "dev",      summary := "developer tools (armor, hashes, packet dumps, ...)",  stage := 2,
       handler := some Dev.run }
   ]

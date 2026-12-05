@@ -1,5 +1,6 @@
 import LeanChat.Client.Store
 import LeanChat.Client.Keygen
+import LeanChat.Client.Display
 
 /-!
 # The offline client commands (Stage 15)
@@ -43,6 +44,8 @@ structure Opts where
   serverPin : Option String := none
   /-- A file of CA certificates for an `https://` server. -/
   serverCa : Option String := none
+  /-- `chat`: seconds between two fetches of the mailbox. -/
+  interval : Option String := none
   positional : List String := []
 
 /-- Parse options; `-` alone is a positional argument (standard input). -/
@@ -64,6 +67,7 @@ def parseOpts : List String → Except String Opts
     | "--server" => withValue fun o v => { o with server := some v }
     | "--server-pin" => withValue fun o v => { o with serverPin := some v }
     | "--server-ca" => withValue fun o v => { o with serverCa := some v }
+    | "--interval" => withValue fun o v => { o with interval := some v }
     | _ =>
       if a.startsWith "-" && a != "-" then .error s!"unknown option {a}"
       else do
@@ -240,18 +244,27 @@ def dropFinalNewline (l : List UInt8) : List UInt8 :=
   | 10 :: rest => rest.reverse
   | _ => l
 
+def findContact (p : Profile) (name : String) : IO Contact := do
+  let some c := (← p.loadContacts).find? (·.name == name)
+    | throw (IO.userError s!"no contact named '{name}' (see `lean-chat contact list`)")
+  return c
+
+/-- Sign and encrypt `body` to the contact `c`, armored. Both keys are checked first (they may have
+    expired). -/
+def sealTo (me : SecretKeyBlock) (c : Contact) (body : List UInt8) : IO String := do
+  checkOwnKey me
+  discard <| orFail s!"the key of '{c.name}' cannot be used" (checkKey c.key (← KeyGen.now))
+  let wire ← orFail "cannot seal the message" (← composeIO me c.key body)
+  return Armor.encode { kind := .message, data := Bytes.ofList wire }
+
 /-- Sign and encrypt a message to the contact `name`: the words, or standard input if there are none.
     Both keys are checked first. The contact, and the message armored. -/
 def sealFor (p : Profile) (name : String) (words : List String) : IO (Contact × String) := do
   let me ← p.loadSecret
-  let some c := (← p.loadContacts).find? (·.name == name)
-    | throw (IO.userError s!"no contact named '{name}' (see `lean-chat contact list`)")
-  checkOwnKey me
-  discard <| orFail s!"the key of '{name}' cannot be used" (checkKey c.key (← KeyGen.now))
+  let c ← findContact p name
   let body ← if words.isEmpty then pure (dropFinalNewline (Bytes.toList (← readStdin)))
     else pure (Bytes.toList (Bytes.ofString (" ".intercalate words)))
-  let wire ← orFail "cannot seal the message" (← composeIO me c.key body)
-  return (c, Armor.encode { kind := .message, data := Bytes.ofList wire })
+  return (c, ← sealTo me c body)
 
 def «seal» (args : List String) : IO UInt32 :=
   command "seal" sealUsage args fun o p => do
@@ -265,10 +278,11 @@ def «seal» (args : List String) : IO UInt32 :=
 
 def openUsage : String := "usage: lean-chat open FILE   (FILE may be - for stdin)"
 
-/-- Show a delivered message. -/
+/-- Show a delivered message: a heading, then the text, indented and made safe to print
+    (`displayLines`), so the text cannot pass for another heading or control the terminal. -/
 def showDelivered (d : Delivered) : IO Unit := do
   IO.println s!"From {d.sender} ({showFingerprint d.env.fromFpr}), {Time.utcDateTime d.env.timestamp}:"
-  IO.println d.env.text
+  for l in displayLines d.env.text do IO.println s!"  {l}"
 
 def «open» (args : List String) : IO UInt32 :=
   command "open" openUsage args fun o p => do

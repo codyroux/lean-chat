@@ -10,6 +10,7 @@ lake test -- offline fault lock   # the client store: offline chat, crash inject
 lake test -- server          # the server: the API, its log, over HTTP/1.1 in memory, as a process over TCP
 lake test -- url http-client # the HTTP client: URLs, the exchange without a network, sockets, processes
 lake test -- online          # chat through the server: in process, and as separate processes
+lake test -- chat            # the interactive chat: display, sessions in process, two chat processes
 lake test -- e2e             # end to end: real processes, restarts, concurrent clients, an evil server
 lake test -- tls             # TLS: credentials, pins, two engines in memory, the server over TLS, curl
 lake test -- e2e-https       # the chat over HTTPS, with a pin and with a CA certificate
@@ -108,8 +109,11 @@ and append it to `allSuites`.
 | `tls-process` | `Test/Net/Tls.lean` | `lean-chat-server serve --tls-cert --tls-key` as a process: it announces `https://` and its pin (openssl's); `lean-chat dev http-get --server-pin` (and refused with another pin); `dev tls-pin`; curl with `--cacert` (and refused trusting another certificate) and with `--pinnedpubkey` given the server's pin (skipped without curl); `--tls-cert` alone, a key that is not the certificate's, a missing key file |
 | `online-chat` | `Test/Client/Online.lean` | The online commands in process, against the Stage 16 server in this process: `register` (no server refused; the server remembered; again: already registered; a name taken by another key, an invalid name refused); `contact fetch` (no fingerprint: shown, nothing pinned, the server's fingerprint not suggested; a wrong one refused; the right one; again refused; at a terminal `no` pins nothing, `yes` pins; an unknown name); `send` (words, standard input, a non-contact refused); `inbox` (both messages in order, then none new); a message delivered again by the server: a replay, not shown; a message from someone not pinned: rejected; the cursor lost: everything rejected, nothing shown twice, the inbox on disk unchanged; paging two per page; the server down; usage errors |
 | `online-process` | `Test/Client/Online.lean` | The Stage 18 demo as processes: `lean-chat-server serve` and two `lean-chat` profiles: keygen, register, `contact fetch` (refused without a fingerprint and no terminal; pinned with it), send, inbox, reply, nothing new |
+| `chat-display` | `Test/Client/Chat.lean` | Showing untrusted text: line breaks (LF, CRLF) split, a lone CR, ESC, DEL, C1 controls and Unicode bidirectional controls escaped, tabs and other Unicode kept; a multi-line message indented under its heading; a message from another contact marked; the date shown for another day; parsing typed lines (messages kept verbatim, CRLF, blank lines, `/quit`, `/exit`, `/help`, `/who`, `//`, unknown commands) |
+| `chat` | `Test/Client/Chat.lean` | `chatSession` in process with scripted input, against the evil server (honest unless told otherwise): alice and bob in two sessions at once, taking turns; `/who`, `/help`, `//`, an unknown command (not sent); each message shown once and on disk once. During bob's session: `inbox` and a second session on his profile refused (the lock); not a message, a replay of alice's first message, a tampered message: reported with their reasons on the error stream, not shown; carol's message shown as not in this chat; a message forged to look like a line from carol, with an escape sequence: indented and escaped, no control character printed. A server refusing mailbox reads: reported once while it lasts, its recovery reported, the message sent meanwhile shown once. No server: "not sent". An unknown contact, usage errors, `--interval 0`; the command reading standard input to its end |
 | `e2e` | `Test/E2E/Scenarios.lean` | `lean-chat` processes (alice, bob, carol: keygen, register, pin each other) against a `lean-chat-server --data` process: messages between all three, each shown once; forwarding (bob encrypts alice's signed message again to carol): rejected by check 5, not shown; the server restarted on the same port and data: a message sent before is delivered, ids continue, users still registered; two `inbox` processes on one profile at once, three rounds: each message shown by exactly one, the other finds nothing or is refused (profile in use; the count is printed); bob's inbox on disk: every message once, in order |
 | `e2e-evil` | `Test/E2E/Scenarios.lean`, `Test/E2E/Evil.lean` | The same clients against an evil server (the real handler with a hostile mailbox read, test-only): a tampered byte (check 1); injected non-message, message from mallory, mallory signing as alice, alice's message to carol: all rejected with their reasons, none shown; each message twice in a page: shown once; the whole mailbox again to a new process: nothing shown again, but the genuine copy of the earlier tampered message is accepted (a rejected copy is not recorded as seen), and a new message among old ones is shown once; a server that never advances: `inbox` stops. Every client run has a time limit |
+| `e2e-chat` | `Test/E2E/Scenarios.lean` | Two `lean-chat chat` processes (alice and bob) through a `lean-chat-server` process, typing on their standard input: lines both ways, `/who`; `inbox` on bob's profile refused while his session runs; `/quit` ends both with exit 0; each message shown once, both inboxes on disk; afterwards `inbox` finds nothing new |
 | `e2e-https` | `Test/E2E/Scenarios.lean` | The chat over HTTPS with processes: `lean-chat-server --tls-cert --tls-key --data`; the pin it announces is openssl's; alice registers with the pin, bob with the certificate as CA at `https://localhost`; refused: no pin or CA, another pin (nothing registered), a pin for an `http://` server, another pin given later; pinning each other, messages both ways; `server.json` keeps the pin and the CA file |
 | `protocol-honest` | `Test/Protocol/Attacks.lean` | `Protocol.Concrete` (the core over OpenPGP): Alice to Bob and back, accepted with exactly the envelope composed; several contacts, empty and long messages; the wire message is a profile message carrying Alice's tagged signature; composing refuses an invalid envelope. Every test key meets the hypotheses of `Concrete.receive_compose` |
 | `protocol-attacks` | `Test/Protocol/Attacks.lean` | Each attack rejected by its check (§2.2), with the reason printed: tampering, truncation and garbage (1); the wrong recipient (1); an unknown sender, Mallory signing as Alice, a signed non-envelope (2); no chat tag, the tag only in the unhashed area, gpg's signed envelope (3); Mallory's key pinned under Alice's fingerprint (4); Bob forwarding Alice's message to Carol (5); replays in the same session, re-encrypted, and after saving and reloading the seen-set (6). Controls: new ids, and the same id from another sender, are accepted |
@@ -203,16 +207,21 @@ Stage 18 adds `Client.ServerConfig.cursor_setCursor` (the mailbox cursor just sa
 back). `inbox` relies on the Stage 15 results for what matters: every message goes through
 `Client.accept`, so nothing is shown twice whatever the server re-delivers.
 
-Stage 21 adds no theorem either; its pins are checked against openssl's and curl's.
-
-Stage 20 adds no theorem: TLS is outside the security argument (`docs/PLAN.md` §4), and its bindings
-have no contracts (`docs/ASSUMPTIONS.md`).
-
 Stage 19 adds, unconditionally: `Server.route_log` (the state after a request is the replay of the
 log with the request's event, so the state is always the replay of the log the server writes),
 `Server.keepLast_push` (a capped mailbox keeps the newest message), and `Server.fetch_store` restated
 for capped mailboxes. The end-to-end suites check the Stage 15 guarantees against real processes and
 a hostile server.
+
+Stage 20 adds no theorem: TLS is outside the security argument (`docs/PLAN.md` §4), and its bindings
+have no contracts (`docs/ASSUMPTIONS.md`).
+
+Stage 21 adds no theorem either; its pins are checked against openssl's and curl's.
+
+Stage 22 adds, unconditionally, `Client.displayLines_safe`: no character of a message's text as it
+is shown is a control character (line breaks included) or a bidirectional control, so a message
+cannot pass for lines of the client's own or drive the terminal. The chat session itself relies on
+the Stage 15 results: every message goes through `Client.accept`, under the profile lock.
 
 The test vectors for RFC 7748, RFC 8032 and RFC 3394 are in `Test/Vectors/RfcData.lean` and
 `Test/Vectors/KeyWrapData.lean`. They were extracted mechanically from the RFC texts rather than typed in.
@@ -324,6 +333,29 @@ curl -k --pinnedpubkey 'sha256//…' https://127.0.0.1:8443/v1/health   # curl t
 openssl x509 -in ./dev-tls/cert.pem -pubkey -noout | openssl pkey -pubin -outform der |
   openssl dgst -sha256 -binary | openssl base64                        # and so does openssl
 ```
+
+## A live chat by hand
+
+Three terminals, with profiles in a scratch directory (`LEAN_CHAT_HOME`), so your own are untouched:
+
+```bash
+export LEAN_CHAT_HOME=$(mktemp -d)                      # in each terminal: the same directory
+lake exe lean-chat-server serve --port 8080            # terminal 1
+lake exe lean-chat keygen 'Alice <alice@example.org>' -p alice     # terminal 2
+lake exe lean-chat register alice --server http://127.0.0.1:8080 -p alice
+lake exe lean-chat keygen 'Bob <bob@example.org>' -p bob           # terminal 3
+lake exe lean-chat register bob --server http://127.0.0.1:8080 -p bob
+lake exe lean-chat contact fetch bob -p alice     # terminal 2: compare with `whoami -p bob`, type yes
+lake exe lean-chat contact fetch alice -p bob     # terminal 3: likewise
+lake exe lean-chat chat bob -p alice              # terminal 2
+lake exe lean-chat chat alice -p bob              # terminal 3
+```
+
+Type in either session; the line appears in the other within the polling interval (2 s). Things to
+try: `/who`, `/help`, `/quit`; `lake exe lean-chat inbox -p bob` in a fourth terminal while bob's
+session runs (refused: the profile is in use); `lake exe lean-chat send alice 'hi' -p bob` there (it
+appears in alice's session); stopping the server and starting it again (both sessions report the
+failure once, then its return; start it with `--data DIR` so the registrations survive).
 
 ## Cross-checking against OpenSSL by hand
 

@@ -23,6 +23,7 @@ import Test.Server.Store
 import Test.Net.HttpClient
 import Test.Net.Tls
 import Test.Client.Online
+import Test.Client.Chat
 import Test.E2E.Scenarios
 
 /-!
@@ -115,9 +116,12 @@ def allSuites : List Suite := [
   LeanChat.Test.Net.Tls.processSuite,
   LeanChat.Test.Client.Online.onlineSuite,
   LeanChat.Test.Client.Online.processSuite,
+  LeanChat.Test.Client.Chat.displaySuite,
+  LeanChat.Test.Client.Chat.chatSuite,
   LeanChat.Test.E2E.honestSuite,
   LeanChat.Test.E2E.evilSuite,
   LeanChat.Test.E2E.httpsSuite,
+  LeanChat.Test.E2E.chatSuite,
   LeanChat.Test.Unit.Packet.mpiSuite
 ]
 

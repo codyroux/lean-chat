@@ -33,4 +33,11 @@ def utcDateTime (seconds : Nat) : String :=
   let s := seconds % 86400
   s!"{utcDate seconds} {pad2 (s / 3600)}:{pad2 (s % 3600 / 60)} UTC"
 
+/-- `HH:MM UTC` for a time on the same (UTC) day as `now`, else `YYYY-MM-DD HH:MM UTC`. -/
+def chatStamp (now seconds : Nat) : String :=
+  if seconds / 86400 == now / 86400 then
+    let s := seconds % 86400
+    s!"{pad2 (s / 3600)}:{pad2 (s % 3600 / 60)} UTC"
+  else utcDateTime seconds
+
 end LeanChat.Time

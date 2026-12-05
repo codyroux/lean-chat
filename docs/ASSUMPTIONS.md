@@ -65,6 +65,10 @@ the cipher's encryption direction, and only needs it to be a function.
 | Honest users never produce lean-chat-tagged signatures outside lean-chat | `LeanChat.Trust.Environment.signatureDomain` | 14 |
 | Concrete executions correspond to symbolic Dolev–Yao traces | `LeanChat.Trust.DolevYao.DolevYaoSound` | 30 |
 
+The user-facing assumptions (`keyBinding`, `localSecrecy`, `localStateIntegrity`) are explained to
+users, with what they must do, in `docs/USER-GUIDE.md` ("What lean-chat protects, and what it does
+not").
+
 ## Outside the formal register (trusted computing base, prose only)
 
 - The Lean kernel, the Lean compiler and runtime (including libuv), and `Std`. lean-chat does not use

@@ -331,4 +331,99 @@ def httpsSuite : Suite := .mk "e2e-https" do
     IO.FS.removeDirAll home
     IO.FS.removeDirAll data
 
+/-! ## The interactive chat, as processes (Stage 22) -/
+
+/-- A `lean-chat chat` process: its standard input, and what it has printed so far (both streams). -/
+structure ChatProc where
+  child : IO.Process.Child { stdin := .null, stdout := .piped, stderr := .piped }
+  stdin : IO.FS.Handle
+  printed : IO.Ref String
+
+/-- Start `lean-chat chat PEER --interval 1` for `profile`. -/
+def spawnChat (home : System.FilePath) (profile peer : String) : IO ChatProc := do
+  let child ← IO.Process.spawn {
+    cmd := exe.toString
+    args := #["chat", peer, "--interval", "1", "--home", home.toString, "--profile", profile]
+    stdin := .piped, stdout := .piped, stderr := .piped }
+  let (stdin, child) ← child.takeStdin
+  let printed ← IO.mkRef ""
+  let pump (h : IO.FS.Handle) : IO Unit := do
+    repeat
+      let l ← h.getLine
+      if l.isEmpty then break
+      printed.modify (· ++ l)
+  discard <| IO.asTask (pump child.stdout) (prio := .dedicated)
+  discard <| IO.asTask (pump child.stderr) (prio := .dedicated)
+  return { child, stdin, printed }
+
+/-- Type a line in the session. -/
+def ChatProc.type (c : ChatProc) (line : String) : IO Unit := do
+  c.stdin.putStrLn line
+  c.stdin.flush
+
+/-- Wait (at most `ms`) until the session has printed `s`. -/
+def ChatProc.waitFor (c : ChatProc) (s : String) (ms : Nat := 30000) : IO Bool := do
+  let deadline := (← IO.monoMsNow) + ms
+  repeat
+    if contains (← c.printed.get) s || (← IO.monoMsNow) > deadline then break
+    IO.sleep 20
+  return contains (← c.printed.get) s
+
+/-- Wait (at most `ms`) for the process to exit; past it, kill it (`none`). -/
+def ChatProc.finish (c : ChatProc) (ms : Nat := 30000) : IO (Option UInt32) := do
+  let deadline := (← IO.monoMsNow) + ms
+  repeat
+    if let some code ← c.child.tryWait then return some code
+    if (← IO.monoMsNow) > deadline then break
+    IO.sleep 20
+  c.child.kill
+  discard c.child.wait
+  return none
+
+def chatSuite : Suite := .mk "e2e-chat" do
+  let data ← IO.FS.createTempDir
+  let home ← IO.FS.createTempDir
+  let srvRef ← IO.mkRef (none : Option ServerProc)
+  let chats ← IO.mkRef (#[] : Array ChatProc)
+  try
+    let srv ← spawnServer data
+    srvRef.set (some srv)
+    setup home srv.url ["alice", "bob"]
+    let bob ← spawnChat home "bob" "alice"
+    chats.modify (·.push bob)
+    let alice ← spawnChat home "alice" "bob"
+    chats.modify (·.push alice)
+    check "both sessions start" ((← alice.waitFor "Type a line") && (← bob.waitFor "Type a line"))
+      s!"{← alice.printed.get}{← bob.printed.get}"
+    alice.type "hello bob, live"
+    check "alice's line reaches bob's session" (← bob.waitFor "alice: hello bob, live") (← bob.printed.get)
+    bob.type "hi alice, live"
+    check "bob's reply reaches alice's session" (← alice.waitFor "bob: hi alice, live") (← alice.printed.get)
+    alice.type "/who"
+    check "/who in alice's session" (← alice.waitFor s!"bob: {showFingerprint (← fprOf home "bob")}") (← alice.printed.get)
+    expect "inbox on bob's profile while his session runs: refused" (← run home "bob" ["inbox"]) 1 "in use"
+    alice.type "and a second one"
+    check "a second message" (← bob.waitFor "alice: and a second one") (← bob.printed.get)
+    alice.type "/quit"
+    bob.type "/quit"
+    let ca ← alice.finish
+    let cb ← bob.finish
+    check "both sessions end with /quit, exit 0" (ca == some 0 && cb == some 0)
+      s!"{ca} {cb}\n{← alice.printed.get}{← bob.printed.get}"
+    let b ← bob.printed.get
+    check "bob's session showed each message once"
+      (count b "alice: hello bob, live" == 1 && count b "alice: and a second one" == 1) b
+    checkEq "bob's inbox on disk" (← inboxTexts home "bob") ["hello bob, live", "and a second one"]
+    checkEq "alice's inbox on disk" (← inboxTexts home "alice") ["hi alice, live"]
+    expect "after the session, inbox finds nothing new (all shown in the chat)" (← run home "bob" ["inbox"])
+      (has := "no new messages")
+  finally
+    for c in ← chats.get do
+      if (← c.child.tryWait).isNone then
+        c.child.kill
+        discard c.child.wait
+    if let some s ← srvRef.get then s.stop
+    IO.FS.removeDirAll home
+    IO.FS.removeDirAll data
+
 end LeanChat.Test.E2E

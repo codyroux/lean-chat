@@ -12,6 +12,7 @@ cannot. Every other request goes to the real handler. It lives under `Test/`, so
 * `duplicate`: serve each message twice in the same page.
 * `ignoreCursor`: serve the mailbox from the start, whatever `after` the client sends.
 * `stuck`: serve the mailbox from the start and never advance `next`.
+* `unavailable`: refuse every mailbox read (503), as a server that is down would.
 * `inject`: put a message in a mailbox with no check at all, not even that it is an armored message.
 -/
 
@@ -25,6 +26,7 @@ inductive Mode where
   | duplicate
   | ignoreCursor
   | stuck
+  | unavailable
   deriving DecidableEq, Repr
 
 structure EvilServer where
@@ -59,6 +61,7 @@ def evilFetch (mode : Mode) (st : State) (box : String) (params : List (String Ã
   | .duplicate => page (honest.flatMap fun m => [m, m]) (nextOf honest)
   | .ignoreCursor => page (all.take limit) (nextOf (all.take limit))
   | .stuck => page (all.take limit) after
+  | .unavailable => failure 503 "unavailable"
 
 instance : Std.Http.Server.Handler EvilServer where
   ResponseBody := Body.Full

@@ -142,10 +142,10 @@ structure InboxResult where
 
 /-- Fetch the profile's mailbox from its cursor, page by page (at most `pageSize` messages each), and
     accept each message (`Client.accept`). A delivered message is saved (seen-set, then inbox) before
-    `report` is called with it; the cursor is saved after each page. Holds the profile lock. -/
-def receiveNew (p : Profile) (srv : Remote.Server) (report : Fetched → IO Unit) (pageSize : Nat := 50) :
-    IO InboxResult :=
-  p.withLock do
+    `report` is called with it; the cursor is saved after each page. The caller holds the profile
+    lock (`receiveNew`, or `chat` for its whole session). -/
+def receiveHeld (p : Profile) (srv : Remote.Server) (report : Fetched → IO Unit) (pageSize : Nat := 50) :
+    IO InboxResult := do
     let me ← p.loadSecret
     let contacts ← p.loadContacts
     let mut st ← p.loadState
@@ -176,6 +176,11 @@ def receiveNew (p : Profile) (srv : Remote.Server) (report : Fetched → IO Unit
       p.saveServerConfig ((← p.loadServerConfig).setCursor url mailbox after)
       if page.messages.length < pageSize then break
     return res
+
+/-- `receiveHeld`, holding the profile lock. -/
+def receiveNew (p : Profile) (srv : Remote.Server) (report : Fetched → IO Unit) (pageSize : Nat := 50) :
+    IO InboxResult :=
+  p.withLock (receiveHeld p srv report pageSize)
 
 namespace Commands
 

@@ -38,7 +38,8 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S19 Server hardening & automated end-to-end tests | ✅ done | `lean-chat-server serve --data DIR`: every change appended to a JSON-lines log before it is applied, replayed and compacted on start (a torn last line dropped, damage refused). One name per key and one key per name; messages only for registered keys; mailboxes capped (the newest kept). End-to-end suites with real processes: happy path, forwarding, a server restart, two `inbox` processes at once, and a test-only evil server (tampering, injection, replay in a session and after a client restart, a server that never advances). Proofs: the state is the replay of the log; a capped mailbox keeps the newest message |
 | S20 TLS: engine bindings + HTTPS server | ✅ done | BearSSL's SSL engine bound (`lc_tls.c`: server with an EC key, client pinned to one key; buffers in, buffers out); `Net.Tls` reads PEM certificate chains and EC keys (PKCS #8, SEC1) in Lean, drives the engine from `Std.Async` sockets with one pump task per connection, and is a `Std.Http.Transport`, so the unchanged server runs over it. `lean-chat-server serve --tls-cert --tls-key`; `scripts/gen-dev-cert.sh`. curl and OpenSSL connect (TLS 1.2, ECDHE-ECDSA-AES-GCM); a wrong pin, a changed record and a plain-HTTP client are refused. Outside the proofs by design |
 | S21 HTTPS client with pinning | ✅ done | **M4 reached:** chat over HTTPS. `--server-pin 'sha256//…'` (curl's `--pinnedpubkey` format: SHA-256 of the key's `SubjectPublicKeyInfo`; `lean-chat-server` prints its pin) or `--server-ca FILE` (BearSSL's chain validation, date and server name), saved by `register` in `server.json`. A pin is checked before any request byte is sent, against the key BearSSL used, re-encoded in Lean. `dev tls-pin`, `dev http-get --server-pin/--server-ca`. Pins match openssl's and curl's. A wrong pin, a wrong CA, another name, a date outside the validity, an `https://` server without pin or CA: refused |
-| S22 Interactive chat & polish | next | |
+| S22 Interactive chat & polish | ✅ done | `lean-chat chat NAME`: typed lines sent, the mailbox polled by a task (every `--interval` seconds), each message through `Client.accept` and saved before it is shown, under the profile lock for the whole session (`inbox` refused meanwhile). Sender's signed time shown; rejected messages and server failures reported (once, then the recovery); `/who`, `/help`, `/quit`. Message text shown safely everywhere (`displayLines`: control and bidirectional characters escaped, lines indented; proved). Tested in process against the evil server and as two chat processes. `docs/USER-GUIDE.md`; BUILD and TESTING finalized |
+| S23 Dolev–Yao message algebra & closures | next | |
 
 ---
 
@@ -786,6 +787,22 @@ commands that show progress.
   whole session, and every received message goes through `Store.accept`.
 - `docs/BUILD.md` and `docs/TESTING.md` finalized, plus a user guide.
 - *Demo:* a live two-party chat session.
+- *As built:*
+  - The session is `Client.chatSession` over a `ChatIO` (read a line, print a line on either stream),
+    so the tests drive it in process; the command gives it the terminal. The polling task is a
+    dedicated `IO` task (a blocking `getLine` and HTTP time limits make plain tasks simpler than
+    `Std.Async` here); it is the only writer of the profile while the session holds the lock, and
+    leaving waits for its current fetch, saves included. `receiveNew` became `receiveHeld` (lock held
+    by the caller) plus the locked wrapper.
+  - Messages from other contacts are shown in the session too (marked), since fetching reads the
+    whole mailbox and they would not appear in a later `inbox`.
+  - The sender's signed time is shown in UTC (`HH:MM UTC`, with the date if not today); Lean's
+    standard library has no time zones.
+  - Polish found on the way: a contact could forge lines of the client's display with line breaks or
+    terminal escape sequences in a message. `Client.Display.displayLines` now escapes control and
+    bidirectional characters, and `inbox`, `open` and `chat` indent message text, with the proof
+    `displayLines_safe`. The evil server gained an `unavailable` mode, for the session's failure and
+    recovery reports.
 
 ### Phase D — Security proof
 
