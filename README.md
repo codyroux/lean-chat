@@ -3,7 +3,7 @@
 An end-to-end-encrypted chat server and client, written in Lean 4. It uses OpenPGP keys to sign and encrypt
 messages over HTTP/HTTPS, and comes with a machine-checked Dolev–Yao proof of confidentiality and authenticity.
 
-Status: stages 1–25 of 30 done (skeleton, CI, trust-boundary audit; byte encodings and ASCII armor;
+Status: stages 1–26 of 30 done (skeleton, CI, trust-boundary audit; byte encodings and ASCII armor;
 vendored C crypto built with Lean's bundled clang; all primitives bound, tested against official
 vectors and OpenSSL, with stated functional contracts; CFB and AES key wrap written in Lean with
 inverse proofs; OpenPGP packet framing, parsing identical to gpg's; v4 keys and fingerprints matching gpg's; signatures parsed, made and verified, interoperating with gpg; key generation, with keys gpg imports
@@ -20,7 +20,8 @@ from Lean, with the client checking the server by a pin of its key or by CA cert
 chat over HTTPS; the interactive chat, and a user guide; the Dolev–Yao message algebra and its
 closure operators, the start of the security proof, and their lemma library; the protocol core run
 on symbolic terms, the trace semantics, and the forwarding and cross-context attacks that checks 5
-and 3 prevent, as traces). See
+and 3 prevent, as traces; honest private keys never leak, and an honest user's chat signature in the
+traffic always comes from a message that user sent). See
 [docs/USER-GUIDE.md](docs/USER-GUIDE.md) to use lean-chat; [docs/PLAN.md](docs/PLAN.md) for the
 architecture, the formal model and the stages; [docs/BUILD.md](docs/BUILD.md) and
 [docs/TESTING.md](docs/TESTING.md) for how to build and test.

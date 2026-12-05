@@ -250,6 +250,14 @@ explicit trace, and shows by `rfl` that the real `Core.receive` refuses both mes
 trace: `#eval LeanChat.Model.honestTrace` (in an editor, or `lake env lean` on a file importing
 `LeanChat.Model.Trace`).
 
+Stage 26 (`Model/KeySecrecy.lean`) proves, for every run: `longTerm_parts_spies` (no long-term key
+enters the traffic), hence `priEK_parts_spies`, `priEK_analz_spies`, `priSK_parts_spies`,
+`priSK_analz_spies` (an agent's private keys are seen exactly when it is compromised);
+`chatSig_parts_spies` and `chatSig_encodeEnv_parts_spies` (an honest agent's chat signature in the
+traffic signs an envelope it sent); `oracle_not_chatSig`; `sent_says`, `sent_honest`,
+`delivered_honest`; the freshness lemmas `used_of_says`, `used_of_sent`, `used_of_delivered`,
+`sent_unique_nonce`, `sent_unique_text`.
+
 The test vectors for RFC 7748, RFC 8032 and RFC 3394 are in `Test/Vectors/RfcData.lean` and
 `Test/Vectors/KeyWrapData.lean`. They were extracted mechanically from the RFC texts rather than typed in.
 

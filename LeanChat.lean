@@ -60,6 +60,7 @@ import LeanChat.Model.ClosureLemmas
 import LeanChat.Model.Symbolic
 import LeanChat.Model.Trace
 import LeanChat.Model.Attacks
+import LeanChat.Model.KeySecrecy
 
 /-!
 # LeanChat
@@ -123,4 +124,6 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
   `Core.compose` and `Core.receive` do there; `LeanChat.Model.Trace` — events and the trace rules,
   running `Core.compose`/`Core.receive` (Stage 25); `LeanChat.Model.Attacks` — forwarding and
   cross-context replay, as traces, against copies of `Core.receive` without checks 5 and 3.
+* `LeanChat.Model.KeySecrecy` — honest private keys never seen, chat signatures by honest agents
+  only from `send`, regularity of events, freshness (Stage 26).
 -/

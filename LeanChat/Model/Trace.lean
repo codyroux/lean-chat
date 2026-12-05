@@ -132,6 +132,15 @@ variable {bad : Set Agent} {evs : List Event}
 @[simp] theorem used_delivered (b a : Agent) (n time t : Nat) :
     used (.delivered b a n time t :: evs) = insert (.nonce n) (insert (.text t) (used evs)) := rfl
 
+@[simp] theorem spies_nil : spies bad [] = initSpies bad := rfl
+@[simp] theorem spies_says (a b : Agent) (x : Msg) :
+    spies bad (.says a b x :: evs) = insert x (spies bad evs) := rfl
+@[simp] theorem spies_gen (x : Msg) : spies bad (.gen x :: evs) = insert x (spies bad evs) := rfl
+@[simp] theorem spies_sent (a b : Agent) (n time t : Nat) :
+    spies bad (.sent a b n time t :: evs) = spies bad evs := rfl
+@[simp] theorem spies_delivered (b a : Agent) (n time t : Nat) :
+    spies bad (.delivered b a n time t :: evs) = spies bad evs := rfl
+
 theorem spies_mono (ev : Event) : spies bad evs ⊆ spies bad (ev :: evs) := by
   cases ev <;> first | exact subset_insert _ _ | exact Subset.refl _
 

@@ -101,6 +101,11 @@ namespace Sym
 
 @[simp] theorem decodeEnv_encodeEnv (e : Env) : decodeEnv (encodeEnv e) = .ok e := rfl
 
+theorem encodeEnv_injective {e e' : Env} (h : encodeEnv e = encodeEnv e') : e = e' := by
+  have d := decodeEnv_encodeEnv e
+  rw [h, decodeEnv_encodeEnv] at d
+  exact (Except.ok.inj d).symm
+
 theorem decodeEnv_eq_ok {x : Msg} {e : Env} : decodeEnv x = .ok e ↔ x = encodeEnv e := by
   constructor
   · intro h

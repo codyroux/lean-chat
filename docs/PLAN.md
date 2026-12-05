@@ -42,7 +42,8 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S23 Dolev–Yao message algebra & closures | ✅ done | `Model.Msg` (agents, keys with `invKey`, tags, terms) and `Model.Closure`: `parts`, `analz`, `synth` as inductive sets, `keysFor`. Proved: increasing, monotone, idempotent, transitive; `analz ⊆ parts`, `parts ∘ analz = parts`, `analz ∘ parts = parts`; the insertion rules for atoms, pairs and signatures (and ciphertexts for `parts`); `synth` inversion. Sets as predicates (`Model.Set`; no Mathlib). Standard axioms only |
 | S24 Closure lemma library | ✅ done | `Model.ClosureLemmas`: `parts (synth H) = parts H ∪ synth H`, `analz (synth H) = analz H ∪ synth H`, `analz (synth G ∪ H) = analz (G ∪ H) ∪ synth G`, `synth ∘ analz` idempotent; a ciphertext under `analz` with its key extractable or not (`analz_insert_decrypt`, `analz_insert_crypt`, `analz_crypt_if`); absorption and cut rules, `analz_insert_cong`; fake messages teach nothing (`synth_analz_insert_eq`) and add no key, nonce, signature or ciphertext the attacker could not make; `keysFor_synth`, `keysFor_parts_insert`. Examples: what the attacker learns from a chat message, computed by the rewrite rules. Standard axioms only |
 | S25 Symbolic instance & trace semantics | ✅ done | `Model.Symbolic : Scheme` (envelopes as nested pairs, `sign A ⦃tag chat, p⦄`, sealing as `⦃crypt (pubEK B) (key (sess k)), crypt (sess k) s⦄`), correct for every pair of agents; `Sym.receive_eq_ok`: what `Core.receive` accepts, as terms. `Model.Trace`: events, `spies`, `used`, the seen-set read from the trace, and the rules `fake`, `gen`, `send` (runs `Core.compose`), `recv` (runs `Core.receive`), `oracle`. `honest_run_possible`; `#eval honestTrace`. `Model.Attacks`: forwarding without check 5 and cross-context replay without check 3, each an explicit trace; the real `Core.receive` refuses both. Texts made unguessable (the attacker invents its own with `gen`). Symbolic attack suite in `lake test`. Standard axioms only |
-| S26 Long-term key secrecy & regularity | next | |
+| S26 Long-term key secrecy & regularity | ✅ done | `Model.KeySecrecy`, for runs with any receive function: no long-term key enters the traffic (`longTerm_parts_spies`), so an agent's private keys are seen, or learned, exactly when it is compromised (`priEK_parts_spies`, `priSK_analz_spies`, …); a chat signature by an honest agent anywhere in the traffic signs an envelope that agent sent as is (`chatSig_parts_spies`, `chatSig_encodeEnv_parts_spies`), and `oracle` signatures are never chat signatures; `sent_says`, `sent_honest`, `delivered_honest`; freshness: what an event contains is used from then on, so an id or a body belongs to at most one `sent` event (`sent_unique_nonce`, `sent_unique_text`). Standard axioms only |
+| S27 Session-key secrecy | next | |
 
 ---
 
@@ -908,6 +909,28 @@ commands that show progress.
   `oracle` are never chat-tagged.
 - Freshness lemmas (fresh atoms are unused in earlier events).
 - *Check:* lemmas proved.
+- *As built:*
+  - In `Model.KeySecrecy`. A `recv` event adds nothing to the traffic, so every lemma is proved for
+    `Run rcv bad` with any receive function, and holds for `Trace bad` in particular.
+  - **Key secrecy** is proved for every long-term key at once: a long-term key is a part of the
+    traffic only if the attacker had it from the start (`longTerm_parts_spies`). So an agent's
+    private keys are seen, or learned, exactly when the agent is in `bad`. Each of these is an iff.
+  - **Signature origin.** `chatSig_parts_spies`: a chat signature by an honest agent in
+    `parts (spies evs)` signs `encodeEnv ⟨A, B, n, time, t⟩` for some `sent A B n time t ∈ evs`.
+    - The `fake` and `oracle` cases rest on `fake_parts_sign` (S24): the attacker can't make the
+      signature without the signing key, which it doesn't learn.
+    - `oracle` signatures carry `tag (other j)`, so they are never chat signatures
+      (`oracle_not_chatSig`).
+    - `Sym.encodeEnv_injective` turns the conclusion into `chatSig_encodeEnv_parts_spies`. This is
+      the form S29 uses.
+  - **Regularity.** `sent_says`: every `sent` is next to the message it composed. `sent_honest`
+    and `delivered_honest`: only honest agents send and deliver.
+  - **Freshness.** What an event contains is `used` from then on (`used_of_says`, `used_of_sent`,
+    `used_of_delivered`). With the `send` rule's freshness premises, this gives:
+    - `sent_unique_nonce`: an id belongs to at most one `sent` event (S29's injectivity);
+    - `sent_unique_text`: a body belongs to at most one `sent` event (S28 identifies a message by
+      its body).
+  - `Model.Trace` gained `spies` equation lemmas (`spies_says`, …) for `simp`.
 
 **S27 · Session-key secrecy**
 - For `send A B` with `B ∉ bad`, `key (sess k) ∉ analz (spies evs)`. This is the analogue of Paulson's
