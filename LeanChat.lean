@@ -53,6 +53,9 @@ import LeanChat.Client.Chat
 import LeanChat.Client.Keygen
 import LeanChat.OpenPGP.Dump
 import LeanChat.Dev
+import LeanChat.Model.Set
+import LeanChat.Model.Msg
+import LeanChat.Model.Closure
 
 /-!
 # LeanChat
@@ -108,4 +111,7 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
   Lean, a pump task per connection, a `Std.Http.Transport`, the HTTPS server `Tls.serve`, and the
   client's checks of the server: pins (`sha256//…`, checked before any data) or trust anchors.
 * `LeanChat.Dev` — `lean-chat dev` developer tools.
+* `LeanChat.Model.Set` — sets as predicates (no Mathlib); `LeanChat.Model.Msg` — the symbolic terms
+  (agents, keys, tags, messages); `LeanChat.Model.Closure` — `parts`, `analz`, `synth`, `keysFor`
+  and their basic lemmas (Stage 23, the start of the security proof).
 -/

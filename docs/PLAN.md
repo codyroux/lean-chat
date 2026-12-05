@@ -39,7 +39,8 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S20 TLS: engine bindings + HTTPS server | ✅ done | BearSSL's SSL engine bound (`lc_tls.c`: server with an EC key, client pinned to one key; buffers in, buffers out); `Net.Tls` reads PEM certificate chains and EC keys (PKCS #8, SEC1) in Lean, drives the engine from `Std.Async` sockets with one pump task per connection, and is a `Std.Http.Transport`, so the unchanged server runs over it. `lean-chat-server serve --tls-cert --tls-key`; `scripts/gen-dev-cert.sh`. curl and OpenSSL connect (TLS 1.2, ECDHE-ECDSA-AES-GCM); a wrong pin, a changed record and a plain-HTTP client are refused. Outside the proofs by design |
 | S21 HTTPS client with pinning | ✅ done | **M4 reached:** chat over HTTPS. `--server-pin 'sha256//…'` (curl's `--pinnedpubkey` format: SHA-256 of the key's `SubjectPublicKeyInfo`; `lean-chat-server` prints its pin) or `--server-ca FILE` (BearSSL's chain validation, date and server name), saved by `register` in `server.json`. A pin is checked before any request byte is sent, against the key BearSSL used, re-encoded in Lean. `dev tls-pin`, `dev http-get --server-pin/--server-ca`. Pins match openssl's and curl's. A wrong pin, a wrong CA, another name, a date outside the validity, an `https://` server without pin or CA: refused |
 | S22 Interactive chat & polish | ✅ done | `lean-chat chat NAME`: typed lines sent, the mailbox polled by a task (every `--interval` seconds), each message through `Client.accept` and saved before it is shown, under the profile lock for the whole session (`inbox` refused meanwhile). Sender's signed time shown; rejected messages and server failures reported (once, then the recovery); `/who`, `/help`, `/quit`. Message text shown safely everywhere (`displayLines`: control and bidirectional characters escaped, lines indented; proved). Tested in process against the evil server and as two chat processes. `docs/USER-GUIDE.md`; BUILD and TESTING finalized |
-| S23 Dolev–Yao message algebra & closures | next | |
+| S23 Dolev–Yao message algebra & closures | ✅ done | `Model.Msg` (agents, keys with `invKey`, tags, terms) and `Model.Closure`: `parts`, `analz`, `synth` as inductive sets, `keysFor`. Proved: increasing, monotone, idempotent, transitive; `analz ⊆ parts`, `parts ∘ analz = parts`, `analz ∘ parts = parts`; the insertion rules for atoms, pairs and signatures (and ciphertexts for `parts`); `synth` inversion. Sets as predicates (`Model.Set`; no Mathlib). Standard axioms only |
+| S24 Closure lemma library | next | |
 
 ---
 
@@ -811,6 +812,22 @@ commands that show progress.
 - Basic lemmas: monotonicity, idempotence, `analz ⊆ parts`, and the behaviour of `parts` and `analz` on
   `insert` for atoms and pairs.
 - *Check:* `lake build LeanChat.Model.Closure`, with no `sorry` (trust-report).
+- *As built:*
+  - No Mathlib, so `Model.Set α := α → Prop`, with the core notation classes (`∈`, `⊆`, `∪`,
+    `insert`, `{x}`, `∅`), `image`, `setOf` and the lemmas the proofs use. Inductive predicates are
+    declared with type `Set Msg` directly.
+  - `Agent` is `user n | spy` (the server is part of the spy, D3); which users are compromised will
+    be a parameter (`bad`) of the trace semantics.
+  - `Msg` has one atom more than §6.1: `number n`, a public value, for the envelope's time (S25's
+    symbolic `Scheme` needs one). `agent`, `tag`, `text` and `number` are public in `synth` (the
+    attacker can write any text); `nonce` and `key` cannot be guessed. A text's secrecy means it is
+    not learned (`analz`), the usual symbolic statement.
+  - `keysFor H` is stated as `{k | ∃ x, crypt (invKey k) x ∈ H}`, equal to Paulson's form since
+    `invKey` is an involution (`invKey_invKey`).
+  - Beyond the plan: `analz_insert_key` (a key that opens nothing extractable adds only itself),
+    `analz_insert_sign` (signatures hide nothing), the `keysFor` insertion rules, and the `synth`
+    inversion lemmas (`key_mem_synth`, `nonce_mem_synth`, `crypt_mem_synth`, `sign_mem_synth`,
+    `mpair_mem_synth`), which S24's interaction lemmas start from.
 
 **S24 · Closure lemma library**
 - Paulson's core results: `parts (synth H)`, `analz (synth H)`, `synth (analz H)` interactions; `analz`

@@ -223,6 +223,14 @@ is shown is a control character (line breaks included) or a bidirectional contro
 cannot pass for lines of the client's own or drive the terminal. The chat session itself relies on
 the Stage 15 results: every message goes through `Client.accept`, under the profile lock.
 
+Stage 23 starts the security proof (`LeanChat/Model/`), all unconditional and checked by `lake
+build` and `trust-report` alone: `invKey_invKey`; for `parts`, `analz` and `synth`: increasing,
+monotone (`parts_mono`, …), idempotent (`parts_idem`, `analz_idem`, `synth_idem`) and transitive;
+`analz_subset_parts`, `parts_analz`, `analz_parts`; the insertion rules `parts_insert_atom`,
+`parts_insert_mpair`, `parts_insert_crypt`, `parts_insert_sign`, `analz_insert_atom`,
+`analz_insert_key`, `analz_insert_mpair`, `analz_insert_sign`; the `keysFor` rules; and the `synth`
+inversion lemmas. Small `example`s at the end of `Model/Closure.lean` show typical use.
+
 The test vectors for RFC 7748, RFC 8032 and RFC 3394 are in `Test/Vectors/RfcData.lean` and
 `Test/Vectors/KeyWrapData.lean`. They were extracted mechanically from the RFC texts rather than typed in.
 
