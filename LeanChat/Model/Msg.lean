@@ -14,9 +14,11 @@ nothing without the key that opens it, and a signature cannot be made without th
   keys, fresh for each message. `invKey` gives the key that undoes a key: the private half for a
   public key and back, a session key for itself.
 * **Atoms.** `agent`, `key`, and `tag` (the signing context: `chat` is the lean-chat notation of
-  §2.2, `other n` any other use of a signing key); `nonce n` (unguessable: message ids); `text n` (a
-  message body) and `number n` (a time) can be anything the attacker chooses, so they are public
-  in `synth`; their secrecy, where it matters, means they are not *learned* (`analz`).
+  §2.2, `other n` any other use of a signing key) are public: the attacker can build any of them;
+  so is `number n` (a time). `nonce n` (message ids) and `text n` (message bodies) are unguessable:
+  the attacker has them only by learning them, or by inventing fresh ones (the trace rule `gen`,
+  `Model.Trace`). A body is an unguessable value so that confidentiality can be stated as "the
+  attacker never has it" (`text t ∉ analz (spies evs)`).
 * **Constructors.** `mpair x y` (written `⦃x, y⦄`); `crypt k x`, encryption under `k` (a PKESK when
   `k = pubEK b`, the SEIPD packet when `k = sess n`); `sign a x`, `a`'s signature on `x`, which also
   reveals `x` (OpenPGP signatures do not hide what they sign). A chat signature is
@@ -31,7 +33,7 @@ namespace LeanChat.Model
 inductive Agent where
   | user (n : Nat)
   | spy
-  deriving DecidableEq, Repr, Inhabited
+  deriving DecidableEq, Inhabited
 
 inductive Key where
   /-- `a`'s public encryption key (the Curve25519 subkey). -/
@@ -42,7 +44,7 @@ inductive Key where
   | priSK (a : Agent)
   /-- A symmetric session key. -/
   | sess (n : Nat)
-  deriving DecidableEq, Repr, Inhabited
+  deriving DecidableEq, Inhabited
 
 /-- The key that undoes `k`. -/
 def invKey : Key → Key
@@ -73,7 +75,7 @@ inductive Tag where
   | chat
   /-- Any other use of a signing key (gpg documents, other applications, …). -/
   | other (n : Nat)
-  deriving DecidableEq, Repr, Inhabited
+  deriving DecidableEq, Inhabited
 
 inductive Msg where
   | agent (a : Agent)
@@ -85,7 +87,7 @@ inductive Msg where
   | mpair (x y : Msg)
   | crypt (k : Key) (x : Msg)
   | sign (a : Agent) (x : Msg)
-  deriving DecidableEq, Repr, Inhabited
+  deriving DecidableEq, Inhabited
 
 /-- `⦃x, y⦄`: the pair of `x` and `y`. -/
 notation "⦃" x ", " y "⦄" => Msg.mpair x y
@@ -105,5 +107,46 @@ def Atomic : Msg → Prop
 @[simp] theorem atomic_tag (t : Tag) : Atomic (tag t) := trivial
 
 end Msg
+
+/-! ## Printing, in the notation of the papers (`user 1`, `⦃x, y⦄`, `crypt (sess 1) x`) -/
+
+def Agent.toString : Agent → String
+  | .user n => s!"user {n}"
+  | .spy => "spy"
+
+/-- In parentheses, unless it is a single word or a pair. -/
+private def paren (s : String) : String :=
+  if s.any (· == ' ') && !s.startsWith "⦃" then s!"({s})" else s
+
+def Key.toString : Key → String
+  | .pubEK a => s!"pubEK {paren a.toString}"
+  | .priEK a => s!"priEK {paren a.toString}"
+  | .pubSK a => s!"pubSK {paren a.toString}"
+  | .priSK a => s!"priSK {paren a.toString}"
+  | .sess n => s!"sess {n}"
+
+def Tag.toString : Tag → String
+  | .chat => "chat"
+  | .other n => s!"other {n}"
+
+def Msg.toString : Msg → String
+  | .agent a => s!"agent {paren a.toString}"
+  | .nonce n => s!"nonce {n}"
+  | .text n => s!"text {n}"
+  | .number n => s!"number {n}"
+  | .key k => s!"key {paren k.toString}"
+  | .tag t => s!"tag {paren t.toString}"
+  | .mpair x y => s!"⦃{x.toString}, {y.toString}⦄"
+  | .crypt k x => s!"crypt {paren k.toString} {paren x.toString}"
+  | .sign a x => s!"sign {paren a.toString} {paren x.toString}"
+
+instance : ToString Agent := ⟨Agent.toString⟩
+instance : ToString Key := ⟨Key.toString⟩
+instance : ToString Tag := ⟨Tag.toString⟩
+instance : ToString Msg := ⟨Msg.toString⟩
+instance : Repr Agent := ⟨fun a _ => a.toString⟩
+instance : Repr Key := ⟨fun k _ => k.toString⟩
+instance : Repr Tag := ⟨fun t _ => t.toString⟩
+instance : Repr Msg := ⟨fun x _ => x.toString⟩
 
 end LeanChat.Model

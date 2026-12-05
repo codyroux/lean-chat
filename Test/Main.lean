@@ -25,6 +25,7 @@ import Test.Net.Tls
 import Test.Client.Online
 import Test.Client.Chat
 import Test.E2E.Scenarios
+import Test.Model.Symbolic
 
 /-!
 # `lake test` driver
@@ -122,6 +123,7 @@ def allSuites : List Suite := [
   LeanChat.Test.E2E.evilSuite,
   LeanChat.Test.E2E.httpsSuite,
   LeanChat.Test.E2E.chatSuite,
+  LeanChat.Test.Model.Symbolic.suite,
   LeanChat.Test.Unit.Packet.mpiSuite
 ]
 

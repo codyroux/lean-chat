@@ -41,7 +41,8 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S22 Interactive chat & polish | ✅ done | `lean-chat chat NAME`: typed lines sent, the mailbox polled by a task (every `--interval` seconds), each message through `Client.accept` and saved before it is shown, under the profile lock for the whole session (`inbox` refused meanwhile). Sender's signed time shown; rejected messages and server failures reported (once, then the recovery); `/who`, `/help`, `/quit`. Message text shown safely everywhere (`displayLines`: control and bidirectional characters escaped, lines indented; proved). Tested in process against the evil server and as two chat processes. `docs/USER-GUIDE.md`; BUILD and TESTING finalized |
 | S23 Dolev–Yao message algebra & closures | ✅ done | `Model.Msg` (agents, keys with `invKey`, tags, terms) and `Model.Closure`: `parts`, `analz`, `synth` as inductive sets, `keysFor`. Proved: increasing, monotone, idempotent, transitive; `analz ⊆ parts`, `parts ∘ analz = parts`, `analz ∘ parts = parts`; the insertion rules for atoms, pairs and signatures (and ciphertexts for `parts`); `synth` inversion. Sets as predicates (`Model.Set`; no Mathlib). Standard axioms only |
 | S24 Closure lemma library | ✅ done | `Model.ClosureLemmas`: `parts (synth H) = parts H ∪ synth H`, `analz (synth H) = analz H ∪ synth H`, `analz (synth G ∪ H) = analz (G ∪ H) ∪ synth G`, `synth ∘ analz` idempotent; a ciphertext under `analz` with its key extractable or not (`analz_insert_decrypt`, `analz_insert_crypt`, `analz_crypt_if`); absorption and cut rules, `analz_insert_cong`; fake messages teach nothing (`synth_analz_insert_eq`) and add no key, nonce, signature or ciphertext the attacker could not make; `keysFor_synth`, `keysFor_parts_insert`. Examples: what the attacker learns from a chat message, computed by the rewrite rules. Standard axioms only |
-| S25 Symbolic instance & trace semantics | next | |
+| S25 Symbolic instance & trace semantics | ✅ done | `Model.Symbolic : Scheme` (envelopes as nested pairs, `sign A ⦃tag chat, p⦄`, sealing as `⦃crypt (pubEK B) (key (sess k)), crypt (sess k) s⦄`), correct for every pair of agents; `Sym.receive_eq_ok`: what `Core.receive` accepts, as terms. `Model.Trace`: events, `spies`, `used`, the seen-set read from the trace, and the rules `fake`, `gen`, `send` (runs `Core.compose`), `recv` (runs `Core.receive`), `oracle`. `honest_run_possible`; `#eval honestTrace`. `Model.Attacks`: forwarding without check 5 and cross-context replay without check 3, each an explicit trace; the real `Core.receive` refuses both. Texts made unguessable (the attacker invents its own with `gen`). Symbolic attack suite in `lake test`. Standard axioms only |
+| S26 Long-term key secrecy & regularity | next | |
 
 ---
 
@@ -327,23 +328,26 @@ inductive Msg
 ### 6.2 Traces
 
 ```lean
+-- as built in Stage 25 (LeanChat/Model/Trace.lean); see S25's notes for the changes
 inductive Event
-  | says      (a b : Agent) (x : Msg)                 -- on the wire (the spy sees it)
-  | sent      (a b : Agent) (id : Nat) (t : Nat)      -- honest a composed body t for b
-  | delivered (b a : Agent) (id : Nat) (t : Nat)      -- honest b's client accepted & displayed
+  | says      (a b : Agent) (x : Msg)                  -- on the wire (the spy sees it)
+  | sent      (a b : Agent) (id time t : Nat)          -- honest a composed body t for b
+  | delivered (b a : Agent) (id time t : Nat)          -- honest b's client accepted & displayed
+  | gen       (x : Msg)                                -- the attacker invented a fresh value
 
-inductive Trace : List Event → Prop
-  | nil   : Trace []
-  | fake  : Trace evs → X ∈ synth (analz (spies evs)) → Trace (.says Spy B X :: evs)
-  | send  : Trace evs → A ∉ bad → Fresh evs [nonce n, key (sess k), text t] →
-            Trace (.says A B (Core.compose Sym (me A) (contact B) n k (text t))
-                   :: .sent A B n t :: evs)
-  | recv  : Trace evs → B ∉ bad → X ∈ synth (analz (spies evs)) →
-            Core.receive Sym (me B) contactsOf (seenIn evs B) X = .ok (A, n, text t) →
-            Trace (.delivered B A n t :: evs)
-  | oracle : Trace evs → A ∉ bad → X ∈ synth (analz (spies evs)) →
-            Trace (.says A Spy (sign A (mpair (tag (.other k)) X)) :: evs)
-            -- honest users sign anything the attacker asks for, in any context except chat
+inductive Run (rcv : Receiver) (bad : Set Agent) : List Event → Prop   -- Trace bad := Run (Core.receive Symbolic) bad
+  | nil    : Run rcv bad []
+  | fake   : Run rcv bad evs → X ∈ synth (analz (spies bad evs)) → Run rcv bad (.says .spy B X :: evs)
+  | gen    : Run rcv bad evs → x.Inventable → x ∉ used evs → Run rcv bad (.gen x :: evs)
+  | send   : Run rcv bad evs → A ∉ bad → nonce n ∉ used evs → key (sess k) ∉ used evs →
+             text t ∉ used evs → Core.compose Symbolic A B n time k t = .ok X →
+             Run rcv bad (.says A B X :: .sent A B n time t :: evs)
+  | recv   : Run rcv bad evs → B ∉ bad → X ∈ synth (analz (spies bad evs)) →
+             rcv B contacts (seenIn evs B) X = .ok e →
+             Run rcv bad (.delivered B e.fromFpr e.msgId e.timestamp e.body :: evs)
+  | oracle : Run rcv bad evs → A ∉ bad → X ∈ synth (analz (spies bad evs)) →
+             Run rcv bad (.says A .spy (sign A ⦃tag (.other j), X⦄) :: evs)
+             -- honest users sign anything the attacker asks for, in any context except chat
 ```
 
 `Core.compose` and `Core.receive` are **the same definitions** that `lean-chat` executes. Here they are
@@ -820,9 +824,8 @@ commands that show progress.
   - `Agent` is `user n | spy` (the server is part of the spy, D3); which users are compromised will
     be a parameter (`bad`) of the trace semantics.
   - `Msg` has one atom more than §6.1: `number n`, a public value, for the envelope's time (S25's
-    symbolic `Scheme` needs one). `agent`, `tag`, `text` and `number` are public in `synth` (the
-    attacker can write any text); `nonce` and `key` cannot be guessed. A text's secrecy means it is
-    not learned (`analz`), the usual symbolic statement.
+    symbolic `Scheme` needs one). `agent`, `tag` and `number` are public in `synth`; `nonce` and
+    `key` cannot be guessed. (S23 also made `text` public; S25 reverted that, see there.)
   - `keysFor H` is stated as `{k | ∃ x, crypt (invKey k) x ∈ H}`, equal to Paulson's form since
     `invKey` is an involution (`invKey_invKey`).
   - Beyond the plan: `analz_insert_key` (a key that opens nothing extractable adds only itself),
@@ -861,6 +864,43 @@ commands that show progress.
 - *Check:* `#eval` prints an honest trace; both attack examples compile.
 - *Risk control:* this stage validates the Scheme/Core design against the model **early**. Do it right
   after S14 (see the recommended order).
+- *As built:*
+  - **The Scheme/Core design fit without changes.** `Symbolic` is an `abbrev` of `Scheme`, and
+    every check of `Core.receive` is one symbolic operation. `Sym.receive_eq_ok` turns
+    `Core.receive_eq_ok` into a statement about terms. `Core.receive_compose` gives the honest
+    delivery of `honest_run_possible` directly, through `Sym.correct`.
+  - Symbolic choices:
+    - Keys and fingerprints are agents. Fingerprints identify keys, which is what the
+      assumption `keyBinding` provides for the real ones.
+    - The envelope is `⦃agent from, ⦃agent to, ⦃nonce id, ⦃number time, text body⦄⦄⦄⦄`.
+    - The randomness is the session key's index.
+    - Unsealing accepts only a session key (`sess k`) in the PKESK. The abstraction maps any
+      symmetric key to one.
+  - **Texts are unguessable.** S23 made `text` public in `synth`. Then the attacker could send any
+    text, which puts it in `analz (spies evs)`, and §6.3's confidentiality would be false. Now
+    texts, like nonces, are had only by learning them.
+    - A new rule `gen` lets the attacker invent fresh nonces, texts and session keys. This is how
+      its own messages get ids and bodies, and it keeps the attacker as strong as intended (it
+      can make as many distinct values as it likes).
+    - `synth.text` was removed. `text_mem_synth`, `fake_analz_text` and `fake_parts_text` were
+      added.
+  - Changes to §6.2:
+    - Events carry the time (`sent a b id time t`, `delivered b a id time t`), so the theorems
+      can also state agreement on it.
+    - There is an event `gen x`.
+    - `send` requires the id, the session key and the body to be fresh (`∉ used evs`).
+    - `recv` lets `B` use any contact list, since check 4 makes wrong pins harmless at this
+      instance.
+  - `Run rcv bad` takes the receive function as a parameter, and `Trace bad` is
+    `Run (Core.receive Symbolic) bad`. The attack demos run copies of `Core.receive` without
+    check 5 or check 3 under the same rules. For each attack, an `example` shows by `rfl` that the
+    real `Core.receive` refuses its message, with the missing check's reason.
+  - `spy` is an agent name. It is normally in `bad`, but nothing requires it. The attacker's
+    initial knowledge is every public key and the private keys of `bad`.
+  - `used []` is the long-term keys. `parts_spies_subset_used` shows that a fresh value has not
+    been seen.
+  - `Model.Msg` and `Model.Trace` print in the papers' notation (`#eval honestTrace`). The test
+    suite `model-symbolic` runs the S14 attack list as terms.
 
 **S26 · Long-term key secrecy & regularity**
 - Honest private keys never appear in `parts (spies evs)`.

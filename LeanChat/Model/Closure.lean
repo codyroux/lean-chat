@@ -11,7 +11,7 @@ Paulson's three closure operators, for the terms of `Model.Msg`:
 * `analz H`: what can be extracted from `H` using only keys extracted from `H`: pairs split,
   signed terms read, ciphertexts opened when the key that undoes them (`invKey k`) is known. This is
   what the attacker *learns* from the traffic.
-* `synth H`: what can be built from `H`: public atoms (agent names, tags, texts, numbers), pairs,
+* `synth H`: what can be built from `H`: public atoms (agent names, tags, numbers), pairs,
   encryptions under keys in `H`, signatures by agents whose signing key is in `H`. With
   `synth (analz H)`, this is everything the attacker can *send*.
 
@@ -20,8 +20,8 @@ Paulson's three closure operators, for the terms of `Model.Msg`:
 Proved here (unconditionally): increasing, monotone, idempotent and transitive for all three;
 `analz H ⊆ parts H`, `parts (analz H) = parts H`, `analz (parts H) = parts H`; how `parts` and
 `analz` change when an atom, a pair, a signature (and, for `parts`, a ciphertext) is inserted; the
-inversion lemmas for `synth` (a key, a nonce, a ciphertext or a signature can only be built from
-what it needs). The interactions between the operators and ciphertext insertion for `analz` are
+inversion lemmas for `synth` (a key, a nonce, a text, a ciphertext or a signature can only be
+built from what it needs). The interactions between the operators and ciphertext insertion for `analz` are
 in `Model.ClosureLemmas` (Stage 24).
 -/
 
@@ -49,7 +49,6 @@ inductive analz (H : Set Msg) : Set Msg
 inductive synth (H : Set Msg) : Set Msg
   | inj {x : Msg} : x ∈ H → synth H x
   | agent (a : Agent) : synth H (.agent a)
-  | text (n : Nat) : synth H (.text n)
   | number (n : Nat) : synth H (.number n)
   | tag (t : Tag) : synth H (.tag t)
   | mpair {x y : Msg} : synth H x → synth H y → synth H ⦃x, y⦄
@@ -435,7 +434,6 @@ theorem synth_mono (h : G ⊆ H) : synth G ⊆ synth H := by
   induction hz with
   | inj hx => exact synth.inj (h hx)
   | agent a => exact synth.agent a
-  | text n => exact synth.text n
   | number n => exact synth.number n
   | tag t => exact synth.tag t
   | mpair _ _ ihx ihy => exact synth.mpair ihx ihy
@@ -448,6 +446,10 @@ theorem synth_mono (h : G ⊆ H) : synth G ⊆ synth H := by
 
 /-- A nonce can only be had, not guessed. -/
 @[simp] theorem nonce_mem_synth {n : Nat} : Msg.nonce n ∈ synth H ↔ Msg.nonce n ∈ H :=
+  ⟨fun h => by cases h with | inj h => exact h, synth.inj⟩
+
+/-- A text can only be had, not guessed. -/
+@[simp] theorem text_mem_synth {n : Nat} : Msg.text n ∈ synth H ↔ Msg.text n ∈ H :=
   ⟨fun h => by cases h with | inj h => exact h, synth.inj⟩
 
 theorem mpair_mem_synth : ⦃x, y⦄ ∈ synth H ↔ ⦃x, y⦄ ∈ H ∨ (x ∈ synth H ∧ y ∈ synth H) :=
@@ -478,7 +480,6 @@ theorem synth_trans (h : G ⊆ synth H) : synth G ⊆ synth H := by
   induction hz with
   | inj hx => exact h hx
   | agent a => exact synth.agent a
-  | text n => exact synth.text n
   | number n => exact synth.number n
   | tag t => exact synth.tag t
   | mpair _ _ ihx ihy => exact synth.mpair ihx ihy

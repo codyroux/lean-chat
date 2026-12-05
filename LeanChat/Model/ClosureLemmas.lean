@@ -17,8 +17,9 @@ use at every step.
   `synth (analz (synth (analz H))) = synth (analz H)`.
 * **Fake messages.** What the attacker sends (`X ∈ synth (analz H)`) teaches it nothing new:
   `synth_analz_insert_eq`. Its parts are already parts of `H` or buildable (`fake_parts_insert`),
-  and so it adds no key, no nonce, and no signature or ciphertext the attacker could not make
-  (`fake_parts_key`, `fake_parts_nonce`, `fake_parts_sign`, `fake_parts_crypt`). These are the
+  and so it adds no key, no nonce, no text, and no signature or ciphertext the attacker could not
+  make (`fake_parts_key`, `fake_parts_nonce`, `fake_parts_text`, `fake_parts_sign`,
+  `fake_parts_crypt`). These are the
   `fake` cases of every trace induction.
 * **`keysFor`.** `keysFor_synth` and `keysFor_parts_insert`.
 
@@ -43,6 +44,10 @@ theorem parts_insert_eq_of_mem (h : x ∈ parts H) : parts (insert x H) = parts 
 
 theorem parts_cut (hy : y ∈ parts (insert x H)) (hx : x ∈ parts H) : y ∈ parts H :=
   parts_insert_eq_of_mem hx ▸ hy
+
+/-- So that the insertion rules compute the parts of a single term. -/
+@[simp] theorem parts_singleton : parts {x} = parts (insert x ∅) := by
+  rw [singleton_eq_insert_empty]
 
 theorem parts_insert2 : parts (insert x (insert y H)) = parts {x} ∪ parts {y} ∪ parts H := by
   rw [parts_insert, parts_insert, union_assoc]
@@ -293,6 +298,19 @@ theorem fake_parts_nonce {n : Nat} (hX : X ∈ synth (analz H)) :
     Msg.nonce n ∈ parts (insert X H) ↔ Msg.nonce n ∈ parts H :=
   ⟨fun h => (fake_parts_insert hX h).elim
       (fun h => analz_subset_parts (nonce_mem_synth.mp h)) id,
+   fun h => parts_mono (subset_insert _ _) h⟩
+
+/-- A fake message reveals no new text. -/
+theorem fake_analz_text {n : Nat} (hX : X ∈ synth (analz H)) :
+    Msg.text n ∈ analz (insert X H) ↔ Msg.text n ∈ analz H :=
+  ⟨fun h => text_mem_synth.mp (fake_analz_insert_self hX h),
+   fun h => analz_mono (subset_insert _ _) h⟩
+
+/-- A fake message contains no text that was not already a part of the traffic. -/
+theorem fake_parts_text {n : Nat} (hX : X ∈ synth (analz H)) :
+    Msg.text n ∈ parts (insert X H) ↔ Msg.text n ∈ parts H :=
+  ⟨fun h => (fake_parts_insert hX h).elim
+      (fun h => analz_subset_parts (text_mem_synth.mp h)) id,
    fun h => parts_mono (subset_insert _ _) h⟩
 
 /-- Without `a`'s signing key, a fake message contains no new signature by `a`. -/

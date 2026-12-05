@@ -57,6 +57,9 @@ import LeanChat.Model.Set
 import LeanChat.Model.Msg
 import LeanChat.Model.Closure
 import LeanChat.Model.ClosureLemmas
+import LeanChat.Model.Symbolic
+import LeanChat.Model.Trace
+import LeanChat.Model.Attacks
 
 /-!
 # LeanChat
@@ -116,4 +119,8 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
   (agents, keys, tags, messages); `LeanChat.Model.Closure` — `parts`, `analz`, `synth`, `keysFor`
   and their basic lemmas (Stage 23, the start of the security proof); `LeanChat.Model.ClosureLemmas`
   — how the operators combine, ciphertexts under `analz`, and the `fake` lemmas (Stage 24).
+* `LeanChat.Model.Symbolic` — the protocol core's `Scheme` on symbolic terms, and what
+  `Core.compose` and `Core.receive` do there; `LeanChat.Model.Trace` — events and the trace rules,
+  running `Core.compose`/`Core.receive` (Stage 25); `LeanChat.Model.Attacks` — forwarding and
+  cross-context replay, as traces, against copies of `Core.receive` without checks 5 and 3.
 -/

@@ -102,6 +102,9 @@ theorem insert_union (a : α) (s t : Set α) : insert a s ∪ t = insert a (s �
 @[simp] theorem union_empty (s : Set α) : s ∪ ∅ = s :=
   ext fun _ => ⟨fun h => h.elim id (fun h => absurd h not_mem_empty), Or.inl⟩
 
+theorem singleton_eq_insert_empty (a : α) : ({a} : Set α) = insert a ∅ :=
+  ext fun _ => ⟨Or.inl, fun h => h.elim id False.elim⟩
+
 @[simp] theorem union_self (s : Set α) : s ∪ s = s :=
   ext fun _ => or_self_iff
 

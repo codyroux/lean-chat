@@ -117,6 +117,7 @@ and append it to `allSuites`.
 | `e2e-https` | `Test/E2E/Scenarios.lean` | The chat over HTTPS with processes: `lean-chat-server --tls-cert --tls-key --data`; the pin it announces is openssl's; alice registers with the pin, bob with the certificate as CA at `https://localhost`; refused: no pin or CA, another pin (nothing registered), a pin for an `http://` server, another pin given later; pinning each other, messages both ways; `server.json` keeps the pin and the CA file |
 | `protocol-honest` | `Test/Protocol/Attacks.lean` | `Protocol.Concrete` (the core over OpenPGP): Alice to Bob and back, accepted with exactly the envelope composed; several contacts, empty and long messages; the wire message is a profile message carrying Alice's tagged signature; composing refuses an invalid envelope. Every test key meets the hypotheses of `Concrete.receive_compose` |
 | `protocol-attacks` | `Test/Protocol/Attacks.lean` | Each attack rejected by its check (§2.2), with the reason printed: tampering, truncation and garbage (1); the wrong recipient (1); an unknown sender, Mallory signing as Alice, a signed non-envelope (2); no chat tag, the tag only in the unhashed area, gpg's signed envelope (3); Mallory's key pinned under Alice's fingerprint (4); Bob forwarding Alice's message to Carol (5); replays in the same session, re-encrypted, and after saving and reloading the seen-set (6). Controls: new ids, and the same id from another sender, are accepted |
+| `model-symbolic` | `Test/Model/Symbolic.lean` | The same `Core.compose`/`Core.receive` at the symbolic instance (Stage 25): an honest message accepted as composed; as terms, each attack refused by its check: another session key on the body, sealed to Carol (1); an unknown sender, Mallory signing as Alice, a signed non-envelope (2); a signature made outside chat (3); Alice pinned to Mallory's key (4); forwarded to Carol (5); a replay, also with the seen-set read from a trace (6); another id accepted. The weakened receivers of `Model.Attacks` accept the two attack messages; the honest trace prints in paper notation |
 
 Proofs checked by `lake build` (not runtime tests): `Hex.decode_encode`, `Base64.decode_encode`,
 `BigEndian.decode_encode`, `BigEndian.decodeList_encodeList` and `BigEndian.encodeList_decodeList`.
@@ -238,6 +239,16 @@ cut rules and `analz_insert_cong`; the fake-message lemmas (`fake_parts_insert`,
 `fake_analz_insert`, `synth_analz_insert_eq`, and no new key, nonce, signature or ciphertext); and
 `keysFor_synth`, `keysFor_parts_insert`. Its examples compute what an attacker learns from a chat
 message.
+
+Stage 25 instantiates the protocol core symbolically and defines the traces (`Model/Symbolic.lean`,
+`Model/Trace.lean`): `Sym.correct` (so `Core.receive_compose` applies), `Sym.compose_eq` and
+`Sym.receive_eq_ok` (what `Core.receive` accepts, as terms), `honest_run_possible` (non-vacuity),
+`parts_spies_subset_used` (fresh values are unseen). `Model/Attacks.lean` proves the two attacks
+against weakened copies of `Core.receive`: `forwarding_attack` (no check 5) and
+`cross_context_attack` (no check 3, the `oracle` rule supplying the signature), each with an
+explicit trace, and shows by `rfl` that the real `Core.receive` refuses both messages. To look at a
+trace: `#eval LeanChat.Model.honestTrace` (in an editor, or `lake env lean` on a file importing
+`LeanChat.Model.Trace`).
 
 The test vectors for RFC 7748, RFC 8032 and RFC 3394 are in `Test/Vectors/RfcData.lean` and
 `Test/Vectors/KeyWrapData.lean`. They were extracted mechanically from the RFC texts rather than typed in.

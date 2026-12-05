@@ -1,0 +1,80 @@
+import LeanChat.Model.Attacks
+import Test.Framework
+
+/-!
+The protocol core at the symbolic instance (Stage 25), run: the same `Core.compose` and
+`Core.receive` as the client, on Dolev–Yao terms.
+
+`model-symbolic`: an honest message is accepted as composed; each attack of the S14 suite, built
+as a term, is rejected by the check that `docs/PLAN.md` §2.2 assigns to it; the two weakened
+receivers of `Model.Attacks` accept the attack messages the real one refuses; the honest trace
+prints in the notation of the papers.
+-/
+
+namespace LeanChat.Test.Model.Symbolic
+open LeanChat LeanChat.Test LeanChat.Protocol LeanChat.Model LeanChat.Model.Sym
+open LeanChat.Model.Attacks (alice bob carol)
+
+def mallory : Agent := .user 4
+
+/-- Which check of §2.2 refused, or `none` if accepted. -/
+def refusedBy : Except Rejection Env → Option Nat
+  | .ok _ => none
+  | .error r => some r.check
+
+def accepted : Except Rejection Env → Option Env
+  | .ok e => some e
+  | .error _ => none
+
+def suite : Suite := .mk "model-symbolic" do
+  let env : Env := ⟨alice, bob, 1, 0, 1⟩
+  let sig := chatSig alice (encodeEnv env)
+  let msg := sealed bob 1 sig
+  let none' : Agent → Nat → Bool := fun _ _ => false
+  let recv (me : Agent) (contacts : Agent → Option Agent) (seen : Agent → Nat → Bool) (x : Msg) :=
+    Core.receive Symbolic me contacts seen x
+  -- Honest run.
+  checkEq "compose gives the sealed chat signature"
+    (match Core.compose Symbolic alice bob 1 0 1 1 with | .ok x => some x | .error _ => none) (some msg)
+  checkEq "honest: accepted as composed" (accepted (recv bob some none' msg)) (some env)
+  -- Attacks, each refused by its check.
+  checkEq "tampered (another session key on the body): check 1"
+    (refusedBy (recv bob some none' ⦃.crypt (.pubEK bob) (.key (.sess 1)), .crypt (.sess 2) sig⦄))
+    (some 1)
+  checkEq "sealed to Carol, read by Bob: check 1" (refusedBy (recv bob some none' (sealed carol 1 sig)))
+    (some 1)
+  checkEq "forwarded (Alice→Bob re-sealed to Carol): check 5"
+    (refusedBy (recv carol some none' (sealed carol 1 sig))) (some 5)
+  checkEq "unknown sender: check 2"
+    (refusedBy (recv bob (fun a => if a = alice then none else some a) none' msg)) (some 2)
+  checkEq "Mallory signs an envelope naming Alice: check 2"
+    (refusedBy (recv bob some none' (sealed bob 1 (chatSig mallory (encodeEnv env))))) (some 2)
+  checkEq "Alice's fingerprint pinned to Mallory's key: check 4"
+    (refusedBy (recv bob (fun a => if a = alice then some mallory else some a) none'
+      (sealed bob 1 (chatSig mallory (encodeEnv env))))) (some 4)
+  checkEq "signed, not an envelope: check 2"
+    (refusedBy (recv bob some none' (sealed bob 1 (chatSig alice (.text 1))))) (some 2)
+  checkEq "signed outside chat (tag other 0): check 3"
+    (refusedBy (recv bob some none' (sealed bob 1 (.sign alice ⦃.tag (.other 0), encodeEnv env⦄))))
+    (some 3)
+  checkEq "replay: check 6"
+    (refusedBy (recv bob some (fun a n => a == alice && n == 1) msg)) (some 6)
+  checkEq "replay, seen-set read from a trace: check 6"
+    (refusedBy (recv bob some (seenIn honestTrace bob) msg)) (some 6)
+  checkEq "another id from the same sender is new"
+    (accepted (recv bob some (seenIn honestTrace bob) (sealed bob 2 (chatSig alice
+      (encodeEnv ⟨alice, bob, 2, 0, 3⟩))))) (some ⟨alice, bob, 2, 0, 3⟩)
+  -- The weakened receivers accept what the real one refuses.
+  checkEq "without check 5, the forwarded message is accepted"
+    (match Attacks.receiveNoCheck5 Symbolic carol some none' Attacks.fwdMsg with
+     | .ok e => some e | .error _ => none) (some Attacks.fwdEnv)
+  checkEq "without check 3, the signature made outside chat is accepted"
+    (match Attacks.receiveNoCheck3 Symbolic bob some none' Attacks.ccMsg with
+     | .ok e => some e | .error _ => none) (some Attacks.ccEnv)
+  -- The honest trace, printed.
+  let shown := toString honestTrace
+  check "the honest trace prints in paper notation"
+    ((shown.splitOn "crypt (pubEK (user 2)) (key (sess 1))").length > 1 &&
+     (shown.splitOn "delivered (user 2) (user 1) id 1").length > 1) shown
+
+end LeanChat.Test.Model.Symbolic
