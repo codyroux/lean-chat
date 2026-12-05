@@ -43,7 +43,8 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S24 Closure lemma library | ✅ done | `Model.ClosureLemmas`: `parts (synth H) = parts H ∪ synth H`, `analz (synth H) = analz H ∪ synth H`, `analz (synth G ∪ H) = analz (G ∪ H) ∪ synth G`, `synth ∘ analz` idempotent; a ciphertext under `analz` with its key extractable or not (`analz_insert_decrypt`, `analz_insert_crypt`, `analz_crypt_if`); absorption and cut rules, `analz_insert_cong`; fake messages teach nothing (`synth_analz_insert_eq`) and add no key, nonce, signature or ciphertext the attacker could not make; `keysFor_synth`, `keysFor_parts_insert`. Examples: what the attacker learns from a chat message, computed by the rewrite rules. Standard axioms only |
 | S25 Symbolic instance & trace semantics | ✅ done | `Model.Symbolic : Scheme` (envelopes as nested pairs, `sign A ⦃tag chat, p⦄`, sealing as `⦃crypt (pubEK B) (key (sess k)), crypt (sess k) s⦄`), correct for every pair of agents; `Sym.receive_eq_ok`: what `Core.receive` accepts, as terms. `Model.Trace`: events, `spies`, `used`, the seen-set read from the trace, and the rules `fake`, `gen`, `send` (runs `Core.compose`), `recv` (runs `Core.receive`), `oracle`. `honest_run_possible`; `#eval honestTrace`. `Model.Attacks`: forwarding without check 5 and cross-context replay without check 3, each an explicit trace; the real `Core.receive` refuses both. Texts made unguessable (the attacker invents its own with `gen`). Symbolic attack suite in `lake test`. Standard axioms only |
 | S26 Long-term key secrecy & regularity | ✅ done | `Model.KeySecrecy`, for runs with any receive function: no long-term key enters the traffic (`longTerm_parts_spies`), so an agent's private keys are seen, or learned, exactly when it is compromised (`priEK_parts_spies`, `priSK_analz_spies`, …); a chat signature by an honest agent anywhere in the traffic signs an envelope that agent sent as is (`chatSig_parts_spies`, `chatSig_encodeEnv_parts_spies`), and `oracle` signatures are never chat signatures; `sent_says`, `sent_honest`, `delivered_honest`; freshness: what an event contains is used from then on, so an id or a body belongs to at most one `sent` event (`sent_unique_nonce`, `sent_unique_text`). Standard axioms only |
-| S27 Session-key secrecy | next | |
+| S27 Session-key secrecy | ✅ done | `Model.SessionKeys`, for runs with any receive function: the session key of a message sent to an honest recipient is never learned (`sessKey_secret`, `sent_sessKey_secret`); to a compromised one it is (`sessKey_analz_of_bad`). Single-message lemmas (`analz_insert_sealed`, `analz_insert_sealed_open`, `analz_send_key`) and two invariants (`key_used_of_crypt`: no ciphertext under an unused key; `analz_insert_fresh`) compute each rule's effect on `analz` exactly, so Paulson's `analz_image_freshK` is not needed. `sent_suffix`: a `sent` event lies just below its message. Standard axioms only. |
+| S28 Confidentiality theorem | next | |
 
 ---
 
@@ -936,6 +937,30 @@ commands that show progress.
 - For `send A B` with `B ∉ bad`, `key (sess k) ∉ analz (spies evs)`. This is the analogue of Paulson's
   `analz_image_freshK` / session-key compromise argument, and it is the hardest proof in the project.
 - *Check:* proved. If it overruns, split it into "single-message lemma" and "trace induction".
+- *As built:*
+  - In `Model.SessionKeys`, for `Run rcv bad` with any receive function. It did not overrun: the
+    two halves are two sections of one file.
+  - **Single message.** `analz_insert_sealed`: sealed to a recipient whose private key the attacker
+    lacks, under a session key it lacks, a message teaches its two ciphertexts and nothing more.
+    `analz_insert_sealed_open`: with the recipient's private key, the attacker also gets the
+    session key and what the signed envelope gives. `analz_send_key` combines them for the message
+    of a `send`: the keys learned are the old ones, plus the session key exactly when the
+    recipient is in `bad`.
+  - **No `analz_image_freshK`.** Paulson needs it because his session keys travel under other
+    session keys. Here an honest message carries only its own fresh session key, and the attacker
+    sends only what it can build. So each rule's effect on `analz` is computed exactly, given two
+    invariants:
+    - `key_used_of_crypt`: no ciphertext in the traffic is under an unused key;
+    - so `analz_insert_fresh`: a value `gen` invents, or a fresh session key, opens nothing.
+  - **Naming the send.** The theorem's hypothesis is the trace's shape,
+    `says A B (sealed B k s) :: sent A B n time t :: evs₀ <:+ evs`, because only `send` produces a
+    `sent` event and `sent_suffix` shows its message lies just above it. A `says` event alone would
+    not do: when `spy ∉ bad`, the attacker's `says spy B …` looks like an honest message from
+    `spy`. `sent_sessKey_secret` is the form from a `sent` event.
+  - `sessKey_analz_of_bad`: a message to a compromised agent gives up its session key, so the
+    hypothesis `B ∉ bad` is needed.
+  - Text secrecy (S28) can use the same step lemmas; it does not need session-key secrecy as a
+    separate invariant.
 
 **S28 · Confidentiality theorem**
 - `confidentiality` (§6.3): text secrecy from session-key secrecy, plus "delivered only to B", from the

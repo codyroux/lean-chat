@@ -258,6 +258,14 @@ traffic signs an envelope it sent); `oracle_not_chatSig`; `sent_says`, `sent_hon
 `delivered_honest`; the freshness lemmas `used_of_says`, `used_of_sent`, `used_of_delivered`,
 `sent_unique_nonce`, `sent_unique_text`.
 
+Stage 27 (`Model/SessionKeys.lean`) proves session-key secrecy: `sessKey_secret` (the session key of
+a message sent to an honest recipient is never in `analz (spies evs)`) and its form from a `sent`
+event, `sent_sessKey_secret`; `sessKey_analz_of_bad` shows the hypothesis is needed. Along the way:
+`analz_insert_sealed`, `analz_insert_sealed_open` and `analz_send_key` (what one sealed message
+teaches); `key_used_of_crypt` (no ciphertext under an unused key) and `analz_insert_fresh`;
+`sent_suffix` (a `sent` event lies just below its message). `#print axioms` on each shows only
+`propext`, `Classical.choice` and `Quot.sound`.
+
 The test vectors for RFC 7748, RFC 8032 and RFC 3394 are in `Test/Vectors/RfcData.lean` and
 `Test/Vectors/KeyWrapData.lean`. They were extracted mechanically from the RFC texts rather than typed in.
 
