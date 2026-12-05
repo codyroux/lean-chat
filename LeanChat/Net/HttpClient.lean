@@ -2,6 +2,7 @@ import Std.Http
 import Std.Async
 import Lean.Data.Json
 import LeanChat.Net.Url
+import LeanChat.Net.Tls
 import LeanChat.Version
 
 /-!
@@ -18,8 +19,11 @@ network. Proved: whatever the server sends, the body kept in memory never exceed
 Every step has a time limit: looking up the host, connecting, and the exchange itself
 (`Config.timeoutMs`). Host names are resolved with the OS resolver; each address is tried in turn.
 
-`https://` is refused until TLS (Stage 21). The server is untrusted, so nothing here is relied on for
-security: responses are only data for the protocol to check.
+`https://` (Stage 21) runs the same exchange over a TLS connection (`Net.Tls`), which checks the server
+by `Config.tls`: a pin of its key, or CA certificates. There is no default: an `https://` request
+without either is refused, since lean-chat uses no system certificate store. TLS is defence in depth:
+the server is untrusted either way, so nothing here is relied on for security; responses are only
+data for the protocol to check.
 -/
 
 namespace LeanChat.Net
@@ -34,6 +38,8 @@ structure Config where
   /-- Largest response body accepted. -/
   maxResponseBytes : Nat := 16 * 1024 * 1024
   userAgent : String := s!"lean-chat/{LeanChat.version}"
+  /-- How to check an `https://` server. -/
+  tls : Option Tls.Trust := none
 
 structure Request where
   method : String := "GET"
@@ -232,13 +238,17 @@ def withTimeout {α : Type} (ms : Nat) (what : String) (act : Async α) : Async 
   | some a => pure a
   | none => throw (IO.userError s!"{what}: no answer within {ms} ms")
 
+/-- `recvWithin` for any source of received bytes. -/
+def recvWithinFrom (sel : Selector (Option ByteArray)) (ms : Nat) : Async (Option (Option ByteArray)) := do
+  Selectable.one #[
+    .case sel (fun d => pure (some d)),
+    .case (← Selector.sleep (Std.Time.Millisecond.Offset.ofNat ms)) (fun _ => pure none)]
+
 /-- Read from `sock`, waiting at most `ms`: `none` if the time is up, and then the read is cancelled.
     (A read left pending on a server that never answers would never finish, and would keep the
     socket, and the process, alive.) -/
-def recvWithin (sock : TCP.Socket.Client) (ms : Nat) : Async (Option (Option ByteArray)) := do
-  Selectable.one #[
-    .case (sock.recvSelector 65536) (fun d => pure (some d)),
-    .case (← Selector.sleep (Std.Time.Millisecond.Offset.ofNat ms)) (fun _ => pure none)]
+def recvWithin (sock : TCP.Socket.Client) (ms : Nat) : Async (Option (Option ByteArray)) :=
+  recvWithinFrom (sock.recvSelector 65536) ms
 
 /-- The addresses of `host`: an IPv4 literal as is, a name through the OS resolver. -/
 def resolve (cfg : Config) (host : String) (port : UInt16) : Async (Array Std.Net.SocketAddress) := do
@@ -264,10 +274,35 @@ def connectAny (cfg : Config) (url : Url) (addrs : Array Std.Net.SocketAddress) 
       lastError := s!"cannot connect to {shown}: {e}"
   throw (IO.userError lastError)
 
+/-- Read the response from `sel` (the received bytes; `none` or empty: the end of the stream) until
+    the exchange is complete, by `deadline`. `atEnd` explains an end of stream, if it was a failure. -/
+def readResponse (cfg : Config) (url : Url) (x : Exchange) (sel : Selector (Option ByteArray))
+    (deadline : Nat) (atEnd : Async (Option String)) : Async Response := do
+  let mut x := x
+  repeat
+    let ms := deadline - (← IO.monoMsNow)
+    if ms = 0 then throw (IO.userError s!"{url}: no complete answer within {cfg.timeoutMs} ms")
+    let eof ← match ← recvWithinFrom sel ms with
+      | none => throw (IO.userError s!"{url}: no answer within {cfg.timeoutMs} ms")
+      | some (some data) =>
+        if data.isEmpty then pure true else
+          x := x.feed data false
+          pure false
+      | some none => pure true
+    if eof then
+      if let some why := ← atEnd then throw (IO.userError s!"{url}: {why}")
+      x := x.feed .empty true
+    if let some e := x.error then throw (IO.userError s!"{url}: {e}")
+    if let some r := x.response? then return r
+  throw (IO.userError s!"{url}: no response")
+
 /-- Send a request and read the whole response. Statuses other than 2xx are not errors here. -/
 def request (cfg : Config) (req : Request) : IO Response := do
-  if req.url.https then
-    throw (IO.userError "https:// is not supported yet (TLS comes in Stage 21); use http://")
+  let trust ← if req.url.https then
+      match cfg.tls with
+      | some t => pure (some t)
+      | none => throw (IO.userError s!"{req.url}: an https:// server needs its key's pin (--server-pin) or CA certificates (--server-ca)")
+    else pure none
   let (x, bytes) ← match Exchange.start cfg req with
     | .ok r => pure r
     | .error e => throw (IO.userError e)
@@ -275,19 +310,20 @@ def request (cfg : Config) (req : Request) : IO Response := do
     let addrs ← resolve cfg req.url.host req.url.port
     let sock ← connectAny cfg req.url addrs
     let deadline := (← IO.monoMsNow) + cfg.timeoutMs
-    let remaining : IO Nat := do return deadline - (← IO.monoMsNow)
-    sock.send bytes
-    let mut x := x
-    repeat
-      let ms ← remaining
-      if ms = 0 then throw (IO.userError s!"{req.url}: no complete answer within {cfg.timeoutMs} ms")
-      match ← recvWithin sock ms with
-      | none => throw (IO.userError s!"{req.url}: no answer within {cfg.timeoutMs} ms")
-      | some (some data) => x := if data.isEmpty then x.feed .empty true else x.feed data false
-      | some none => x := x.feed .empty true
-      if let some e := x.error then throw (IO.userError s!"{req.url}: {e}")
-      if let some r := x.response? then return r
-    throw (IO.userError s!"{req.url}: no response")
+    match trust with
+    | none =>
+      sock.send bytes
+      readResponse cfg req.url x (sock.recvSelector 65536) deadline (pure none)
+    | some t =>
+      let conn ← Tls.connectOver sock req.url.host t
+      try
+        conn.send bytes
+        -- At the end of the stream, the pump has stopped: if TLS failed, say why.
+        readResponse cfg req.url x conn.incoming.recvSelector deadline (do
+          return (← conn.wait).failure.map (s!"TLS: {·}"))
+      finally
+        conn.close
+        discard conn.wait
 
 /-! ## JSON -/
 

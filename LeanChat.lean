@@ -101,6 +101,7 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
   its limit); `LeanChat.Client.Remote` — typed calls to the server's API; `LeanChat.Client.Online` — the
   online commands: `register`, `contact fetch` (the key-binding step), `send`, `inbox`.
 * `LeanChat.Net.Tls` — TLS on BearSSL's engine (`Trust.FFI.tls*`): PEM certificates and EC keys read in
-  Lean, a pump task per connection, a `Std.Http.Transport`, and the HTTPS server `Tls.serve`.
+  Lean, a pump task per connection, a `Std.Http.Transport`, the HTTPS server `Tls.serve`, and the
+  client's checks of the server: pins (`sha256//…`, checked before any data) or trust anchors.
 * `LeanChat.Dev` — `lean-chat dev` developer tools.
 -/

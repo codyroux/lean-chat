@@ -39,6 +39,10 @@ structure Opts where
   fingerprint : Option String := none
   importFile : Option String := none
   server : Option String := none
+  /-- The pin(s) of an `https://` server's key (`sha256//BASE64`). -/
+  serverPin : Option String := none
+  /-- A file of CA certificates for an `https://` server. -/
+  serverCa : Option String := none
   positional : List String := []
 
 /-- Parse options; `-` alone is a positional argument (standard input). -/
@@ -58,6 +62,8 @@ def parseOpts : List String → Except String Opts
     | "--fingerprint" => withValue fun o v => { o with fingerprint := some v }
     | "--import" => withValue fun o v => { o with importFile := some v }
     | "--server" => withValue fun o v => { o with server := some v }
+    | "--server-pin" => withValue fun o v => { o with serverPin := some v }
+    | "--server-ca" => withValue fun o v => { o with serverCa := some v }
     | _ =>
       if a.startsWith "-" && a != "-" then .error s!"unknown option {a}"
       else do

@@ -14,6 +14,11 @@ lean-chat inbox [--server URL]                fetch, check and show new messages
 `register` remembers the server in the profile (`server.json`); the other commands use it unless
 `--server` is given.
 
+**HTTPS** (Stage 21). An `https://` server needs `--server-pin` (the SHA-256 pin of its key, which
+its operator gives out; `lean-chat-server` prints it at startup) or `--server-ca FILE` (CA
+certificates). `register` saves them with the server, so the other commands use them too. TLS is
+defence in depth: it hides metadata from onlookers, but nothing below depends on it.
+
 The server is untrusted (D3), so nothing it says is believed without a check:
 * **Keys** (`contact fetch`): the key the server sends for a name is pinned only once its lean-chat
   fingerprint matches the one the user got from the contact out of band: given with `--fingerprint`,
@@ -51,11 +56,16 @@ structure ServerConfig where
   server : Option String := none
   /-- The name registered there. -/
   name : Option String := none
+  /-- The pin(s) of the server's TLS key (`https://` only). -/
+  pin : Option String := none
+  /-- A file of CA certificates for the server (`https://` only), as an absolute path. -/
+  ca : Option String := none
   cursors : List Cursor := []
   deriving Repr, DecidableEq
 
 def ServerConfig.toJson (c : ServerConfig) : Lean.Json :=
   Lean.Json.mkObj [("version", 1), ("server", Lean.toJson c.server), ("name", Lean.toJson c.name),
+    ("pin", Lean.toJson c.pin), ("ca", Lean.toJson c.ca),
     ("cursors", Lean.Json.arr (c.cursors.map fun k =>
       Lean.Json.mkObj [("server", k.server), ("mailbox", k.mailbox), ("after", k.after)]).toArray)]
 
@@ -64,11 +74,18 @@ def ServerConfig.fromJson? (j : Lean.Json) : Except String ServerConfig := do
   unless v == 1 do throw s!"unknown version {v}"
   let server ← j.getObjValAs? (Option String) "server"
   let name ← j.getObjValAs? (Option String) "name"
+  -- Added in Stage 21; absent from older files.
+  let opt (k : String) : Except String (Option String) :=
+    match j.getObjVal? k with
+    | .ok v => Lean.fromJson? v
+    | .error _ => pure none
+  let pin ← opt "pin"
+  let ca ← opt "ca"
   let items ← j.getObjValAs? (Array Lean.Json) "cursors"
   let cursors ← items.toList.mapM fun k => do
     return ({ server := ← k.getObjValAs? String "server", mailbox := ← k.getObjValAs? String "mailbox",
               after := ← k.getObjValAs? Nat "after" } : Cursor)
-  return { server, name, cursors }
+  return { server, name, pin, ca, cursors }
 
 def ServerConfig.parse (text : String) : Except String ServerConfig := do
   ServerConfig.fromJson? (← Lean.Json.parse text)
@@ -162,16 +179,40 @@ def receiveNew (p : Profile) (srv : Remote.Server) (report : Fetched → IO Unit
 
 namespace Commands
 
-/-- The server: `--server`, else the one the profile registered with. -/
-def resolveServer (o : Opts) (p : Profile) : IO Remote.Server := do
-  let some url := o.server <|> (← p.loadServerConfig).server
+/-- A server, and how its TLS key is checked (as given, to be saved by `register`). -/
+structure Resolved where
+  srv : Remote.Server
+  pin : Option String
+  ca : Option String
+
+/-- The server: `--server`, else the one the profile registered with; for `https://`, checked by
+    `--server-pin` or `--server-ca`, else by what was saved with that server. -/
+def resolve (o : Opts) (p : Profile) : IO Resolved := do
+  let cfg ← p.loadServerConfig
+  let some url := o.server <|> cfg.server
     | throw (IO.userError "no server: give --server URL (or register first: lean-chat register NAME --server URL)")
-  orFail "the server URL" (Remote.Server.parse url)
+  let srv ← orFail "the server URL" (Remote.Server.parse url)
+  let saved := cfg.server == some (toString srv.url)
+  let given := o.serverPin.isSome || o.serverCa.isSome
+  let (pin, ca) := if given then (o.serverPin, o.serverCa)
+    else if saved then (cfg.pin, cfg.ca) else (none, none)
+  let ca ← match ca with
+    | some f => pure (some (← IO.FS.realPath f).toString)
+    | none => pure none
+  if !srv.url.https && given then
+    throw (IO.userError "--server-pin and --server-ca are for https:// servers")
+  let trust ← Net.Tls.trustOf pin ca
+  if srv.url.https && trust.isNone then
+    throw (IO.userError s!"{srv.url} is an https:// server: give the pin of its key (--server-pin 'sha256//…', from its operator) or its CA certificates (--server-ca FILE)")
+  return { srv := { srv with http := { srv.http with tls := trust } }, pin, ca }
+
+def resolveServer (o : Opts) (p : Profile) : IO Remote.Server := return (← resolve o p).srv
 
 /-! ## `register` -/
 
 def registerUsage : String :=
-  "usage: lean-chat register NAME [--server URL]   (the server is remembered for the other commands)"
+  "usage: lean-chat register NAME [--server URL] [--server-pin PIN | --server-ca FILE]\n" ++
+  "       (the server, and how its TLS key is checked, are remembered for the other commands)"
 
 def «register» (args : List String) : IO UInt32 :=
   command "register" registerUsage args fun o p => do
@@ -180,7 +221,8 @@ def «register» (args : List String) : IO UInt32 :=
       throw (IO.userError s!"invalid name '{name}' (letters, digits, '.', '_', '-'; at most 64)")
     let me ← p.loadSecret
     checkOwnKey me
-    let srv ← resolveServer o p
+    let r ← resolve o p
+    let srv := r.srv
     let fpr := fingerprint me.pub
     match ← Remote.lookup srv name with
     | some u =>
@@ -193,7 +235,8 @@ def «register» (args : List String) : IO UInt32 :=
         throw (IO.userError s!"the server reported the fingerprint {reported} for this profile's key, which has {hexOf fpr}: it is misbehaving")
       IO.println s!"registered '{name}' on {srv.url}"
     p.withLock do
-      p.saveServerConfig { (← p.loadServerConfig) with server := some (toString srv.url), name := some name }
+      p.saveServerConfig { (← p.loadServerConfig) with server := some (toString srv.url), name := some name,
+                                                       pin := r.pin, ca := r.ca }
     IO.println "Your lean-chat fingerprint (give it to your contacts over a channel you trust):"
     IO.println s!"      {showFingerprint fpr}"
     IO.println s!"They add you with: lean-chat contact fetch {name} --fingerprint '<this fingerprint>'"

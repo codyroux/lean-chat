@@ -141,6 +141,8 @@ def runForever (config : Config) : IO Unit := do
     let (server, addr) ← h.serve
     let out ← IO.getStdout
     out.putStrLn s!"lean-chat-server listening on {config.scheme}://{addr}"
+    if let some creds := config.tls then
+      out.putStrLn s!"TLS key pin (clients use: --server-pin '{creds.pin}')"
     if config.log then
       out.putStrLn (if h.loadNote.isEmpty then "no --data: the state is kept in memory only" else h.loadNote)
     out.flush

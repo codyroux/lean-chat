@@ -109,6 +109,7 @@ def allSuites : List Suite := [
   LeanChat.Test.Net.HttpClient.tcpSuite,
   LeanChat.Test.Net.HttpClient.processSuite,
   LeanChat.Test.Net.Tls.credentialsSuite,
+  LeanChat.Test.Net.Tls.pinsSuite,
   LeanChat.Test.Net.Tls.engineSuite,
   LeanChat.Test.Net.Tls.serverSuite,
   LeanChat.Test.Net.Tls.processSuite,
@@ -116,6 +117,7 @@ def allSuites : List Suite := [
   LeanChat.Test.Client.Online.processSuite,
   LeanChat.Test.E2E.honestSuite,
   LeanChat.Test.E2E.evilSuite,
+  LeanChat.Test.E2E.httpsSuite,
   LeanChat.Test.Unit.Packet.mpiSuite
 ]
 

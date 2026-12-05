@@ -52,8 +52,7 @@ hash was checked (above and in the script), run it, and review the diff of `c/ve
   -DBR_SSE2=0 -DBR_RDRAND=0 -DBR_POWER8=0 -DBR_USE_URANDOM=0 -DBR_USE_WIN32_RAND=0 -DBR_USE_UNIX_TIME=0
   -DBR_USE_WIN32_TIME=0`). Randomness comes from the OS CSPRNG through `c/shim/lc_random.c` (the TLS
   engine is seeded with 32 bytes from it per connection), and time is always passed in explicitly
-  (the TLS code uses no certificate check that needs the time: the server checks none, the client
-  pins a key).
+  (the TLS client's certificate check with trust anchors is given the date by Lean).
 - **Excluded BearSSL files:** eight files include compiler intrinsic headers even when their feature is
   off. Lean's clang doesn't ship those headers, so the files are left out and replaced by
   `c/shim/bearssl_portable.c`, which contains exactly what they compile to with the feature off.
@@ -73,5 +72,5 @@ hash was checked (above and in the script), run it, and review the diff of `c/ve
 |---|---|
 | `lc_crypto.c` | The binding functions declared in `LeanChat/Trust/FFI.lean`: one function per primitive, with no parsing and no state. Input lengths are checked in C as well |
 | `lc_random.c` | OS randomness: `BCryptGenRandom` (Windows), `getrandom` (Linux), `getentropy` (macOS). Declared locally because the build is freestanding |
-| `lc_tls.c` | The TLS bindings (Stage 20): BearSSL's SSL engine (server with an EC key; client pinned to one EC key), its buffer calls, and its memory: one structure per connection inside a Lean `ByteArray` held by an external object, wiped when freed. The only stateful C; it parses nothing itself (BearSSL's engine parses the TLS traffic) |
+| `lc_tls.c` | The TLS bindings (Stages 20, 21): BearSSL's SSL engine (server with an EC key; client checking the server with `x509_minimal` and trust anchors, or capturing the server's key for Lean to check against a pin, through a small X.509 class over `br_x509_decoder`), its buffer calls, and its memory: one structure per connection inside a Lean `ByteArray` held by an external object, wiped when freed. The only stateful C; it parses nothing itself (BearSSL's engine parses the TLS traffic) |
 | `bearssl_portable.c` | Replacements for the excluded BearSSL files (see above) |

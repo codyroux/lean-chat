@@ -250,7 +250,7 @@ def tcpSuite : Suite := .mk "http-client-tcp" do
   let r ← try discard (request quick { url := loopback 1 }); pure "" catch e => pure (toString e)
   check "nothing listening: cannot connect" (contains r "cannot connect") r
   let r ← try discard (request quick { url := { loopback 1 with https := true } }); pure "" catch e => pure (toString e)
-  check "https://: refused until Stage 21" (contains r "not supported yet") r
+  check "https:// without a pin or CA certificates: refused before connecting" (contains r "needs its key's pin") r
 
 def clientExe : System.FilePath :=
   ".lake" / "build" / "bin" / (if System.Platform.isWindows then "lean-chat.exe" else "lean-chat")

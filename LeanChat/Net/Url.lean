@@ -10,7 +10,7 @@ small, because these URLs come from the command line and the profile, not from t
 * only visible ASCII in the path and query, so no percent-decoding is ever needed;
 * the scheme and host are case-insensitive and stored in lower case.
 
-`https://` URLs parse, so profiles can hold them; the client refuses them until TLS (Stage 21).
+`https://` URLs are served over TLS (Stage 21), checked by a pin or CA certificates (`Net.Tls.Trust`).
 -/
 
 namespace LeanChat.Net

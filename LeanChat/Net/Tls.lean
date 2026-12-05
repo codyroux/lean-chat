@@ -2,6 +2,8 @@ import Std.Http
 import LeanChat.Trust.FFI
 import LeanChat.Crypto.Random
 import LeanChat.Util.Base64
+import LeanChat.Util.Hex
+import LeanChat.Crypto.Hash
 
 /-!
 # TLS: BearSSL's engine, driven from Lean sockets
@@ -281,28 +283,156 @@ def has (st flag : UInt32) : Bool := st &&& flag != 0
 def serverEngine (c : ServerCredentials) : IO TlsEngine := do
   tlsServerNew c.chain (if c.issuerRsa then 1 else 0) c.key.curve c.key.scalar (← Crypto.Random.bytes 32)
 
-/-- A client engine that accepts only the server key `pin`. -/
-def clientEngine (serverName : String) (pin : EcPublicKey) : IO TlsEngine := do
-  tlsClientNew serverName pin.curve pin.point (← Crypto.Random.bytes 32)
-
 /-- A BearSSL error code, in words. -/
 def errorText (code : UInt32) : String :=
   let names : List (UInt32 × String) := [
     (0, "none"), (3, "unsupported TLS version"), (4, "bad TLS version"), (7, "bad record MAC (data changed)"),
     (8, "no randomness"), (9, "unknown record type"), (10, "unexpected message"),
     (14, "bad handshake message"), (16, "no common cipher suite"), (24, "bad Finished message"),
-    (26, "unsupported algorithm"),
-    (27, "bad signature (from a client with a pinned key: the server's key is not the pinned one)"),
-    (31, "I/O error"), (62, "the certificate is not trusted"),
+    (26, "unsupported algorithm"), (27, "bad signature"), (31, "I/O error"),
+    (48, "the certificate's dates cannot be read"), (54, "the certificate has expired or is not yet valid"),
     (56, "the certificate is not for this server name"),
-    (54, "the certificate has expired")]
+    (62, "the certificate does not lead to a trusted CA certificate")]
   if code ≥ 512 then s!"sent fatal alert {code - 512}"
   else if code ≥ 256 then s!"the peer sent fatal alert {code - 256}"
   else match names.lookup code with
     | some n => s!"{n} (BearSSL error {code})"
     | none => s!"BearSSL error {code}"
 
+/-! ## The server's key, and pins -/
+
+/-- The server's public key, as the client engine received it (`tlsServerKey`). -/
+inductive ServerKey where
+  | ec (curve : UInt32) (point : ByteArray)
+  | rsa (n e : ByteArray)
+
+/-- Decode `tlsServerKey`'s encoding. -/
+def ServerKey.decode (b : ByteArray) : Option ServerKey :=
+  if b.size ≥ 3 && b.get! 0 == 2 then some (.ec (b.get! 1).toUInt32 (b.extract 2 b.size))
+  else if b.size ≥ 3 && b.get! 0 == 1 then
+    let nlen := (b.get! 1).toNat * 256 + (b.get! 2).toNat
+    if 3 + nlen < b.size then some (.rsa (b.extract 3 (3 + nlen)) (b.extract (3 + nlen) b.size)) else none
+  else none
+
+/-- `n` in big-endian bytes, without leading zeros (at least one byte). -/
+def beBytes (n : Nat) : List UInt8 :=
+  if _h : n < 256 then [n.toUInt8] else beBytes (n / 256) ++ [(n % 256).toUInt8]
+termination_by n
+decreasing_by omega
+
+/-- A DER element: tag, length (definite, minimal), contents. -/
+def derEncode (tag : UInt8) (body : ByteArray) : ByteArray :=
+  let len := if body.size < 0x80 then [body.size.toUInt8]
+    else let l := beBytes body.size; (0x80 + l.length).toUInt8 :: l
+  bytes (tag :: len) ++ body
+
+/-- An unsigned big-endian integer as a DER INTEGER: no leading zeros, and a zero byte first if the
+    top bit is set. -/
+def derUInt (b : ByteArray) : ByteArray :=
+  let l := b.toList.dropWhile (· == 0)
+  let l := if l.isEmpty then [0] else l
+  derEncode tagInt (bytes (if l.head! ≥ 0x80 then 0 :: l else l))
+
+def oidOfCurve : UInt32 → Option ByteArray
+  | 23 => some (bytes [0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07])
+  | 24 => some (bytes [0x2B, 0x81, 0x04, 0x00, 0x22])
+  | 25 => some (bytes [0x2B, 0x81, 0x04, 0x00, 0x23])
+  | _ => none
+
+/-- The key's standard DER `SubjectPublicKeyInfo`, as certificates carry it (RFC 5480 for EC keys,
+    RFC 8017 for RSA keys). DER is canonical, so this is byte for byte the certificate's. -/
+def ServerKey.spki : ServerKey → Except String ByteArray
+  | .ec curve point => do
+    let some oid := oidOfCurve curve | throw s!"unsupported elliptic curve {curve}"
+    return derEncode tagSeq (derEncode tagSeq (derEncode tagOid oidEcPublicKey ++ derEncode tagOid oid) ++
+      derEncode tagBits (bytes [0] ++ point))
+  | .rsa n e =>
+    return derEncode tagSeq (derEncode tagSeq (derEncode tagOid oidRsaEncryption ++ bytes [0x05, 0x00]) ++
+      derEncode tagBits (bytes [0] ++ derEncode tagSeq (derUInt n ++ derUInt e)))
+
+/-- A certificate's `SubjectPublicKeyInfo`, as it is in the certificate. -/
+def certSpki (der : ByteArray) : Except String ByteArray := do
+  let (tbs, _) ← certParts der
+  let fields := if tbs.head?.map (·.tag) == some 0xA0 then tbs.drop 1 else tbs
+  let some spki := fields[5]? | throw "certificate: no public key"
+  unless spki.tag == tagSeq do throw "certificate: malformed public key"
+  return derEncode spki.tag spki.body
+
+/-- A pin: the SHA-256 of a key's `SubjectPublicKeyInfo`, as curl's `--pinnedpubkey` (and HPKP)
+    use. It is the same for every certificate that carries the key. -/
+def pinOfSpki (spki : ByteArray) : ByteArray := Crypto.Hash.sha256 spki
+
+/-- The pin of the key in a certificate (DER). -/
+def certPin (der : ByteArray) : Except String ByteArray := pinOfSpki <$> certSpki der
+
+/-- A pin as text: `sha256//` and the hash in base64 (curl's format). -/
+def showPin (h : ByteArray) : String := "sha256//" ++ Base64.encode h
+
+/-- Pins as text: `sha256//BASE64` or 64 hex digits; several separated by `;` (a key and its
+    replacement, during a change of key). -/
+def parsePins (s : String) : Except String (List ByteArray) := do
+  let parts := ((s.splitOn ";").map (·.trimAscii.toString)).filter (!·.isEmpty)
+  if parts.isEmpty then throw "no pin given"
+  parts.mapM fun p => do
+    let h ← if p.startsWith "sha256//" then
+        match Base64.decode (p.drop 8).toString with
+        | some h => pure h
+        | none => throw s!"not a pin (sha256// then base64): {p}"
+      else match Hex.decode p with
+        | some h => pure h
+        | none => throw s!"not a pin (sha256//BASE64, or 64 hex digits): {p}"
+    unless h.size == 32 do throw s!"not a SHA-256 pin (32 bytes): {p}"
+    return h
+
+/-- How a client checks the server. -/
+inductive Trust where
+  /-- The SHA-256 of the server key's `SubjectPublicKeyInfo` must be one of these. -/
+  | pins (hashes : List ByteArray)
+  /-- The server's certificate chain must lead to one of these certificates (DER), be valid now,
+      and name the server. -/
+  | anchors (certs : Array ByteArray)
+
+/-- BearSSL's date: days since 1 January of year 0 (Gregorian), and seconds since midnight, for a
+    time in seconds since 1970. -/
+def x509Time (unix : Nat) : UInt32 × UInt32 := ((unix / 86400 + 719528).toUInt32, (unix % 86400).toUInt32)
+
+/-- The current time, in seconds since 1970. -/
+def unixNow : IO Nat := do return (← Std.Time.Timestamp.now).toSecondsSinceUnixEpoch.val.toNat
+
+/-- A client engine for `trust`. `now`: the time for certificate dates (seconds since 1970). -/
+def clientEngine (serverName : String) (trust : Trust) (now : Nat) : IO TlsEngine := do
+  let anchors := match trust with
+    | .anchors a => a
+    | .pins _ => #[]
+  let (days, secs) := x509Time now
+  tlsClientNew serverName anchors days secs (← Crypto.Random.bytes 32)
+
+/-- The check made once the handshake is done, before any data is sent or accepted. With pins, the
+    engine has accepted the server's key, and this is where it is checked; with anchors, the engine
+    checked the chain during the handshake. -/
+def Trust.verify (t : Trust) (e : TlsEngine) : IO (Except String Unit) := do
+  match t with
+  | .anchors _ => return .ok ()
+  | .pins hs =>
+    let some key := ServerKey.decode (← tlsServerKey e) | return .error "the server sent no usable key"
+    match key.spki with
+    | .error err => return .error s!"the server's key: {err}"
+    | .ok spki =>
+      let h := pinOfSpki spki
+      if hs.any (· == h) then return .ok ()
+      return .error s!"the server's key is not the pinned one (its pin is {showPin h})"
+
 /-! ## A connection -/
+
+/-- How a connection ended. -/
+structure Ended where
+  /-- The engine's error code (0: none). -/
+  code : UInt32
+  /-- Why the connection failed, if it did: a TLS error, or the server failing the client's check. -/
+  failure : Option String
+  /-- How it stopped. -/
+  how : String
+  deriving Inhabited
 
 /-- One TLS connection, driven by its pump task. -/
 structure Conn where
@@ -310,22 +440,27 @@ structure Conn where
   incoming : Std.CloseableChannel ByteArray
   /-- Plaintext to send to the peer; close it to end the connection. -/
   outgoing : Std.CloseableChannel ByteArray
-  /-- Resolved when the pump stops: the engine's error code (0: none) and how it stopped. -/
-  finished : IO.Promise (UInt32 × String)
+  /-- Resolved when the pump stops. -/
+  finished : IO.Promise Ended
 
 inductive PumpEvent where
   | net (d : Option ByteArray)
   | app (d : Option ByteArray)
   | timeout
 
-/-- Move bytes between `e`, `sock` and the channels of `c` until the connection ends. -/
-def pump (e : TlsEngine) (sock : Socket.Client) (c : Conn) (closeWaitMs : Nat) : Async Unit := do
+/-- Move bytes between `e`, `sock` and the channels of `c` until the connection ends. `verify` runs
+    once, when the handshake is done and before any plaintext moves; if it fails, the connection is
+    dropped. -/
+def pump (e : TlsEngine) (sock : Socket.Client) (c : Conn) (closeWaitMs : Nat)
+    (verify : TlsEngine → IO (Except String Unit)) : Async Unit := do
   let mut raw : ByteArray := .empty
   let mut rawOff := 0
   let mut out : ByteArray := .empty
   let mut outOff := 0
   let mut appClosed := false
   let mut closing := false
+  let mut verified := false
+  let mut failure : Option String := none
   let mut deadline : Option Nat := none
   let mut why := "the engine closed"
   try
@@ -337,6 +472,13 @@ def pump (e : TlsEngine) (sock : Socket.Client) (c : Conn) (closeWaitMs : Nat) :
         recs ← tlsTakeRecords e
       let st ← tlsState e
       if has st stClosed then break
+      if !verified && (has st stSendApp || has st stRecvApp) then
+        match ← verify e with
+        | .ok () => verified := true
+        | .error msg =>
+          failure := some msg
+          why := "the server failed the check"
+          break
       if has st stRecvApp then
         discard <| c.incoming.trySend (← tlsTakeApp e)
         continue
@@ -395,13 +537,16 @@ def pump (e : TlsEngine) (sock : Socket.Client) (c : Conn) (closeWaitMs : Nat) :
     why := s!"socket error: {err}"
   discard <| (c.incoming.close).toBaseIO
   try sock.shutdown catch _ => pure ()
-  c.finished.resolve ((← tlsLastError e), why)
+  let code ← tlsLastError e
+  let reason := failure <|> (if code != 0 then some (errorText code) else none)
+  c.finished.resolve { code, failure := reason, how := why }
 
 /-- Start a connection over `sock` with the engine `e` (the pump runs in the background). -/
-def Conn.start (e : TlsEngine) (sock : Socket.Client) (closeWaitMs : Nat := 5000) : Async Conn := do
+def Conn.start (e : TlsEngine) (sock : Socket.Client) (closeWaitMs : Nat := 5000)
+    (verify : TlsEngine → IO (Except String Unit) := fun _ => pure (.ok ())) : Async Conn := do
   let c : Conn := { incoming := ← Std.CloseableChannel.new, outgoing := ← Std.CloseableChannel.new,
                     finished := ← IO.Promise.new }
-  background (pump e sock c closeWaitMs)
+  background (pump e sock c closeWaitMs verify)
   return c
 
 /-- Up to `expect` bytes of plaintext: waits for some, then takes what else is there. `none` once
@@ -425,11 +570,15 @@ def Conn.send (c : Conn) (data : ByteArray) : Async Unit := do
 def Conn.close (c : Conn) : IO Unit := do
   discard <| (c.outgoing.close).toBaseIO
 
-/-- Wait until the pump has stopped: the engine's error code (0: none) and how it stopped. -/
-def Conn.wait (c : Conn) : Async (UInt32 × String) := do
+/-- Wait until the pump has stopped. -/
+def Conn.wait (c : Conn) : Async Ended := do
   match ← await c.finished.result? with
   | some r => pure r
-  | none => pure (0, "dropped")
+  | none => pure { code := 0, failure := none, how := "dropped" }
+
+/-- How the connection ended, if it has. -/
+def Conn.ended? (c : Conn) : BaseIO (Option Ended) := do
+  if ← IO.hasFinished c.finished.result? then return c.finished.result?.get else return none
 
 instance : Std.Http.Transport Conn where
   recv c expect := c.recv expect
@@ -475,20 +624,48 @@ def serve {σ : Type} [Std.Http.Server.Handler σ] (addr : Net.SocketAddress) (h
             finally conn.close
             -- A TLS failure (a bad handshake, a changed record) ends the connection quietly;
             -- report it as a connection error.
-            let (code, _) ← conn.wait
-            if code != 0 then
-              Std.Http.Server.Handler.onFailure handler (IO.userError s!"TLS: {errorText code}")
+            if let some f := (← conn.wait).failure then
+              Std.Http.Server.Handler.onFailure handler (IO.userError s!"TLS: {f}")
           catch err =>
             Std.Http.Server.Handler.onFailure handler err)
       | none => break
   background (run srv.context)
   return srv
 
-/-- Connect to `addr` over TLS, accepting only the server key `pin`. `serverName` is sent as SNI. -/
-def connect (addr : Net.SocketAddress) (serverName : String) (pin : EcPublicKey) : Async Conn := do
+/-- A TLS client connection over `sock` (already connected), checking the server with `trust`.
+    `serverName` is sent as SNI and, with anchors, must be named by the certificate. -/
+def connectOver (sock : Socket.Client) (serverName : String) (trust : Trust) (closeWaitMs : Nat := 1000) :
+    Async Conn := do
+  Conn.start (← clientEngine serverName trust (← unixNow)) sock closeWaitMs trust.verify
+
+/-- Connect to `addr` over TLS, checking the server with `trust`. -/
+def connect (addr : Net.SocketAddress) (serverName : String) (trust : Trust) : Async Conn := do
   let sock ← Socket.Client.mk
   sock.connect addr
   sock.noDelay
-  Conn.start (← clientEngine serverName pin) sock
+  connectOver sock serverName trust
+
+/-- How to check a server, from the command line: `--server-pin` (pins as text) or `--server-ca` (a
+    file of PEM certificates, at most 8). `none` if neither is given. -/
+def trustOf (pin caFile : Option String) : IO (Option Trust) := do
+  match pin, caFile with
+  | some _, some _ => throw (IO.userError "give --server-pin or --server-ca, not both")
+  | some p, none =>
+    match parsePins p with
+    | .ok hs => return some (.pins hs)
+    | .error e => throw (IO.userError s!"--server-pin: {e}")
+  | none, some f =>
+    match parseCertificates (← IO.FS.readFile f) with
+    | .ok certs =>
+      if certs.size > 8 then throw (IO.userError s!"--server-ca {f}: at most 8 certificates")
+      return some (.anchors certs)
+    | .error e => throw (IO.userError s!"--server-ca {f}: {e}")
+  | none, none => return none
+
+/-- The pin of the server's own certificate (the first of its chain). -/
+def ServerCredentials.pin (c : ServerCredentials) : String :=
+  match certPin c.chain[0]! with
+  | .ok h => showPin h
+  | .error e => s!"(cannot compute the pin: {e})"
 
 end LeanChat.Net.Tls

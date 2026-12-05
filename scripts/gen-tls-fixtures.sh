@@ -9,6 +9,8 @@
 #                              certificate (a chain of two, with an RSA issuer)
 #   rsa-key.pem                an RSA key (refused: lean-chat serves EC keys only)
 #   key-encrypted.pem          key.pem encrypted with a passphrase (refused)
+#   *.pin                      openssl's pin (SHA-256 of the SubjectPublicKeyInfo, base64, as curl's
+#                              --pinnedpubkey) of cert, other-cert, p384-cert, and chain.pem's CA
 #
 # The certificates are valid for 100 years, so the tests do not expire. Needs the openssl command.
 set -euo pipefail
@@ -39,5 +41,15 @@ rm -f ./*.tmp ./*.srl
 
 openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out rsa-key.pem 2>/dev/null
 openssl pkcs8 -topk8 -in key.pem -v2 aes-256-cbc -passout pass:test -out key-encrypted.pem
+pin() {  # certificate file -> its pin, as curl --pinnedpubkey takes it
+  printf 'sha256//%s\n' "$(openssl x509 -in "$1" -pubkey -noout | openssl pkey -pubin -outform der |
+    openssl dgst -sha256 -binary | openssl base64)"
+}
+pin cert.pem > cert.pin
+pin other-cert.pem > other-cert.pin
+pin p384-cert.pem > p384-cert.pin
+awk '/END CERTIFICATE/{n++; if(n==1){next}} n>=1' chain.pem | sed -n '/BEGIN/,$p' > ca.tmp
+pin ca.tmp > chain-ca.pin
+rm -f ca.tmp
 echo "wrote $(pwd)"
 ls

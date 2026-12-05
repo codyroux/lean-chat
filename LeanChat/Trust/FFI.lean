@@ -27,7 +27,7 @@ Conventions (checked by review of `c/shim/`; see `docs/ASSUMPTIONS.md`):
 | `x25519` | `lc_x25519` | Monocypher 4.0.3 | RFC 7748 §5 |
 | `ed25519PublicKey`, `ed25519Sign`, `ed25519Verify` | `lc_ed25519_*` | Monocypher 4.0.3 (SHA-512 variant) | RFC 8032 §5.1 |
 | `randomBytes` | `lc_random_bytes` | the OS CSPRNG | `BCryptGenRandom` / `getrandom` / `getentropy` |
-| `tlsServerNew`, `tlsClientNew`, `tlsState`, `tlsLastError`, `tlsTakeRecords`, `tlsPutRecords`, `tlsTakeApp`, `tlsPutApp`, `tlsFlush`, `tlsClose` | `lc_tls_*` (`c/shim/lc_tls.c`) | BearSSL 0.6 SSL engine | TLS 1.2 (RFC 5246) |
+| `tlsServerNew`, `tlsClientNew`, `tlsServerKey`, `tlsState`, `tlsLastError`, `tlsTakeRecords`, `tlsPutRecords`, `tlsTakeApp`, `tlsPutApp`, `tlsFlush`, `tlsClose` | `lc_tls_*` (`c/shim/lc_tls.c`) | BearSSL 0.6 SSL engine | TLS 1.2 (RFC 5246) |
 
 **TLS** is the exception to "no state": a `TlsEngine` is a BearSSL engine, a state machine over buffers
 that never touches the network (`LeanChat.Net.Tls` moves the bytes). Its functions are `IO` actions,
@@ -145,14 +145,25 @@ opaque tlsServerNew (chain : @& Array ByteArray) (issuerRsa : UInt8) (curve : UI
   (seed : @& ByteArray) : IO TlsEngine
 
 /--
-A TLS 1.2 client engine that accepts exactly one server key: the EC public key `point` (uncompressed,
-on `curve`), whatever certificate carries it (`br_x509_knownkey_init_ec`; no other certificate check).
-`serverName` is sent as SNI unless empty (at most 255 bytes). `seed` as for `tlsServerNew`.
-C: `lc_tls_client_new`.
+A TLS 1.2 client engine. How it checks the server depends on `anchors`:
+* **Trust anchors** (`anchors` non-empty: CA certificates, DER, at most 8): BearSSL's `x509_minimal`
+  validates the server's chain up to one of them, at the date `days` (since 1 January of year 0,
+  Gregorian) and `seconds` (since midnight), and checks that the certificate names `serverName`.
+* **Capture** (`anchors` empty): the server's key is accepted, whatever certificate carries it, and
+  can be read with `tlsServerKey` once the handshake is done. **The caller must check it before
+  sending or accepting any data** (`LeanChat.Net.Tls` compares its hash with the pin).
+`serverName` is also sent as SNI unless empty (at most 255 bytes). `seed` as for `tlsServerNew`.
+Fails (IO error) if an anchor cannot be decoded. C: `lc_tls_client_new`.
 -/
 @[extern "lc_tls_client_new"]
-opaque tlsClientNew (serverName : @& String) (curve : UInt32) (point : @& ByteArray) (seed : @& ByteArray) :
-  IO TlsEngine
+opaque tlsClientNew (serverName : @& String) (anchors : @& Array ByteArray) (days seconds : UInt32)
+  (seed : @& ByteArray) : IO TlsEngine
+
+/-- The server's public key, as the client engine's certificate check passed it to the engine:
+    `[2, curve] ++ point` for EC, `[1, len(n) / 256, len(n) % 256] ++ n ++ e` for RSA; empty for a
+    server engine or before the check. C: `lc_tls_server_key`. -/
+@[extern "lc_tls_server_key"]
+opaque tlsServerKey (e : @& TlsEngine) : IO ByteArray
 
 /-- The engine's state flags (`br_ssl_engine_current_state`): 1 closed, 2 records to send, 4 ready for
     records, 8 ready for plaintext to send, 16 plaintext received. C: `lc_tls_state`. -/

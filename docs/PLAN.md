@@ -37,7 +37,8 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S18 Online chat (MVP) | ✅ done | **M3 reached:** `register`, `contact fetch` (pinned only with the fingerprint the contact gave: `--fingerprint`, or `yes` at a terminal), `send`, `inbox`; two profiles chat through `lean-chat-server`. Every fetched message goes through `Client.accept`: a re-delivered message is a replay, a non-contact's is rejected, losing the cursor shows nothing twice. Tested in process and as separate processes. Proof: the saved mailbox cursor is the one read back |
 | S19 Server hardening & automated end-to-end tests | ✅ done | `lean-chat-server serve --data DIR`: every change appended to a JSON-lines log before it is applied, replayed and compacted on start (a torn last line dropped, damage refused). One name per key and one key per name; messages only for registered keys; mailboxes capped (the newest kept). End-to-end suites with real processes: happy path, forwarding, a server restart, two `inbox` processes at once, and a test-only evil server (tampering, injection, replay in a session and after a client restart, a server that never advances). Proofs: the state is the replay of the log; a capped mailbox keeps the newest message |
 | S20 TLS: engine bindings + HTTPS server | ✅ done | BearSSL's SSL engine bound (`lc_tls.c`: server with an EC key, client pinned to one key; buffers in, buffers out); `Net.Tls` reads PEM certificate chains and EC keys (PKCS #8, SEC1) in Lean, drives the engine from `Std.Async` sockets with one pump task per connection, and is a `Std.Http.Transport`, so the unchanged server runs over it. `lean-chat-server serve --tls-cert --tls-key`; `scripts/gen-dev-cert.sh`. curl and OpenSSL connect (TLS 1.2, ECDHE-ECDSA-AES-GCM); a wrong pin, a changed record and a plain-HTTP client are refused. Outside the proofs by design |
-| S21 HTTPS client with pinning | next | |
+| S21 HTTPS client with pinning | ✅ done | **M4 reached:** chat over HTTPS. `--server-pin 'sha256//…'` (curl's `--pinnedpubkey` format: SHA-256 of the key's `SubjectPublicKeyInfo`; `lean-chat-server` prints its pin) or `--server-ca FILE` (BearSSL's chain validation, date and server name), saved by `register` in `server.json`. A pin is checked before any request byte is sent, against the key BearSSL used, re-encoded in Lean. `dev tls-pin`, `dev http-get --server-pin/--server-ca`. Pins match openssl's and curl's. A wrong pin, a wrong CA, another name, a date outside the validity, an `https://` server without pin or CA: refused |
+| S22 Interactive chat & polish | next | |
 
 ---
 
@@ -645,7 +646,7 @@ commands that show progress.
     `Exchange.feed_bounded`, the body held in memory never exceeds the limit, whatever the server sends.
   - `Net.Url`: `http://` and `https://` only, no user names, fragments or IPv6 literals, visible ASCII
     paths (no percent-decoding). A base path is allowed (`http://host/chat`) and prefixed to API paths.
-    `https://` URLs parse but are refused until S21.
+    `https://` URLs parse but are refused until S21 (which serves them over TLS).
   - `Client.Remote`: `health`, `register`, `lookup` (`none` on 404), `post`, `fetch`; a refusal is an
     error with the server's message and the status. Answers are only checked for shape: the client
     checks keys and messages itself (S18).
@@ -757,6 +758,27 @@ commands that show progress.
   `--server-pin <sha256>`, or with trust anchors loaded from a PEM file.
 - *Demo:* the S18 scenario over `https://`. A mismatched pin is refused.
 - **Milestone M4: chat over HTTPS.**
+- *As built:*
+  - Not `x509_knownkey`: it needs the whole key, and a pin is a hash. The client engine has two modes
+    (`tlsClientNew`). *Capture*: a small X.509 class in `lc_tls.c` decodes the server's certificate with
+    BearSSL's `br_x509_decoder` and gives its key to the engine, which then checks the server's
+    handshake signature with it. Once the handshake is done, and before any plaintext moves, the pump
+    runs `Trust.verify`: Lean reads that key (`tlsServerKey`), re-encodes it as a DER
+    `SubjectPublicKeyInfo` (EC or RSA), hashes it and compares with the pins. Hashing the key BearSSL
+    actually used, rather than parsing the certificate a second time in Lean, leaves no room for the
+    two parsers to disagree. *Anchors*: BearSSL's `x509_minimal` with the CA certificates (decoded by
+    `br_x509_decoder`), the date from Lean (`x509Time`), and the server name.
+  - Pins: `sha256//BASE64` (or 64 hex digits), several separated by `;` for a change of key; the same
+    format as curl's `--pinnedpubkey`, and the tests check against openssl's pins and curl's
+    acceptance. `lean-chat-server` prints its pin at startup; `lean-chat dev tls-pin CERT.pem`
+    computes it from a certificate.
+  - No system certificate store: an `https://` server needs `--server-pin` or `--server-ca`, or the
+    request is refused before connecting. With `--server-ca`, the URL must use a host name the
+    certificate names (BearSSL matches DNS names, not IP addresses).
+  - `Net.HttpClient` reads the response from a socket or a TLS connection through one function; when
+    a TLS connection ends early, the error is the TLS reason (for example, the pin check). `register`
+    saves `--server-pin` (or the absolute path of `--server-ca`) with the server in `server.json`; a
+    value given on the command line wins.
 
 **S22 · Interactive chat & polish**
 - `lean-chat chat <name>`: a REPL that sends typed lines and polls concurrently (`Std.Async` tasks).

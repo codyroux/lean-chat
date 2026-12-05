@@ -21,6 +21,10 @@ carol) that register and pin each other by fingerprint.
   * Concurrent clients: two `inbox` processes on bob's profile at once, three times. Each message is
     shown by exactly one of them; the other finds nothing new, or is refused because the profile is
     in use. Bob's inbox on disk holds every message once.
+* `e2e-https` (Stage 21): the chat over HTTPS, against `lean-chat-server --tls-cert --tls-key`: alice
+  checks the server by the pin it announces, bob by its certificate as CA (`https://localhost`).
+  Refused: no pin or CA, another pin (nothing registered), a pin for an `http://` server, another pin
+  given later on the command line. Both remember how to check the server (`server.json`).
 * `e2e-evil`: against the evil server (`Test.E2E.Evil`), running in this process.
   * Tampering: a changed byte; rejected (check 1), not shown.
   * Injection: something that is not a message, a message from mallory (not a contact), mallory
@@ -48,19 +52,27 @@ open LeanChat.Test.Protocol.Attacks (mallory text idOf orThrow)
 structure ServerProc where
   child : IO.Process.Child { stdin := .null, stdout := .piped, stderr := .piped }
   url : String
+  /-- With TLS: the pin the server announced. -/
+  pin : Option String := none
 
-def spawnServer (dir : System.FilePath) (port : Nat := 0) : IO ServerProc := do
+/-- Start `lean-chat-server serve --data DIR`, with `extra` arguments (e.g. `--tls-cert`, `--tls-key`). -/
+def spawnServer (dir : System.FilePath) (port : Nat := 0) (extra : Array String := #[]) : IO ServerProc := do
   let child ← IO.Process.spawn {
     cmd := serverExe.toString
-    args := #["serve", "--port", toString port, "--quiet", "--data", dir.toString]
+    args := #["serve", "--port", toString port, "--quiet", "--data", dir.toString] ++ extra
     stdin := .null, stdout := .piped, stderr := .piped }
   let line ← child.stdout.getLine
   let url := line.trimAscii.toString.replace "lean-chat-server listening on " ""
-  unless url.startsWith "http://127.0.0.1:" do
+  unless url.startsWith "http://127.0.0.1:" || url.startsWith "https://127.0.0.1:" do
     let err ← child.stderr.readToEnd
     discard child.wait
     throw (IO.userError s!"the server did not start: {line}{err}")
-  return { child, url }
+  -- With TLS the next line is "TLS key pin (clients use: --server-pin 'PIN')".
+  let pin ← if url.startsWith "https://" then do
+      let l ← child.stdout.getLine
+      pure (((l.splitOn "'").drop 1).head?)
+    else pure none
+  return { child, url, pin }
 
 def ServerProc.stop (s : ServerProc) : IO Unit := do
   s.child.kill
@@ -272,5 +284,51 @@ def evilSuite : Suite := .mk "e2e-evil" do
   finally
     IO.FS.removeDirAll home
     Std.Async.Async.block server.shutdown
+
+/-! ## Over HTTPS (Stage 21) -/
+
+def httpsSuite : Suite := .mk "e2e-https" do
+  let data ← IO.FS.createTempDir
+  let home ← IO.FS.createTempDir
+  let tls : System.FilePath := "Test" / "Fixtures" / "tls"
+  let srvRef ← IO.mkRef (none : Option ServerProc)
+  try
+    let srv ← spawnServer data (extra := #["--tls-cert", (tls / "cert.pem").toString, "--tls-key", (tls / "key.pem").toString])
+    srvRef.set (some srv)
+    let some pin := srv.pin | check "the server announces its pin" false
+    checkEq "the pin it announces is openssl's" pin (← IO.FS.readFile (tls / "cert.pin")).trimAscii.toString
+    let url := srv.url
+    let localUrl := s!"https://localhost:{portOf url}"
+    let ca := (← IO.FS.realPath (tls / "cert.pem")).toString
+    let otherPin := (← IO.FS.readFile (tls / "other-cert.pin")).trimAscii.toString
+    for n in ["alice", "bob"] do
+      expect s!"keygen {n}" (← run home n ["keygen", s!"{n} <{n}@example.org>"])
+    expect "register at an https:// server without a pin or CA: refused"
+      (← run home "alice" ["register", "alice", "--server", url]) 1 "is an https:// server"
+    expect "register with another pin: refused"
+      (← run home "alice" ["register", "alice", "--server", url, "--server-pin", otherPin]) 1 "not the pinned one"
+    expect "with the server's pin: registered (so the refused attempt sent nothing)"
+      (← run home "alice" ["register", "alice", "--server", url, "--server-pin", pin]) (has := "registered 'alice'")
+    expect "bob registers with the CA certificate, at https://localhost"
+      (← run home "bob" ["register", "bob", "--server", localUrl, "--server-ca", ca]) (has := "registered 'bob'")
+    expect "--server-pin with an http:// server: refused"
+      (← run home "bob" ["inbox", "--server", "http://127.0.0.1:1", "--server-pin", pin]) 1 "for https://"
+    let fa ← fprOf home "alice"
+    let fb ← fprOf home "bob"
+    expect "bob pins alice (the CA is remembered)" (← run home "bob" ["contact", "fetch", "alice", "--fingerprint", hexOf fa])
+    expect "alice pins bob (the pin is remembered)" (← run home "alice" ["contact", "fetch", "bob", "--fingerprint", hexOf fb])
+    expect "alice sends over HTTPS" (← run home "alice" ["send", "bob", "hello over https"]) (has := "sent to 'bob'")
+    expect "bob's inbox over HTTPS" (← run home "bob" ["inbox"]) (has := "hello over https")
+    expect "bob replies" (← run home "bob" ["send", "alice", "reply over https"])
+    expect "alice's inbox" (← run home "alice" ["inbox"]) (has := "reply over https")
+    expect "another pin given on the command line wins over the saved one: refused"
+      (← run home "alice" ["inbox", "--server-pin", otherPin]) 1 "not the pinned one"
+    let cfgA ← (← profile home "alice").loadServerConfig
+    checkEq "alice's server.json: the server and its pin" (cfgA.server, cfgA.pin) (some s!"{url}/", some pin)
+    checkEq "bob's server.json: the CA file" (← (← profile home "bob").loadServerConfig).ca (some ca)
+  finally
+    if let some s ← srvRef.get then s.stop
+    IO.FS.removeDirAll home
+    IO.FS.removeDirAll data
 
 end LeanChat.Test.E2E

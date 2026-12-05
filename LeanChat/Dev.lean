@@ -567,11 +567,15 @@ structure HttpArgs where
   showHead : Bool := false
   timeoutMs : Option Nat := none
   contentType : String := "application/json"
+  serverPin : Option String := none
+  serverCa : Option String := none
   rest : List String := []
 
 def parseHttpArgs : List String → Except String HttpArgs
   | [] => .ok {}
   | "-i" :: rest => return { ← parseHttpArgs rest with showHead := true }
+  | "--server-pin" :: v :: rest => return { ← parseHttpArgs rest with serverPin := some v }
+  | "--server-ca" :: v :: rest => return { ← parseHttpArgs rest with serverCa := some v }
   | "--timeout" :: v :: rest => match v.toNat? with
     | some n => if n > 0 then return { ← parseHttpArgs rest with timeoutMs := some n }
                 else .error "--timeout: must be positive"
@@ -582,8 +586,8 @@ def parseHttpArgs : List String → Except String HttpArgs
 /-- Send one request; write the body (after the status line and headers with `-i`). Exit 0 on a 2xx
     status, 1 otherwise. -/
 def httpCmd (cmd method : String) (args : List String) : IO UInt32 := do
-  let usage := if method == "GET" then "http-get [-i] [--timeout MS] URL [-o OUT]"
-    else "http-post [-i] [--timeout MS] [--type TYPE] URL [FILE] [-o OUT]"
+  let usage := if method == "GET" then "http-get [-i] [--timeout MS] [--server-pin PIN | --server-ca FILE] URL [-o OUT]"
+    else "http-post [-i] [--timeout MS] [--type TYPE] [--server-pin PIN | --server-ca FILE] URL [FILE] [-o OUT]"
   match parseHttpArgs args with
   | .error e => IO.eprintln s!"lean-chat dev {cmd}: {e}"; IO.eprintln s!"usage: lean-chat dev {usage}"; return 2
   | .ok h =>
@@ -602,6 +606,7 @@ def httpCmd (cmd method : String) (args : List String) : IO UInt32 := do
     let cfg : Net.Config := match h.timeoutMs with
       | some ms => { timeoutMs := ms, connectTimeoutMs := ms }
       | none => {}
+    let cfg := { cfg with tls := ← Net.Tls.trustOf h.serverPin h.serverCa }
     let req : Net.Request ← if method == "GET" then pure { url }
       else pure { method, url, headers := [("Content-Type", h.contentType)], body := ← readInput a.positional[1]? }
     let r ← Net.request cfg req
@@ -613,6 +618,22 @@ def httpCmd (cmd method : String) (args : List String) : IO UInt32 := do
     IO.eprintln s!"lean-chat dev {cmd}: HTTP {r.status}"
     return 1
   catch e => IO.eprintln s!"lean-chat dev {cmd}: {e}"; return 1
+
+/-- `tls-pin [FILE]`: the pin (`sha256//BASE64`) of the key in the first certificate of a PEM file,
+    as `--server-pin` takes it. -/
+def tlsPin (args : List String) : IO UInt32 := do
+  match parseIoArgs args with
+  | .ok { positional := ps, .. } =>
+    if ps.length > 1 then
+      IO.eprintln "usage: lean-chat dev tls-pin [CERT.pem]"
+      return 2
+    try
+      let text := String.fromUTF8! (← readInput ps.head?)
+      match Net.Tls.parseCertificates text >>= fun certs => Net.Tls.certPin certs[0]! with
+      | .ok h => IO.println (Net.Tls.showPin h); return 0
+      | .error e => IO.eprintln s!"lean-chat dev tls-pin: {e}"; return 1
+    catch e => IO.eprintln s!"lean-chat dev tls-pin: {e}"; return 1
+  | .error e => IO.eprintln s!"lean-chat dev tls-pin: {e}"; return 2
 
 def spec : Cli.Spec where
   prog := "lean-chat dev"
@@ -663,10 +684,12 @@ def spec : Cli.Spec where
       handler := some aesKw },
     { name := "x25519", summary := "X25519:  x25519 SCALAR_HEX [POINT_HEX, default: base point]", stage := 4,
       handler := some x25519 },
-    { name := "http-get", summary := "HTTP GET, print the body:  http-get [-i] [--timeout MS] URL [-o OUT] (exit 0 on 2xx)",
+    { name := "http-get", summary := "HTTP GET, print the body:  http-get [-i] [--timeout MS] [--server-pin PIN | --server-ca FILE] URL [-o OUT] (exit 0 on 2xx)",
       stage := 17, handler := some (httpCmd "http-get" "GET") },
-    { name := "http-post", summary := "HTTP POST of FILE:  http-post [-i] [--timeout MS] [--type TYPE] URL [FILE] [-o OUT] (exit 0 on 2xx)",
-      stage := 17, handler := some (httpCmd "http-post" "POST") }
+    { name := "http-post", summary := "HTTP POST of FILE:  http-post [-i] [--timeout MS] [--type TYPE] [--server-pin PIN | --server-ca FILE] URL [FILE] [-o OUT] (exit 0 on 2xx)",
+      stage := 17, handler := some (httpCmd "http-post" "POST") },
+    { name := "tls-pin", summary := "the pin of a certificate's key, for --server-pin:  tls-pin [CERT.pem]",
+      stage := 21, handler := some tlsPin }
   ]
 
 def run (args : List String) : IO UInt32 := Cli.run spec args
