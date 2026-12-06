@@ -7,14 +7,6 @@ assumptions and axioms (see [How to check](#how-to-check)). For readers who veri
 [PROTOCOL_MODEL.md](PROTOCOL_MODEL.md) has sequence diagrams of every modelled interaction and the
 theorem statements in Lean.
 
-> **Being updated (stages 31–34, `docs/PLAN.md` §10.1).** Messages are now numbered. Check 6
-> compares the message's sequence number with the one expected from its sender, instead of looking
-> it up in a seen-set; the envelope, and the model's `sent` and `delivered` events, carry the number.
-> Stage 31 re-proved every theorem below in that form. Stage 32 added skips, Stage 35 archiving, and
-> Stage 36 a seventh check (the signed time within 30 days of the receiver's clock, with the theorems
-> `delivered_fresh` and `delivered_within`). This document still describes the seen-set, and stage
-> 34 brings it up to date, with the new ordering theorem.
-
 ## In one paragraph
 
 Consider an attacker who controls the network and the relay server, holds the keys of any users it
@@ -22,9 +14,13 @@ has compromised, and can get honest users' keys to sign anything outside lean-ch
 attacker, if Alice and Bob are not compromised:
 
 - **Only Bob can read what Alice sends him.**
-- **What Bob's client shows as coming from Alice, Alice sent to Bob,** with the same id, time and
-  text.
+- **What Bob's client shows as coming from Alice, Alice sent to Bob,** with the same id, number,
+  time and text.
 - **Bob's client shows each message at most once.**
+- **Bob's client shows Alice's messages in the order she wrote them, with nothing missing in
+  between,** except gaps Bob chose to skip after his client told him a message was missing.
+- **A message signed more than 30 days before Bob's clock is not shown,** so the server cannot hold
+  one back for months and deliver it later.
 
 These are proved first for a symbolic (Dolev–Yao) model that runs lean-chat's own protocol code. They
 are then carried over to the deployed code on bytes, under a short list of named assumptions. The
@@ -37,10 +33,11 @@ encryptions and signatures. Encryption hides its content unless the key that und
 Signatures hide nothing, but only the signer can make them. Texts and ids are unguessable: the
 attacker has one only if it learns it or invents it.
 
-**A lean-chat message** from Alice to Bob, at this level, is the envelope ⟨Alice, Bob, id, time,
-text⟩. Alice signs it with the chat tag; the signed envelope is encrypted under a fresh session
-key, and that session key is encrypted to Bob's public key. This is what `Core.compose` produces when
-run on terms (`Model.Symbolic`). It is the same function the client runs on bytes.
+**A lean-chat message** from Alice to Bob, at this level, is the envelope ⟨Alice, Bob, id, number,
+time, text⟩. The number counts Alice's messages to Bob: 0, 1, 2, …. Alice signs the envelope with
+the chat tag; the signed envelope is encrypted under a fresh session key, and that session key is
+encrypted to Bob's public key. This is what `Core.compose` produces when run on terms
+(`Model.Symbolic`). It is the same function the client runs on bytes.
 
 **The attacker** sees everything sent, and knows every public key and the private keys of the
 compromised agents (`bad`). From that it can:
@@ -56,15 +53,32 @@ rule), because users also use their keys with gpg.
 **A run** (`Model.Trace`) is any sequence of these steps:
 - the attacker sends something it can build;
 - the attacker invents a fresh value;
-- an honest user sends a message: it runs `Core.compose` with a fresh id, session key and text;
-- an honest user's client receives anything the attacker can build, running **`Core.receive`**, the
-  client's code with its six checks;
-- an honest key signs something outside chat.
+- an honest user sends a message: it runs `Core.compose` with a fresh id, session key and text, and
+  the next number for that recipient;
+- an honest user's client receives anything the attacker can build, at any reading of its clock,
+  running **`Core.receive`**, the client's code with its seven checks;
+- an honest key signs something outside chat;
+- an honest user skips a gap: it gives up on the missing messages from a sender, and its client then
+  expects the number after them.
 
-The client's seen-set is read from the run: everything that client has delivered.
+The number a client expects from each sender is read from the run: one more than the last message it
+delivered from that sender, or where its last skip put it.
 
 The model allows honest runs (`honest_run_possible`): Bob can receive what Alice sent. The theorems
 are therefore not true merely because nothing can happen.
+
+**The seven checks.** Bob's client accepts a message only if:
+1. it decrypts with Bob's key, intact;
+2. its signature verifies under the key Bob pinned for the sender it names;
+3. the signature was made for lean-chat (the chat tag);
+4. the sender it names is the owner of that key;
+5. it is addressed to Bob;
+7. it was signed at most 30 days before Bob's clock, and at most 5 minutes after it;
+6. its number is the one Bob expects from that sender. A lower number is a replay. A higher one is
+   early: an earlier message is missing, so the client holds this one and shows it once the gap is
+   filled or skipped.
+
+Check 7 runs before check 6, so a message refused for its time is never held.
 
 ## 2. The symbolic theorems (`LeanChat/Security.lean`, namespace `Symbolic`)
 
@@ -79,14 +93,25 @@ In every run:
   - The hypothesis is needed: a message to a compromised agent is read
     (`text_analz_of_bad`, `sessKey_analz_of_bad`).
 - **Authenticity** (`Model.authenticity`). If honest Bob's client delivers a message as from an
-  honest Alice, with id *n*, time *τ* and text *t*, then Alice sent exactly that message, with that
-  id, time and text, to Bob.
+  honest Alice, with id *n*, number *q*, time *τ* and text *t*, then Alice sent exactly that
+  message to Bob.
   - This holds even though Alice's key signs whatever the attacker likes outside chat. The chat
     tag is enough domain separation.
-- **No replay** (`Model.no_replay`, from `deliveries_le_one`). A client delivers a given id from a
-  given sender at most once, whatever the time and text.
+- **No replay** (`Model.no_replay`, from `deliveries_le_one`). A client delivers a given number from
+  a given sender at most once.
 - **Injective agreement** (`Model.injective_agreement`) combines the last two: each delivery from
   an honest sender matches one of that sender's sends, and is the only delivery of it.
+- **Ordered delivery** (`Model.delivered_prefix`). From an honest sender, if Bob never skipped a
+  gap, what Bob's client delivered from Alice is a *prefix* of what Alice sent to Bob: the same
+  messages, in the same order, none missing in between and none added. Only Alice's most recent
+  messages can still be on their way.
+  - With skips (`Model.delivered_except_skips`): every number below the one Bob expects from Alice
+    is either a message Bob delivered, exactly as Alice sent it, or inside a gap Bob skipped.
+  - Supporting results: Alice numbers her messages to Bob 0, 1, 2, … (`sent_numbered`), and the
+    numbers Bob delivers from any sender strictly increase (`delivered_increasing`).
+- **Freshness** (`Model.delivered_fresh`, `delivered_within`). A message is delivered only at a clock
+  reading at most 30 days after its signed time. From an honest sender, it was also sent with that
+  signed time.
 
 **Why each check is there** (`Model.Attacks`). Each attack below is an explicit run against a copy
 of `Core.receive` with one check removed. The real `Core.receive` refuses each one.
@@ -95,7 +120,7 @@ of `Core.receive` with one check removed. The real `Core.receive` refuses each o
 |---|---|
 | Check 5 (to = me) | A compromised Bob forwards Alice's signed message to Carol, and Carol accepts it as Alice's message to her |
 | Check 3 (chat tag) | A signature Alice made outside chat is accepted as a chat message |
-| Check 6 (seen-set) | The same message is delivered twice |
+| Check 6 (the number) | The same message is delivered twice; Alice's second message is shown before her first; her first is lost and nobody notices (`replay_attack`, `reorder_attack`, `drop_attack`) |
 
 ## 3. From the model to the deployed code
 
@@ -108,40 +133,60 @@ bytes. A deployment (`World`) gives:
 
 In a run:
 - the attacker puts any bytes on the network;
-- an honest user runs `Concrete.compose`, the OpenPGP code, to a contact it has pinned;
-- an honest client runs `Concrete.receive` on any bytes, with its pinned contacts and a seen-set
-  that holds what it has delivered;
-- an honest key signs anything outside lean-chat.
+- an honest user runs `Concrete.compose`, the OpenPGP code, to a contact it has pinned, numbering
+  the message with how many it sent that contact before;
+- an honest client runs `Concrete.receive` on any bytes, at any clock reading, with its pinned
+  contacts and the numbers it expects (how many messages it delivered from each sender, from its last
+  skip on);
+- an honest key signs anything outside lean-chat;
+- an honest user skips a gap.
 
 This model contains no assumption.
 
-**The client is that receiving step.** `Security.accept_exec` proves that `Client.accept` is the
-receiving step of `Exec`. `Client.accept` is the function that `lean-chat open`, `inbox` and
-`chat` run. The proof needs one thing: the client's saved state must record what it has delivered.
-That is the assumption `localStateIntegrity`.
+**The client is those steps.**
+- `Security.accept_exec`: `Client.accept` is the receiving step. It is the function that
+  `lean-chat open`, `inbox` and `chat` run, also on held messages. It needs the client's saved inbox
+  to record what it delivered (`localStateIntegrity`).
+- `Security.skip_exec`: `lean-chat skip` (`State.skipGap`) is the skipping step, under the same
+  assumption.
+- `Security.send_exec`: the client's sending (`State.prepareSend`, what `send` and `chat` run) is
+  the sending step with the right number. It needs the client's sent counters to record what it sent
+  (`sendStateIntegrity`). `seal` takes its number the same way (`takeSeq`), without the outbox,
+  since its message leaves as a file.
+- `Security.archive_integrity`: archiving old messages (`lean-chat archive`) changes no counter, so
+  it needs no step at all.
 
 **The bridge** is the assumption `DolevYaoSound`. Every run of the deployed code has a symbolic run
-with the same sends and deliveries, in the same order, in which the attacker holds exactly the
+with the same sends, deliveries and skips, in the same order, in which the attacker holds exactly the
 compromised keys. The symbolic run's ids and texts stand for byte strings. Two messages that both
 say "hello" are still two different symbolic texts.
 
 **The theorems about the deployed code** (`LeanChat/Security.lean`):
 
 - **Authenticity** (`Security.authenticity`, under `Assumptions`). If honest Bob's client delivers
-  a message as from honest Alice, with id, time and body, then Alice's client sent exactly that to
-  Bob.
+  a message as from honest Alice, with id, number, time and body, then Alice's client sent exactly
+  that to Bob.
 - **Delivered only to the recipient** (`Security.delivered_only_to`, under `Assumptions`). A message
   an honest user sent, identified by sender and id, is delivered as such only by its recipient,
-  with its time and body.
+  with its number, time and body.
 - **Confidentiality** (`Security.confidentiality`, under `Assumptions`). The run's symbolic
   counterpart keeps the text of every message to an honest recipient secret, and only that
   recipient delivers it.
   - What this means for the bytes is exactly what `DolevYaoSound` asserts. Section 5 discusses
     this.
-- **No replay** (`Security.no_replay`, `Security.deliveries_le_one`), **with no assumption at all**.
-  An honest client never delivers a given id from a given sender twice. This follows from the
-  concrete code's check 6. With `accept_exec`, it holds for the real client as long as its state
-  is intact.
+- **Ordered delivery** (`Security.delivered_prefix`, `Security.delivered_except_skips`, under
+  `Assumptions`). The same statements as in the model, about the deployed code's runs.
+- **With no assumption at all:**
+  - **No replay** (`Security.no_replay`, `Security.deliveries_le_one`). An honest client never
+    delivers a given number from a given sender twice.
+  - **Increasing numbers** (`Security.Exec.delivered_increasing`). The numbers an honest client
+    delivers from a sender strictly increase.
+  - **Freshness** (`Security.Exec.delivered_fresh`). An honest client delivers a message only at a
+    clock reading at most 30 days after its signed time. With `Assumptions`,
+    `Security.delivered_within` adds that an honest sender sent it with that time.
+
+  These follow from checks 6 and 7 of the concrete code. With `accept_exec` they hold for the real
+  client as long as its state is intact.
 
 ## 4. The assumptions
 
@@ -155,9 +200,13 @@ register, with justifications, is [ASSUMPTIONS.md](ASSUMPTIONS.md). In short:
 | `localSecrecy` | Honest users' secret-key files are not read by the attacker. |
 | `rngFresh` | Message ids from the OS random generator do not repeat. |
 | `signatureDomain` | Honest keys never make chat-tagged signatures outside lean-chat. |
-| `localStateIntegrity` | A client's saved state is never rolled back, and a key is used from one profile only. |
+| `localStateIntegrity` | A client's inbox is never rolled back, and a key receives in one profile only. |
+| `sendStateIntegrity` | A client's sent counters are never rolled back, and a key sends from one profile only. |
 | `DolevYaoSound` | The cryptography (Ed25519, X25519/ECDH with AES key wrap, OpenPGP's SEIPD with MDC) behaves like its symbolic model, given fresh randomness. |
 | `Contracts.*` | The C primitives compute the right functions. These are used by the correctness proofs of the codecs and of encryption, not by the security theorems above. |
+
+Clocks are not an assumption of any theorem. The freshness theorems are about the clock readings the
+run records. What "30 days" means in real time depends on both users' clocks being roughly right.
 
 Beyond these, the trusted base is listed in [ASSUMPTIONS.md](ASSUMPTIONS.md) ("Outside the formal
 register"). It covers:
@@ -170,17 +219,19 @@ register"). It covers:
 
 - **Metadata is not hidden from the server.** The server sees who sends to whom, when, and how long
   each message is. TLS hides this only from onlookers on the network, and no theorem uses TLS.
-- **No delivery guarantee.** The attacker controls the network and the server, so it can drop,
-  delay or reorder messages. The theorems say what is delivered is genuine, not that anything is
-  delivered.
+- **Delivery is not guaranteed.** The attacker controls the network and the server, so it can drop
+  or delay messages. A dropped message is noticed once a later one from the same sender arrives
+  (the later ones are held, and the user is told which is missing). The latest messages can be
+  dropped unnoticed. A user who skips a gap accepts that those messages are lost; the theorems
+  account for every skip.
 - **No forward secrecy, no post-compromise security.** If a user's key is compromised, all messages
   sent to that user can be read, past and future. The proof shows this is unavoidable in this
   design: `text_analz_of_bad`. A compromised key also lets the attacker send messages as that user.
 - **No deniability.** Messages are signed, so a recipient can show others that the sender signed
   them.
-- **Times are the sender's claims.** Authenticity says the delivered time is the time the sender put
-  in the message, not that it is accurate. A message can be delivered long after it was sent, and
-  it is still accepted once.
+- **Times are the sender's claims, within a window.** The delivered time is the time the sender put
+  in the message. It is accepted only within 30 days before the receiver's clock (and 5 minutes
+  after), but within that window a message can arrive late.
 - **Confidentiality is about learning, not guessing.** The symbolic statement says the attacker
   cannot derive the text from what it sees. It does not measure how guessable a text like "yes" is.
   For bytes, the claim rests on `DolevYaoSound`, which is justified computationally only for
@@ -193,11 +244,13 @@ register"). It covers:
 - **Pinning must be done right.** If you accept a key without checking its fingerprint with the
   contact (`keyBinding` fails), the server can impersonate the contact.
 - **One device per key.** Using a key from two profiles, or restoring an old backup of a profile,
-  breaks `localStateIntegrity`. A message could then be delivered again.
+  breaks `localStateIntegrity` or `sendStateIntegrity`. A message could then be delivered again, or
+  two messages could carry the same number.
 - **Not modelled:**
   - key expiry and revocation (the client checks expiry, but the theorems do not mention it);
   - passphrases;
   - group chats;
+  - the outbox's re-posting, which only repeats bytes the attacker has anyway;
   - the server's own behaviour, which is assumed to be the attacker's.
 
 ## How to check

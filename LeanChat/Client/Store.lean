@@ -377,14 +377,11 @@ def Profile.takeSeq (p : Profile) (to : List UInt8) : IO Nat :=
 def Profile.queueLocked (p : Profile) (me : SecretKeyBlock) (c : Contact) (body : List UInt8) :
     IO Outgoing := do
   let st ← p.loadState
-  let seq := st.nextSent c.fingerprint
-  let wire ← match ← composeIO me c.key seq body with
-    | .ok w => pure w
-    | .error e => throw (IO.userError s!"cannot seal the message: {e}")
-  let o : Outgoing := { to := c.fingerprint, name := c.name, seq,
-                        message := Armor.encode { kind := .message, data := Bytes.ofList wire } }
-  p.saveSent { st.recordSent c.fingerprint with outbox := st.outbox ++ [o] }
-  return o
+  match st.prepareSend me c (← freshId) (← KeyGen.now) (← EncryptionRandomness.generate) body with
+  | .ok (st', o, _) =>
+    p.saveSent st'
+    return o
+  | .error e => throw (IO.userError s!"cannot seal the message: {e}")
 
 /-- Take a message out of the outbox, once the server has it. The caller holds the lock. -/
 def Profile.unqueueLocked (p : Profile) (o : Outgoing) : IO Unit := do

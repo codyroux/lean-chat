@@ -150,6 +150,8 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
 * `LeanChat.Security.Execution` — deployments and runs of the concrete code on bytes (no assumption);
   `LeanChat.Trust.Assumptions` — the environment assumptions and `DolevYaoSound`, bundled as
   `Assumptions`; `LeanChat.Security` — **the security theorems** (read first): the symbolic ones, and
-  the concrete `authenticity`, `delivered_only_to`, `confidentiality`, `no_replay`, `accept_exec`
-  (Stage 30; `docs/SECURITY_PROOF.md`).
+  the concrete `authenticity`, `delivered_only_to`, `confidentiality`, `no_replay`, freshness,
+  ordered delivery (`delivered_prefix`, `delivered_except_skips`), and the client's steps
+  (`accept_exec`, `skip_exec`, `send_exec`, `archive_integrity`) (Stages 30–36;
+  `docs/SECURITY_PROOF.md`, `docs/PROTOCOL_MODEL.md`).
 -/

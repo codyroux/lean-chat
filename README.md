@@ -3,10 +3,8 @@
 An end-to-end-encrypted chat server and client, written in Lean 4. It uses OpenPGP keys to sign and encrypt
 messages over HTTP/HTTPS, and comes with a machine-checked Dolev–Yao proof of confidentiality and authenticity.
 
-Status: all 30 stages of [docs/PLAN.md](docs/PLAN.md) are done. In progress: ordered delivery, a stretch
-goal (stages 31–34, PLAN §10.1), and the bounded cutoff (stages 35–36, §10.2). Done: 31 (numbered
-messages shown in order), 32 (`skip`, the outbox), 33 (the ordering theorem, in the model), 35
-(archiving the inbox) and 36 (messages older than 30 days refused).
+Status: all 30 stages of [docs/PLAN.md](docs/PLAN.md) are done, and two stretch goals: ordered delivery
+(stages 31–34, PLAN §10.1) and the bounded cutoff (stages 35–36, §10.2).
 
 - **OpenPGP in Lean.** Keys, signatures, encryption and the strict lean-chat message format,
   interoperating with gpg in every direction. C is used only for the primitives (Monocypher, BearSSL),
@@ -15,14 +13,18 @@ messages shown in order), 32 (`skip`, the outbox), 33 (the ordering theorem, in 
   pinned by fingerprint. Messages are numbered: each contact's are shown in the order they were
   written, and one that has not arrived holds back the later ones until it does, or until you skip
   it. Messages are kept in an outbox until the server has them. A message signed more than 30 days
-  ago is refused, so a server cannot hold one back for months and deliver it later. Replay protection survives crashes. There is an interactive chat.
+  ago is refused, so a server cannot hold one back for months and deliver it later. Replay
+  protection survives crashes. There is an interactive chat.
 - **A machine-checked security proof.** The client's own protocol code runs in a Dolev–Yao model
   where the attacker controls the network and the server, and also gets honest keys to sign anything
-  outside chat. In that model, three things are proved:
+  outside chat. In that model, five things are proved:
   - *confidentiality*: a message to an honest recipient is read by no one else;
   - *authenticity*: a message accepted as from an honest sender was sent by that sender, exactly
     so, to that recipient;
-  - *no replay*: no message is accepted twice.
+  - *no replay*: no message is accepted twice;
+  - *ordered delivery*: an honest contact's messages are shown in the order they were written, with
+    none missing in between, except gaps you chose to skip;
+  - *freshness*: no message is shown more than 30 days after it was signed (by your clock).
 
   These carry over to the deployed code under named, audited assumptions.
 

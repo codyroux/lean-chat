@@ -73,6 +73,7 @@ assumption). These are the assumptions they take. `Assumptions` bundles those th
 | `Environment.rngFresh` | No sender uses a message id twice | 16-byte ids from the OS CSPRNG (`randomBytes`); a repeat has probability about n²/2¹²⁹ |
 | `Environment.signatureDomain` | Signatures an honest key makes outside lean-chat never carry the lean-chat tag | The tag (`protocol@lean-chat=v1`) is a notation that ordinary gpg signing never adds |
 | `Environment.localStateIntegrity` | An honest client's state records every message it delivered (so the number it expects from each sender is the run's) | Durable atomic writes of the inbox, from which the counters are read, and the profile lock (Stage 15). The assumption covers what the code cannot: restoring an old backup, or using a key from two profiles or devices |
+| `Environment.sendStateIntegrity` | An honest client numbers its next message to each contact with how many it sent that contact (Stage 34) | `sent.json` holds the counters and is written, with the message in the outbox, before the message leaves (D11). The assumption covers what the code cannot: restoring an old backup, or sending from two profiles or devices with one key |
 | `DolevYao.DolevYaoSound` | Every run of the concrete code (with `keyBinding`, `localSecrecy`, `signatureDomain`) has a symbolic counterpart: a `Model.Trace` with the same `sent`, `delivered` and `skipped` events, the attacker holding exactly the leaked keys | **The cryptographic assumption**; it cannot be proved in Lean. Justified by the security of Ed25519 (EUF-CMA), ECDH Cv25519 with AES key wrap, and SEIPDv1 with a strict MDC check (as authenticated encryption), with fresh unpredictable randomness, and by computational-soundness results for Dolev–Yao models. The proved codec facts (strict parsing, injective encodings, the envelope inside the signature, Stages 6–14) discharge its parts about formats. It also takes the data honest keys sign outside lean-chat to be known to the attacker, as the symbolic `oracle` rule does |
 | `Assumptions` | The bundle: `DolevYaoSound`, `keyBinding`, `localSecrecy`, `signatureDomain`, `rngFresh` | — |
 
@@ -84,7 +85,10 @@ messages, and one far ahead refuses recent ones.
 
 `no_replay` and `deliveries_le_one` take no assumption: they follow from check 6 of the concrete
 code. `accept_exec` takes `localStateIntegrity`: under it, the client's `accept` is the receiving
-step of the model. `docs/SECURITY_PROOF.md` explains each theorem and what is not claimed.
+step of the model; `send_exec` takes `sendStateIntegrity`: under it, the client's `prepareSend` is the
+sending step. The ordering theorems on bytes (`delivered_prefix`, `delivered_except_skips`) take
+`Assumptions`, through `authenticity`; that delivered numbers increase takes none.
+`docs/SECURITY_PROOF.md` explains each theorem and what is not claimed.
 
 The user-facing assumptions (`keyBinding`, `localSecrecy`, `localStateIntegrity`) are explained to
 users, with what they must do, in `docs/USER-GUIDE.md` ("What lean-chat protects, and what it does

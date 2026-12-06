@@ -57,15 +57,15 @@ theorem authenticity (h : Trace bad evs) {A B : Agent} {n q time t now : Nat}
 /-- **Ordered delivery** (symbolic): from an honest sender, with no gap skipped, what `B` delivered
     from `A` is a prefix of what `A` sent to `B`. -/
 theorem delivered_prefix (h : Trace bad evs) {A B : Agent} (hA : A ∉ bad)
-    (hs : ∀ j, Event.skipped B A j ∉ evs) : deliveredSeq evs B A <+: sentSeq evs A B :=
+    (hs : ∀ j, Event.skipped B A j ∉ evs) : Model.deliveredSeq evs B A <+: Model.sentSeq evs A B :=
   Model.delivered_prefix h hA hs
 
 /-- **Ordered delivery with skips** (symbolic): from an honest sender, every number below the one
     `B` expects is a message delivered exactly as sent, or inside a gap `B`'s user skipped. -/
 theorem delivered_except_skips (h : Trace bad evs) {B A : Agent} (hA : A ∉ bad) {i : Nat}
-    (hi : i < nextIn evs B A) :
-    (∃ x ∈ deliveredSeq evs B A, x.2.1 = i ∧ x ∈ sentSeq evs A B) ∨
-      ∃ j evs₁ evs₀, evs = evs₁ ++ Event.skipped B A j :: evs₀ ∧ nextIn evs₀ B A ≤ i ∧ i < j :=
+    (hi : i < Model.nextIn evs B A) :
+    (∃ x ∈ Model.deliveredSeq evs B A, x.2.1 = i ∧ x ∈ Model.sentSeq evs A B) ∨
+      ∃ j evs₁ evs₀, evs = evs₁ ++ Event.skipped B A j :: evs₀ ∧ Model.nextIn evs₀ B A ≤ i ∧ i < j :=
   Model.delivered_except_skips h hA hi
 
 /-- **No replay** (symbolic). -/
@@ -289,6 +289,215 @@ theorem delivered_within (asm : Assumptions w evs) (h : Exec w evs) {A B : Fpr} 
     (hA : w.honest A) : CEvent.sent A B n q time t ∈ evs ∧ now ≤ time + maxAge :=
   ⟨authenticity asm h hd hA, (Exec.delivered_fresh h hd).1⟩
 
+/-! ## Ordered delivery on bytes (Stage 34) -/
+
+theorem CEvent.sentBy_eq_some {A B : Fpr} {ev : CEvent} {x : Item} :
+    ev.sentBy A B = some x ↔ ∃ n q time t, ev = .sent A B n q time t ∧ x = (n, q, time, t) := by
+  cases ev with
+  | sent a b n q time t =>
+    simp only [CEvent.sentBy, CEvent.sent.injEq]
+    split
+    · rename_i h; obtain ⟨rfl, rfl⟩ := h
+      simp only [Option.some.injEq]
+      constructor
+      · rintro rfl; exact ⟨n, q, time, t, by simp, rfl⟩
+      · rintro ⟨n', q', time', t', ⟨-, -, rfl, rfl, rfl, rfl⟩, rfl⟩; rfl
+    · rename_i h
+      simp only [reduceCtorEq, false_iff, not_exists, not_and]
+      rintro _ _ _ _ ⟨rfl, rfl, -⟩; exact absurd ⟨rfl, rfl⟩ h
+  | _ => simp [CEvent.sentBy]
+
+theorem CEvent.deliveredFrom_eq_some {B A : Fpr} {ev : CEvent} {x : Item} :
+    ev.deliveredFrom B A = some x ↔
+      ∃ n q time t now, ev = .delivered B A n q time t now ∧ x = (n, q, time, t) := by
+  cases ev with
+  | delivered b a n q time t now =>
+    simp only [CEvent.deliveredFrom, CEvent.delivered.injEq]
+    split
+    · rename_i h; obtain ⟨rfl, rfl⟩ := h
+      simp only [Option.some.injEq]
+      constructor
+      · rintro rfl; exact ⟨n, q, time, t, now, by simp, rfl⟩
+      · rintro ⟨n', q', time', t', now', ⟨-, -, rfl, rfl, rfl, rfl, -⟩, rfl⟩; rfl
+    · rename_i h
+      simp only [reduceCtorEq, false_iff, not_exists, not_and]
+      rintro _ _ _ _ _ ⟨rfl, rfl, -⟩; exact absurd ⟨rfl, rfl⟩ h
+  | _ => simp [CEvent.deliveredFrom]
+
+theorem mem_sentSeq {A B : Fpr} {x : Item} :
+    x ∈ sentSeq evs A B ↔ ∃ n q time t, x = (n, q, time, t) ∧ CEvent.sent A B n q time t ∈ evs := by
+  simp only [sentSeq, List.mem_filterMap, List.mem_reverse, CEvent.sentBy_eq_some]
+  constructor
+  · rintro ⟨ev, hm, n, q, time, t, rfl, rfl⟩; exact ⟨n, q, time, t, rfl, hm⟩
+  · rintro ⟨n, q, time, t, rfl, hm⟩; exact ⟨_, hm, n, q, time, t, rfl, rfl⟩
+
+theorem mem_deliveredSeq {B A : Fpr} {x : Item} :
+    x ∈ deliveredSeq evs B A ↔
+      ∃ n q time t now, x = (n, q, time, t) ∧ CEvent.delivered B A n q time t now ∈ evs := by
+  simp only [deliveredSeq, List.mem_filterMap, List.mem_reverse, CEvent.deliveredFrom_eq_some]
+  constructor
+  · rintro ⟨ev, hm, n, q, time, t, now, rfl, rfl⟩; exact ⟨n, q, time, t, now, rfl, hm⟩
+  · rintro ⟨n, q, time, t, now, rfl, hm⟩; exact ⟨_, hm, n, q, time, t, now, rfl, rfl⟩
+
+theorem sentSeq_cons (ev : CEvent) (A B : Fpr) :
+    sentSeq (ev :: evs) A B = sentSeq evs A B ++ (ev.sentBy A B).toList := by
+  cases h : ev.sentBy A B <;> simp [sentSeq, h]
+
+theorem deliveredSeq_cons (ev : CEvent) (B A : Fpr) :
+    deliveredSeq (ev :: evs) B A = deliveredSeq evs B A ++ (ev.deliveredFrom B A).toList := by
+  cases h : ev.deliveredFrom B A <;> simp [deliveredSeq, h]
+
+/-- **An honest sender numbers its messages to each recipient 0, 1, 2, …** (the `send` step). -/
+theorem Exec.sent_numbered (h : Exec w evs) (A B : Fpr) :
+    (sentSeq evs A B).map (·.2.1) = List.range (sentSeq evs A B).length := by
+  induction h with
+  | nil => rfl
+  | @send evs A' B' skA pkB id seq time rnd body x _ _ _ _ hq _ ih =>
+    rw [sentSeq_cons, sentSeq_cons]
+    simp only [CEvent.sentBy]
+    by_cases hab : A' = A ∧ B' = B
+    · obtain ⟨rfl, rfl⟩ := hab
+      simp [ih, List.range_succ, hq, sentCount]
+    · simp [hab, ih]
+  | net _ ih | recv _ _ _ _ _ ih | outside _ _ _ _ _ ih | skip _ _ _ ih =>
+    rw [sentSeq_cons]; simpa [CEvent.sentBy] using ih
+
+/-- **The numbers a client delivers from a sender strictly increase** (check 6; no assumption). -/
+theorem Exec.delivered_increasing (h : Exec w evs) (B A : Fpr) :
+    ((deliveredSeq evs B A).map (·.2.1)).Pairwise (· < ·) := by
+  induction h with
+  | nil => exact List.Pairwise.nil
+  | @recv evs B' skB next x e now' hr _ _ hnext hrecv ih =>
+    have hseq : e.seq = next e.fromFpr := Core.receive_in_order (S := Concrete.scheme) hrecv
+    rw [deliveredSeq_cons]
+    simp only [CEvent.deliveredFrom]
+    by_cases hb : B' = B ∧ e.fromFpr = A
+    · obtain ⟨rfl, rfl⟩ := hb
+      simp only [and_self, ↓reduceIte, Option.toList_some, List.map_append, List.map_cons, List.map_nil]
+      refine List.pairwise_append.mpr ⟨ih, List.pairwise_singleton _ _, ?_⟩
+      intro a ha b hb
+      simp only [List.mem_singleton] at hb
+      subst hb
+      obtain ⟨y, hy, rfl⟩ := List.mem_map.mp ha
+      obtain ⟨n, q, time, t, now, rfl, hm⟩ := mem_deliveredSeq.mp hy
+      rw [hseq, hnext]
+      exact Exec.delivered_seq_lt hr hm
+    · simpa [hb] using ih
+  | send _ _ _ _ _ _ ih =>
+    rw [deliveredSeq_cons, deliveredSeq_cons]; simpa [CEvent.deliveredFrom] using ih
+  | net _ ih | outside _ _ _ _ _ ih | skip _ _ _ ih =>
+    rw [deliveredSeq_cons]; simpa [CEvent.deliveredFrom] using ih
+
+/-- Without skips, the number a client expects from a sender is how many it delivered. -/
+theorem nextOf_eq_length {B A : Fpr} :
+    ∀ {evs : List CEvent}, (∀ j, CEvent.skipped B A j ∉ evs) →
+      nextOf evs B A = (deliveredSeq evs B A).length
+  | [], _ => rfl
+  | ev :: evs, hs => by
+    have ih := nextOf_eq_length (evs := evs) (fun j hj => hs j (List.mem_cons_of_mem _ hj))
+    rw [nextOf_cons, deliveredSeq_cons, List.length_append, ← ih]
+    cases ev with
+    | delivered b a n q time t now =>
+      simp only [CEvent.nextStep, CEvent.deliveredFrom]
+      split <;> simp
+    | skipped b a j =>
+      simp only [CEvent.nextStep, CEvent.deliveredFrom, Option.toList_none, List.length_nil, Nat.add_zero]
+      split
+      · rename_i hb; obtain ⟨rfl, rfl⟩ := hb; exact absurd (List.mem_cons_self ..) (hs j)
+      · rfl
+    | _ => simp [CEvent.nextStep, CEvent.deliveredFrom]
+
+/-- Without skips, the numbers a client delivers from a sender are 0, 1, 2, …, in order. -/
+theorem Exec.delivered_numbered (h : Exec w evs) {B A : Fpr} (hs : ∀ j, CEvent.skipped B A j ∉ evs) :
+    (deliveredSeq evs B A).map (·.2.1) = List.range (deliveredSeq evs B A).length := by
+  induction h with
+  | nil => rfl
+  | @recv evs B' skB next x e now' hr _ _ hnext hrecv ih =>
+    have hs' : ∀ j, CEvent.skipped B A j ∉ evs := fun j hj => hs j (List.mem_cons_of_mem _ hj)
+    have hseq : e.seq = next e.fromFpr := Core.receive_in_order (S := Concrete.scheme) hrecv
+    rw [deliveredSeq_cons]
+    simp only [CEvent.deliveredFrom]
+    by_cases hb : B' = B ∧ e.fromFpr = A
+    · obtain ⟨rfl, rfl⟩ := hb
+      simp [ih hs', List.range_succ, hseq, hnext, nextOf_eq_length hs']
+    · simpa [hb] using ih hs'
+  | send _ _ _ _ _ _ ih =>
+    rw [deliveredSeq_cons, deliveredSeq_cons]
+    simpa [CEvent.deliveredFrom] using
+      ih (fun j hj => hs j (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ hj)))
+  | net _ ih | outside _ _ _ _ _ ih | skip _ _ _ ih =>
+    rw [deliveredSeq_cons]
+    simpa [CEvent.deliveredFrom] using ih (fun j hj => hs j (List.mem_cons_of_mem _ hj))
+
+/-- From an honest sender, each message a client delivers is one that sender sent it, as it is. -/
+theorem delivered_mem_sent (asm : Assumptions w evs) (h : Exec w evs) {B A : Fpr} (hA : w.honest A)
+    {x : Item} (hx : x ∈ deliveredSeq evs B A) : x ∈ sentSeq evs A B := by
+  obtain ⟨n, q, time, t, now, rfl, hm⟩ := mem_deliveredSeq.mp hx
+  exact mem_sentSeq.mpr ⟨n, q, time, t, rfl, authenticity asm h hm hA⟩
+
+/-- **Ordered delivery on bytes**: from an honest sender, with no gap skipped, what `B`'s client
+    delivered from `A` is a prefix of what `A`'s client sent to `B`: the same messages, in the same
+    order, none missing in between, none added. -/
+theorem delivered_prefix (asm : Assumptions w evs) (h : Exec w evs) {A B : Fpr} (hA : w.honest A)
+    (hs : ∀ j, CEvent.skipped B A j ∉ evs) : deliveredSeq evs B A <+: sentSeq evs A B :=
+  Model.prefix_of_numbered (Exec.delivered_numbered h hs) (Exec.sent_numbered h A B)
+    (fun _ hx => delivered_mem_sent asm h hA hx)
+
+/-- **Every number below the one expected is accounted for** (no assumption): a message delivered
+    from that sender with that number, or a gap the user skipped. -/
+theorem Exec.delivered_or_skipped (h : Exec w evs) {B A : Fpr} {i : Nat} (hi : i < nextOf evs B A) :
+    (∃ x ∈ deliveredSeq evs B A, x.2.1 = i) ∨
+      ∃ j evs₁ evs₀, evs = evs₁ ++ CEvent.skipped B A j :: evs₀ ∧ nextOf evs₀ B A ≤ i ∧ i < j := by
+  have lift : ∀ (ev : CEvent) (evs : List CEvent),
+      ((∃ x ∈ deliveredSeq evs B A, x.2.1 = i) ∨
+        ∃ j evs₁ evs₀, evs = evs₁ ++ CEvent.skipped B A j :: evs₀ ∧ nextOf evs₀ B A ≤ i ∧ i < j) →
+      ((∃ x ∈ deliveredSeq (ev :: evs) B A, x.2.1 = i) ∨
+        ∃ j evs₁ evs₀, ev :: evs = evs₁ ++ CEvent.skipped B A j :: evs₀ ∧ nextOf evs₀ B A ≤ i ∧ i < j) := by
+    rintro ev evs (⟨x, hx, hq⟩ | ⟨j, evs₁, evs₀, rfl, h1, h2⟩)
+    · exact .inl ⟨x, by rw [deliveredSeq_cons]; exact List.mem_append_left _ hx, hq⟩
+    · exact .inr ⟨j, ev :: evs₁, evs₀, rfl, h1, h2⟩
+  induction h with
+  | nil => simp [nextOf] at hi
+  | @recv evs B' skB next x e now' hr _ _ hnext hrecv ih =>
+    have hseq : e.seq = next e.fromFpr := Core.receive_in_order (S := Concrete.scheme) hrecv
+    simp only [nextOf_cons, CEvent.nextStep] at hi
+    by_cases hb : B' = B ∧ e.fromFpr = A
+    · obtain ⟨rfl, rfl⟩ := hb
+      simp only [and_self, ↓reduceIte] at hi
+      rcases Nat.lt_succ_iff_lt_or_eq.mp hi with hi | rfl
+      · exact lift _ _ (ih hi)
+      · refine .inl ⟨(e.msgId, e.seq, e.timestamp, e.body), ?_, by simp [hseq, hnext]⟩
+        rw [deliveredSeq_cons]; simp [CEvent.deliveredFrom]
+    · simp only [hb, ↓reduceIte] at hi
+      exact lift _ _ (ih hi)
+  | @skip evs B' A' j hr _ hj ih =>
+    simp only [nextOf_cons, CEvent.nextStep] at hi
+    by_cases hb : B' = B ∧ A' = A
+    · obtain ⟨rfl, rfl⟩ := hb
+      simp only [and_self, ↓reduceIte] at hi
+      by_cases hlt : i < nextOf evs B' A'
+      · exact lift _ _ (ih hlt)
+      · exact .inr ⟨j, [], evs, rfl, by omega, hi⟩
+    · simp only [hb, ↓reduceIte] at hi
+      exact lift _ _ (ih hi)
+  | send _ _ _ _ _ _ ih =>
+    simp only [nextOf_cons, CEvent.nextStep] at hi
+    exact lift _ _ (lift _ _ (ih hi))
+  | net _ ih | outside _ _ _ _ _ ih =>
+    simp only [nextOf_cons, CEvent.nextStep] at hi
+    exact lift _ _ (ih hi)
+
+/-- **Ordered delivery with skips, on bytes**: from an honest sender, every number below the one
+    `B`'s client expects is a message it delivered, exactly as `A` sent it to `B`, or inside a gap
+    `B`'s user skipped. -/
+theorem delivered_except_skips (asm : Assumptions w evs) (h : Exec w evs) {B A : Fpr} (hA : w.honest A)
+    {i : Nat} (hi : i < nextOf evs B A) :
+    (∃ x ∈ deliveredSeq evs B A, x.2.1 = i ∧ x ∈ sentSeq evs A B) ∨
+      ∃ j evs₁ evs₀, evs = evs₁ ++ CEvent.skipped B A j :: evs₀ ∧ nextOf evs₀ B A ≤ i ∧ i < j := by
+  rcases Exec.delivered_or_skipped h hi with ⟨x, hx, hq⟩ | hskip
+  · exact .inl ⟨x, hx, hq, delivered_mem_sent asm h hA hx⟩
+  · exact .inr hskip
+
 /-! ## The client is the `recv` and `skip` steps -/
 
 /-- **`Client.accept` is the `recv` step of `Exec`**: a message the client delivers, from a state
@@ -329,6 +538,31 @@ theorem skip_exec (h : Exec w evs) {B : Fpr} {contacts : List Client.Contact} {s
   have ha := hint a'
   simp only [Client.State.next] at ha
   split <;> simp_all
+
+/-- **`Client.State.prepareSend` is the `send` step of `Exec`**: a message the client composes, from
+    a state whose sent counters are the run's (`sendStateIntegrity`: `sent.json` records what this
+    user sent), extends the run by a `send` with the number the run requires, and the new state's
+    counters are again the run's. -/
+theorem send_exec (h : Exec w evs) {A : Fpr} {skA : OpenPGP.SecretKeyBlock} {c : Client.Contact}
+    {st st' : Client.State} {o : Client.Outgoing} {x id : List UInt8} {time : Nat}
+    {rnd : OpenPGP.EncryptionRandomness} {body : List UInt8}
+    (hA : w.honest A) (hsk : w.secretKey A = some skA)
+    (hc : (w.contacts A).lookup c.fingerprint = some c.key)
+    (hint : Environment.sendStateIntegrity evs A st)
+    (hp : st.prepareSend skA c id time rnd body = .ok (st', o, x)) :
+    Exec w (.wire x :: .sent A c.fingerprint id o.seq time body :: evs) ∧
+      Environment.sendStateIntegrity (.wire x :: .sent A c.fingerprint id o.seq time body :: evs) A st' := by
+  obtain ⟨hw, hseq, hsent⟩ := Client.prepareSend_eq_ok hp
+  rw [hseq]
+  refine ⟨Exec.send h hA hsk hc (hint _) hw, fun b => ?_⟩
+  have hb := hint b
+  simp only [Client.State.nextSent, sentCount] at hb ⊢
+  rw [hsent, sentSeq_cons, sentSeq_cons]
+  simp only [Client.State.recordSent, Counters.get_set, CEvent.sentBy, true_and]
+  by_cases hcb : b = c.fingerprint
+  · subst hcb; simp [hb]
+  · have : ¬ c.fingerprint = b := fun e => hcb e.symm
+    simp [hcb, this, hb]
 
 /-- **Archiving is invisible to the run** (D12): the archived state's counters are the same, so
     `localStateIntegrity` still holds and no event is needed. -/

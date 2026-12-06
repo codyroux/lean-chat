@@ -308,6 +308,11 @@ with it:
   `deliveries_le_one` and `no_replay` with no assumption; `accept_exec` needs only
   `localStateIntegrity` (the inbox's counters are the run's), no longer `State.Inv`.
 
+Stage 34 (`Security.lean`): the ordering theorems on bytes. `Exec.sent_numbered`,
+`Exec.delivered_increasing`, `Exec.delivered_numbered` and `Exec.delivered_or_skipped` take no
+assumption; `delivered_prefix` and `delivered_except_skips` take `Assumptions`. `send_exec` (the
+client's `State.prepareSend` is the `Exec.send` step, under `sendStateIntegrity`).
+
 Stage 33 (`Model/Ordering.lean`): `sent_numbered`, `delivered_increasing`, `delivered_mem_sent`,
 `delivered_numbered`, `delivered_prefix` (from an honest sender, without skips, delivered is a prefix
 of sent), `delivered_or_skipped` and `delivered_except_skips`. `Model/Attacks.lean` adds

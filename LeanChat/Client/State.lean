@@ -1,4 +1,5 @@
 import LeanChat.Protocol.Concrete
+import LeanChat.OpenPGP.Armor
 
 /-!
 # The client's state, and accepting a message (`docs/PLAN.md` §2.3, §10.1)
@@ -224,6 +225,30 @@ def State.nextSent (st : State) (to : List UInt8) : Nat := st.sent.get to
 /-- Count a message sent to `to`. -/
 def State.recordSent (st : State) (to : List UInt8) : State :=
   { st with sent := st.sent.set to (st.sent.get to + 1) }
+
+/-- **The client's send step** (D8, D11): compose `body` to `c` with the next number for it, count
+    that number as used and keep the message in the outbox. The new state, the outbox entry, and the
+    message's bytes. -/
+def State.prepareSend (st : State) (me : SecretKeyBlock) (c : Contact) (id : List UInt8) (time : Nat)
+    (rnd : EncryptionRandomness) (body : List UInt8) : Except String (State × Outgoing × List UInt8) :=
+  match compose me c.key id (st.nextSent c.fingerprint) time rnd body with
+  | .error e => .error e
+  | .ok w =>
+    let o : Outgoing := { to := c.fingerprint, name := c.name, seq := st.nextSent c.fingerprint,
+                          message := Armor.encode { kind := .message, data := Bytes.ofList w } }
+    .ok ({ st.recordSent c.fingerprint with outbox := st.outbox ++ [o] }, o, w)
+
+theorem prepareSend_eq_ok {st : State} {me : SecretKeyBlock} {c : Contact} {id : List UInt8}
+    {time : Nat} {rnd : EncryptionRandomness} {body : List UInt8} {st' : State} {o : Outgoing}
+    {w : List UInt8} (h : st.prepareSend me c id time rnd body = .ok (st', o, w)) :
+    compose me c.key id (st.nextSent c.fingerprint) time rnd body = .ok w ∧
+      o.seq = st.nextSent c.fingerprint ∧ st'.sent = (st.recordSent c.fingerprint).sent := by
+  unfold State.prepareSend at h
+  split at h
+  · cases h
+  · rename_i w' hw
+    cases h
+    exact ⟨hw, rfl, rfl⟩
 
 /-- Senders with held messages: the number expected from each, and how many are held. -/
 def State.heldSummary (st : State) : List (List UInt8 × Nat × Nat) :=

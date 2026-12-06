@@ -50,7 +50,7 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S31 Sequence numbers in the protocol and the client | ✅ done | Stretch goal: ordered delivery (§10.1). Envelope v2 with `seq`; check 6 compares it with the number expected (`replay` below, `early` above); `receive` = `authenticate` (1–5) then `inOrder` (6). The client counts what it received from its inbox (no seen-set), holds early messages and releases them in order, and saves its sent counters before a message leaves. Proved: the inbox holds each sender's messages 0, 1, …, k−1 in order; every S25–S30 theorem re-proved with numbered events, no-replay now from the counter (`delivered_seq_lt`). `open` holds and releases offline; an evil server that reorders a page: shown as written |
 | S32 Skips and the outbox | ✅ done | §10.1. `lean-chat skip NAME` and `/skip`: the gap before a contact's lowest held message is recorded in the inbox (an entry of its own) and the held messages shown. The outbox: a message is composed and saved with its number (one write, `sent.json`) before it is posted; `send`, `inbox` and `chat` post what it holds first; a message the server refuses (4xx) is dropped and reported. The model and `Exec` gain a `skip` rule; `skip_exec`: `Client.State.skipGap` is that step. Proved: the inbox's entries from each sender cover 0, 1, …, k−1, each once, in order. Evil-server `dropFirst` mode |
 | S33 The ordering theorem (symbolic) | ✅ done | §10.1. `Model.Ordering`: `sentSeq`/`deliveredSeq` (oldest first); `sent_numbered` (the `send` rule now numbers each sender's messages to a recipient 0, 1, 2, …), `delivered_increasing`, `delivered_mem_sent`, **`delivered_prefix`** (honest sender, no skip: delivered is a prefix of sent), **`delivered_except_skips`** (every number below the counter delivered exactly as sent, or inside a skip). `reorder_attack` and `drop_attack` without check 6. `Exec.send` numbers likewise, so `DolevYaoSound` stays satisfiable |
-| S34 Ordering on bytes, and release | ⏳ next | §10.1 |
+| S34 Ordering on bytes, and release | ✅ done | §10.1 complete. On bytes: `Exec.sent_numbered`, `Exec.delivered_increasing`, `Exec.delivered_or_skipped` (no assumption), `delivered_prefix` and `delivered_except_skips` (under `Assumptions`, through `authenticity`). `send_exec`: the client's `State.prepareSend` is `Exec.send`, under the new `Environment.sendStateIntegrity`. `SECURITY_PROOF.md` and `PROTOCOL_MODEL.md` rewritten for stages 31–36 (23 diagrams) |
 | S35 Bounding the inbox | ✅ done | §10.2. `State.archived` (per sender, the number archived entries reached) is the base of the counters; `State.archive n` drops the first `n` entries. Proved: `archive_next` (no counter changes), `archive_inv`, `Security.archive_integrity`; `inbox_in_order` now covers `archived f` to `next f`. `lean-chat archive [--keep N \| --days D]`, and automatic archiving above 2000 entries (down to 1000); archived entries go to `archive.jsonl` first |
 | S36 Freshness cutoff | ✅ done | §10.2. Check 7: `Core.receive` takes a window (`window now`: at most `maxAge` = 30 days before the receiver's clock, at most `maxSkew` = 5 minutes after it), checked after 1–5 and before 6, so a message refused for its time is never held (`stale`, `fromTheFuture`). Delivery events record the receiver's clock. Proved: `delivered_fresh` (model and bytes, no assumption) and `delivered_within` (with authenticity: sent as is, at most 30 days before delivery). A held message stale by its turn is dropped. Evil-server demo: a month-old message refused, the next held, shown by `skip` |
 
@@ -1370,6 +1370,22 @@ no new rule, and the client theorems already cover it.
 - Docs: `SECURITY_PROOF.md`, `PROTOCOL_MODEL.md` (new diagrams: held message, skip, reordering
   attack), `ASSUMPTIONS.md`, `USER-GUIDE.md`.
 - *Demo:* `lake exe trust-report` lists the new theorems with their assumptions.
+- *As built:*
+  - **The ordering theorems on bytes are proved on `Exec` directly**, by the same arguments as in
+    the model: `CEvent.sentBy`/`deliveredFrom`, `sentSeq`/`deliveredSeq` (oldest first, `Item` =
+    id × number × time × body), `sentCount` as `sentSeq`'s length. Transporting the symbolic ones
+    through `DolevYaoSound` would need the `Concretization` to be injective on agents, which it
+    need not be. Only "a delivery from an honest sender is one of its sends" uses the assumptions,
+    through `Security.authenticity`. `Model.prefix_of_numbered` was generalized to any element
+    type to serve both.
+  - **`State.prepareSend`** is the client's send step as a pure function: compose with the next
+    number, count it, and add the message to the outbox. `queueLocked` (used by `send` and `chat`)
+    calls it with fresh randomness. `send_exec` proves it is `Exec.send`, from
+    `sendStateIntegrity` (the sent counters are the run's), which is a new assumption, the sender's
+    counterpart of `localStateIntegrity`. `seal` still takes its number with `takeSeq`, with no
+    outbox, since its message leaves as a file.
+  - `DolevYaoSound` needed no restatement: its `obs` already compares `sent`, `delivered` and
+    `skipped` events, which carry the numbers and the clock.
 
 ### 10.2 The bounded cutoff (S35–S36)
 

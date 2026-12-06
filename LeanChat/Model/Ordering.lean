@@ -186,14 +186,14 @@ theorem delivered_numbered (h : Trace bad evs) {B A : Agent} (hs : ∀ j, Event.
     simpa [deliveredFrom] using ih (fun j hj => hs j (List.mem_cons_of_mem _ hj))
 
 /-- Two lists numbered 0, 1, 2, …, the first's entries all in the second: the first is a prefix. -/
-theorem prefix_of_numbered {d s : List (Nat × Nat × Nat × Nat)}
-    (hd : d.map (·.2.1) = List.range d.length) (hs : s.map (·.2.1) = List.range s.length)
+theorem prefix_of_numbered {α : Type} {num : α → Nat} {d s : List α}
+    (hd : d.map num = List.range d.length) (hs : s.map num = List.range s.length)
     (hsub : ∀ x ∈ d, x ∈ s) : d <+: s := by
-  have qd : ∀ i (hi : i < d.length), d[i].2.1 = i := fun i hi => by
+  have qd : ∀ i (hi : i < d.length), num d[i] = i := fun i hi => by
     have := congrArg (·[i]?) hd
     simp only [List.getElem?_map, List.getElem?_range hi, List.getElem?_eq_getElem hi] at this
     simpa using this
-  have qs : ∀ i (hi : i < s.length), s[i].2.1 = i := fun i hi => by
+  have qs : ∀ i (hi : i < s.length), num s[i] = i := fun i hi => by
     have := congrArg (·[i]?) hs
     simp only [List.getElem?_map, List.getElem?_range hi, List.getElem?_eq_getElem hi] at this
     simpa using this

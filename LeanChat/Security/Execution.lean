@@ -74,13 +74,28 @@ def nextOf : List CEvent → Fpr → Fpr → Nat
   | [], _, _ => 0
   | ev :: evs, b, a => ev.nextStep b a (nextOf evs b a)
 
-/-- Whether an event is a message `a` sent to `b`. -/
-def CEvent.isSentTo (a b : Fpr) : CEvent → Bool
-  | .sent a' b' _ _ _ _ => decide (a' = a ∧ b' = b)
-  | _ => false
+/-- A message as the ordering theorems see it: id, number, signed time, body. -/
+abbrev Item := List UInt8 × Nat × Nat × List UInt8
+
+/-- The `sent` event `ev` if it is from `a` to `b`. -/
+def CEvent.sentBy (a b : Fpr) : CEvent → Option Item
+  | .sent a' b' n q time t => if a' = a ∧ b' = b then some (n, q, time, t) else none
+  | _ => none
+
+/-- The `delivered` event `ev` if it is `b`'s delivery from `a`. -/
+def CEvent.deliveredFrom (b a : Fpr) : CEvent → Option Item
+  | .delivered b' a' n q time t _ => if b' = b ∧ a' = a then some (n, q, time, t) else none
+  | _ => none
+
+/-- What `a` sent to `b` in the run, oldest first. -/
+def sentSeq (evs : List CEvent) (a b : Fpr) : List Item := evs.reverse.filterMap (CEvent.sentBy a b)
+
+/-- What `b` delivered as from `a` in the run, oldest first. -/
+def deliveredSeq (evs : List CEvent) (b a : Fpr) : List Item :=
+  evs.reverse.filterMap (CEvent.deliveredFrom b a)
 
 /-- How many messages `a` has sent to `b` in the run: the number its next one carries (D8). -/
-def sentCount (evs : List CEvent) (a b : Fpr) : Nat := evs.countP (CEvent.isSentTo a b)
+def sentCount (evs : List CEvent) (a b : Fpr) : Nat := (sentSeq evs a b).length
 
 /-- The runs of a deployment. -/
 inductive Exec (w : World) : List CEvent → Prop

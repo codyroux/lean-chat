@@ -17,6 +17,8 @@ need.
 * `localStateIntegrity`: an honest client's state records every message it delivered, so the
   number it expects from each sender is the run's: the inbox is never rolled back or deleted, and
   a key is used from one profile only.
+* `sendStateIntegrity`: an honest client's sent counters are the run's: `sent.json` is never rolled
+  back, and a key sends from one profile only (Stage 34).
 
 **About cryptography** (`DolevYao`):
 * `DolevYaoSound`: every run of the concrete code has a symbolic counterpart: a `Model.Trace`, with
@@ -58,6 +60,12 @@ def signatureDomain (evs : List CEvent) : Prop :=
     and the key is used from one profile only. -/
 def localStateIntegrity (evs : List CEvent) (b : Fpr) (st : Client.State) : Prop :=
   ∀ a, st.next a = nextOf evs b a
+
+/-- **sendStateIntegrity**: `a`'s client numbers its next message to each contact with how many it
+    sent that contact in the run: `sent.json` is never rolled back, and the key sends from one profile
+    only. -/
+def sendStateIntegrity (evs : List CEvent) (a : Fpr) (st : Client.State) : Prop :=
+  ∀ b, st.nextSent b = sentCount evs a b
 
 end Environment
 
