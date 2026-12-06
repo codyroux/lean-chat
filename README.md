@@ -24,7 +24,9 @@ Status: all 30 stages of [docs/PLAN.md](docs/PLAN.md) are done.
 
 [docs/SECURITY_PROOF.md](docs/SECURITY_PROOF.md) says in plain words what is proved, under which
 assumptions, and what is not claimed (metadata, forward secrecy, delivery, among others).
-[docs/ASSUMPTIONS.md](docs/ASSUMPTIONS.md) is the register of assumptions. `lake exe trust-report`
+[docs/PROTOCOL_MODEL.md](docs/PROTOCOL_MODEL.md) gives every modelled interaction as a sequence
+diagram, with the theorem statements in Lean. [docs/ASSUMPTIONS.md](docs/ASSUMPTIONS.md) is the
+register of assumptions. `lake exe trust-report`
 audits the library: no `axiom` and no `sorry`, foreign code only in `LeanChat.Trust`, and each
 security theorem with the assumptions it takes and its axioms.
 

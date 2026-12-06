@@ -3,7 +3,9 @@
 This document states, in English, what is proved about lean-chat, under which assumptions, and
 what is not claimed. Each statement names the Lean theorem it renders. Everything named here is
 checked by Lean when `lake build` runs. The audit `lake exe trust-report` prints each theorem's
-assumptions and axioms (see [How to check](#how-to-check)).
+assumptions and axioms (see [How to check](#how-to-check)). For readers who verify protocols,
+[PROTOCOL_MODEL.md](PROTOCOL_MODEL.md) has sequence diagrams of every modelled interaction and the
+theorem statements in Lean.
 
 ## In one paragraph
 
