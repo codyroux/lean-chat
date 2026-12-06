@@ -79,7 +79,8 @@ def parseContacts (text : String) : Except String (List Contact) := do
 
 def Delivered.toJson (d : Delivered) : Lean.Json :=
   Lean.Json.mkObj [("from", d.sender), ("fromFpr", hexOf d.env.fromFpr), ("toFpr", hexOf d.env.toFpr),
-    ("id", hexOf d.env.msgId), ("seq", d.env.seq), ("time", d.env.timestamp), ("text", d.env.text)]
+    ("id", hexOf d.env.msgId), ("seq", d.env.seq), ("time", d.env.timestamp), ("text", d.env.text),
+    ("receivedAt", d.receivedAt)]
 
 def Delivered.fromJson? (j : Lean.Json) : Except String Delivered := do
   let hexField (name : String) : Except String (List UInt8) := do
@@ -93,7 +94,9 @@ def Delivered.fromJson? (j : Lean.Json) : Except String Delivered := do
   let timestamp ← j.getObjValAs? Nat "time"
   let text ← j.getObjValAs? String "text"
   let sender ← j.getObjValAs? String "from"
-  return { sender, env := { fromFpr, toFpr, msgId, seq, timestamp, body := Bytes.toList text.toUTF8 } }
+  let receivedAt := (j.getObjValAs? Nat "receivedAt").toOption.getD 0
+  return { sender, env := { fromFpr, toFpr, msgId, seq, timestamp, body := Bytes.toList text.toUTF8 },
+           receivedAt }
 
 /-- A message as `Delivered.toJson`; a skip as `{"skip": true, "from", "fromFpr", "first", "upto"}`. -/
 def Entry.toJson : Entry → Lean.Json
@@ -333,7 +336,7 @@ def Profile.saveReceived (p : Profile) (st : State) (crash : Crash := {}) : IO S
 def Profile.receiveLocked (p : Profile) (me : SecretKeyBlock) (contacts : List Contact) (w : List UInt8)
     (crash : Crash := {}) : IO (Decision × List Delivered) := do
   let st ← p.loadState
-  let (st', d, released) := receiveOne me contacts st w
+  let (st', d, released) := receiveOne me contacts (← KeyGen.now) st w
   if st' != st then discard <| p.saveReceived st' crash
   return (d, released)
 
@@ -394,7 +397,7 @@ def Profile.unqueueLocked (p : Profile) (o : Outgoing) : IO Unit := do
 def Profile.skipLocked (p : Profile) (me : SecretKeyBlock) (contacts : List Contact) (f : List UInt8) :
     IO (Option ((Nat × Nat) × List Delivered)) := do
   let st ← p.loadState
-  match skip me contacts st f with
+  match skip me contacts (← KeyGen.now) st f with
   | some (st', gap, released) =>
     discard <| p.saveReceived st'
     return some (gap, released)

@@ -13,8 +13,10 @@ design. The Lean sources are the authority. Every statement below is copied from
 > **Being updated (stages 31–34, `docs/PLAN.md` §10.1).** Messages are now numbered. Check 6
 > compares the message's sequence number with the one expected from its sender, instead of looking
 > it up in a seen-set; the envelope, and the model's `sent` and `delivered` events, carry the number.
-> Stage 31 re-proved every theorem below in that form. This document still describes the seen-set,
-> and stage 34 brings it up to date, with the new ordering theorem.
+> Stage 31 re-proved every theorem below in that form. Stage 32 added skips, Stage 35 archiving, and
+> Stage 36 a seventh check (the signed time within 30 days of the receiver's clock, with the theorems
+> `delivered_fresh` and `delivered_within`). This document still describes the seen-set, and stage
+> 34 brings it up to date, with the new ordering theorem.
 
 **Contents**
 

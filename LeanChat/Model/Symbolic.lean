@@ -208,17 +208,17 @@ theorem authenticate_eq_ok {b : Agent} {contacts : Agent → Option Agent} {X : 
 
 /-- **What `Core.receive` accepts, symbolically.** `b` accepts `e` from `X` exactly when `X` is a
     message sealed to `b` whose content is the chat signature, by the sender `e` names, on `e`;
-    `e` is addressed to `b`; the sender is pinned (under its own key); and its sequence number is
-    the one `b` expects from it. -/
-theorem receive_eq_ok {b : Agent} {contacts : Agent → Option Agent} {next : Agent → Nat}
-    {X : Msg} {e : Env} :
-    Core.receive Symbolic b contacts next X = .ok e ↔
+    `e` is addressed to `b`; the sender is pinned (under its own key); its signed time is within
+    `b`'s window; and its sequence number is the one `b` expects from it. -/
+theorem receive_eq_ok {b : Agent} {contacts : Agent → Option Agent} {clock : Nat → Timeliness}
+    {next : Agent → Nat} {X : Msg} {e : Env} :
+    Core.receive Symbolic b contacts clock next X = .ok e ↔
       (∃ k, X = sealed b k (chatSig e.fromFpr (encodeEnv e))) ∧ e.toFpr = b ∧
-        contacts e.fromFpr = some e.fromFpr ∧ e.seq = next e.fromFpr := by
+        contacts e.fromFpr = some e.fromFpr ∧ clock e.timestamp = .timely ∧ e.seq = next e.fromFpr := by
   rw [Core.receive_eq_ok_iff_authenticate, authenticate_eq_ok]
   constructor
-  · rintro ⟨⟨h1, h2, h3⟩, h4⟩; exact ⟨h1, h2, h3, h4⟩
-  · rintro ⟨h1, h2, h3, h4⟩; exact ⟨⟨h1, h2, h3⟩, h4⟩
+  · rintro ⟨⟨h1, h2, h3⟩, h4, h5⟩; exact ⟨h1, h2, h3, h4, h5⟩
+  · rintro ⟨h1, h2, h3, h4, h5⟩; exact ⟨⟨h1, h2, h3⟩, h4, h5⟩
 
 end Sym
 

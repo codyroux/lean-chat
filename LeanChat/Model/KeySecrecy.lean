@@ -209,8 +209,8 @@ theorem sent_honest (h : Run rcv bad evs) {A B : Agent} {n q time t : Nat}
     exact ih hs
 
 /-- Only honest agents deliver. -/
-theorem delivered_honest (h : Run rcv bad evs) {B A : Agent} {n q time t : Nat}
-    (hd : Event.delivered B A n q time t ∈ evs) : B ∉ bad := by
+theorem delivered_honest (h : Run rcv bad evs) {B A : Agent} {n q time t now : Nat}
+    (hd : Event.delivered B A n q time t now ∈ evs) : B ∉ bad := by
   induction h with
   | nil => cases hd
   | recv _ hB _ _ ih =>
@@ -248,7 +248,7 @@ theorem used_of_sent {a b : Agent} {n q time t : Nat} (h : Event.sent a b n q ti
       exact ⟨used_mono ev h1, used_mono ev h2⟩
 
 /-- The id and the body of a `delivered` event are used from then on. -/
-theorem used_of_delivered {b a : Agent} {n q time t : Nat} (h : Event.delivered b a n q time t ∈ evs) :
+theorem used_of_delivered {b a : Agent} {n q time t now : Nat} (h : Event.delivered b a n q time t now ∈ evs) :
     Msg.nonce n ∈ used evs ∧ Msg.text t ∈ used evs := by
   induction evs with
   | nil => cases h

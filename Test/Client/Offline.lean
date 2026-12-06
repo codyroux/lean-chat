@@ -133,48 +133,59 @@ def stateSuite : Suite := .mk "client-state" do
   let w2 ← orThrow "compose" (compose a b.pub (idOf 2) 1 created rnd (text "two"))
   let w3 ← orThrow "compose" (compose a b.pub (idOf 3) 2 created rnd (text "three"))
   let cs := [contactOf "alice" a]
-  let (st1, d1) := accept b cs {} w1
+  let (st1, d1) := accept b cs (created + 10) {} w1
   check "first message delivered, from 'alice'" (match d1 with
     | .delivered d => d.sender == "alice" && d.env.text == "one"
     | _ => false)
-  let (st2, d2) := accept b cs st1 w1
+  let (st2, d2) := accept b cs (created + 10) st1 w1
   checkEq "the same message again: rejected as a replay" d2 (.rejected .replay)
   checkEq "a rejection leaves the state unchanged" st2 st1
-  let st := acceptAll b cs {} [w1, w1, w2, w1, w2, text "junk"]
+  let st := acceptAll b cs (created + 10) {} [w1, w1, w2, w1, w2, text "junk"]
   checkEq "acceptAll: two deliveries out of six" (st.messages.map (·.env.text)) ["one", "two"]
   check "acceptAll: the invariant holds" (decide st.Inv)
   checkEq "the number expected next from Alice" (st.next (fingerprint a.pub)) 2
   -- Out of order: three, then two, then one. Three and two are held; one releases both, in order.
-  let (s1, dA, rA) := receiveOne b cs {} w3
+  let (s1, dA, rA) := receiveOne b cs (created + 10) {} w3
   checkEq "message 3 first: held (message 1 expected)" dA (.held "alice" 0 2)
   checkEq "nothing delivered yet" (rA.length, s1.inbox.length, s1.held.length) (0, 0, 1)
-  let (s2, dB, _) := receiveOne b cs s1 w2
+  let (s2, dB, _) := receiveOne b cs (created + 10) s1 w2
   checkEq "message 2: held too" dB (.held "alice" 0 1)
-  let (s2', dB', _) := receiveOne b cs s2 w3
+  let (s2', dB', _) := receiveOne b cs (created + 10) s2 w3
   checkEq "message 3 again: held once only" (dB', s2'.held.length) (.held "alice" 0 2, 2)
   checkEq "what is held" (heldReport cs s2) ["2 message(s) from alice held: message 1 has not arrived"]
-  let (s3, dC, released) := receiveOne b cs s2 w1
+  let (s3, dC, released) := receiveOne b cs (created + 10) s2 w1
   checkEq "message 1: delivered" (match dC with | .delivered d => d.env.text | _ => "") "one"
   checkEq "then the held messages, in order" (released.map (·.env.text)) ["two", "three"]
   checkEq "the inbox is in order, nothing held" (s3.messages.map (·.env.seq), s3.held.length) ([0, 1, 2], 0)
   check "the invariant holds" (decide s3.Inv)
   checkEq "acceptAll, any order: the same inbox"
-    ((acceptAll b cs {} [w3, w2, w3, w1, w1]).messages.map (·.env.text)) ["one", "two", "three"]
+    ((acceptAll b cs (created + 10) {} [w3, w2, w3, w1, w1]).messages.map (·.env.text)) ["one", "two", "three"]
+  -- Check 7 (Stage 36): a stale message is refused; a held message stale by its turn is dropped.
+  checkEq "received more than 30 days after it was signed: refused (stale)"
+    (accept b cs (created + maxAge + 1) {} w1).2 (.rejected .stale)
+  let wA ← orThrow "compose" (compose a b.pub (idOf 8) 0 (created + maxAge) rnd (text "fresh first"))
+  let wB ← orThrow "compose" (compose a b.pub (idOf 9) 1 created rnd (text "old second"))
+  let (h1, hd1, _) := receiveOne b cs (created + 10) {} wB
+  checkEq "the old second message, early: held" (hd1, h1.held.length) (.held "alice" 0 1, 1)
+  let (h2, hd2, rel2) := receiveOne b cs (created + maxAge + 1) h1 wA
+  checkEq "the first, fresh: delivered; the held one, stale by now: dropped, not shown"
+    ((match hd2 with | .delivered d => d.env.text | _ => ""), rel2.length, h2.held.length) ("fresh first", 0, 0)
+  checkEq "the receiver's clock is recorded" (h2.messages.map (·.receivedAt)) [created + maxAge + 1]
   -- Skipping (Stage 32): message 1 never arrives; 2 and 3 are held; the skip shows them.
   let fa := fingerprint a.pub
-  checkEq "nothing held: no gap to skip" ((skip b cs {} fa).map (·.2.1)) none
+  checkEq "nothing held: no gap to skip" ((skip b cs (created + 10) {} fa).map (·.2.1)) none
   checkEq "a held message but no gap (it is next): no skip" ((State.skipGap s1 cs (fingerprint b.pub)).map (·.2)) none
-  match skip b cs s2 fa with
+  match skip b cs (created + 10) s2 fa with
   | some (s4, gap, released) =>
     checkEq "skip: the gap is message 1 (number 0)" gap (0, 1)
     checkEq "skip: then 2 and 3, in order" (released.map (·.env.text)) ["two", "three"]
     checkEq "the inbox: the skip, then the messages" (s4.inbox.map (·.covers), s4.next fa) ([[0], [1], [2]], 3)
     check "the invariant holds after a skip" (decide s4.Inv)
-    checkEq "message 1 arriving now: a replay" (accept b cs s4 w1).2 (.rejected .replay)
+    checkEq "message 1 arriving now: a replay" (accept b cs (created + 10) s4 w1).2 (.rejected .replay)
     checkEq "inbox with a skip: JSON-lines roundtrip" (parseInbox (renderInbox s4.inbox) |>.toOption) (some s4.inbox)
   | none => check "skip with messages held" false
   -- A gap of several: message 3 alone held, 1 and 2 skipped at once.
-  match skip b cs s1 fa with
+  match skip b cs (created + 10) s1 fa with
   | some (s5, gap, released) =>
     checkEq "skip of two: the gap is messages 1 and 2" gap (0, 2)
     checkEq "skip of two: message 3 shown" (released.map (·.env.text)) ["three"]
@@ -336,8 +347,9 @@ def faultSuite : Suite := .mk "fault-injection" do
   let a ← alice
   let b ← bob
   let rnd ← EncryptionRandomness.generate
-  let earlier ← orThrow "compose" (compose a b.pub (idOf 1) 0 created rnd (text "earlier"))
-  let w ← orThrow "compose" (compose a b.pub (idOf 2) 1 created rnd (text "the message"))
+  let t ← KeyGen.now
+  let earlier ← orThrow "compose" (compose a b.pub (idOf 1) 0 t rnd (text "earlier"))
+  let w ← orThrow "compose" (compose a b.pub (idOf 2) 1 t rnd (text "the message"))
   let points : List (String × Crash) := [
     ("writing the inbox's temporary file", { inbox := some .writingTemp }),
     ("before renaming the inbox", { inbox := some .beforeRename }),
@@ -388,19 +400,20 @@ def archiveSuite : Suite := .mk "archive" do
   let rnd ← EncryptionRandomness.generate
   let cs := [contactOf "alice" a]
   let fa := fingerprint a.pub
+  let t0 ← KeyGen.now
   let ws ← (List.range 4).mapM fun i =>
-    orThrow "compose" (compose a b.pub (idOf (40 + i)) i (created + i) rnd (text s!"m{i}"))
-  let st := acceptAll b cs {} (ws.take 3)
+    orThrow "compose" (compose a b.pub (idOf (40 + i)) i (t0 - 10 + i) rnd (text s!"m{i}"))
+  let st := acceptAll b cs (t0 + 10) {} (ws.take 3)
   -- Pure: archiving the first two entries.
   let (st', old) := st.archive 2
   checkEq "two entries archived, one left" (old.length, st'.inbox.length) (2, 1)
   checkEq "the counter is unchanged" (st'.next fa) (st.next fa)
   check "the invariant holds" (decide st'.Inv)
   checkEq "the archived counter" (st'.archived.get fa) 2
-  checkEq "message 1 again: a replay" (accept b cs st' ws[0]!).2 (.rejected .replay)
-  checkEq "message 4: accepted" ((accept b cs st' ws[3]!).2 matches .delivered _) true
+  checkEq "message 1 again: a replay" (accept b cs (t0 + 10) st' ws[0]!).2 (.rejected .replay)
+  checkEq "message 4: accepted" ((accept b cs (t0 + 10) st' ws[3]!).2 matches .delivered _) true
   checkEq "archiving everything" ((st.archive 10).1.inbox.length, (st.archive 10).1.next fa) (0, 3)
-  checkEq "older than the second message's time: one entry" (st.olderThan (created + 1)) 1
+  checkEq "older than the second message's time: one entry" (st.olderThan (t0 - 9)) 1
   check "an inbox not starting at the archived number is refused"
     (!decide ({ st' with archived := {} } : State).Inv)
   -- In a profile: `archive --keep 1`, then a replay.
@@ -451,7 +464,7 @@ def lockSuite : Suite := .mk "profile-lock" do
     p.ensureDir
     p.saveSecret b
     p.saveContacts [contactOf "alice" a]
-    let w ← orThrow "compose" (compose a b.pub (idOf 3) 0 created (← EncryptionRandomness.generate) (text "locked?"))
+    let w ← orThrow "compose" (compose a b.pub (idOf 3) 0 (← KeyGen.now) (← EncryptionRandomness.generate) (text "locked?"))
     let msg := home / "m.gpg"
     IO.FS.writeBinFile msg (Bytes.ofList w)
     let run := IO.Process.output { cmd := exe.toString, args := #["open", msg.toString, "--home", home.toString, "--profile", "bob"] }

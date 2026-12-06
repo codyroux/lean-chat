@@ -99,8 +99,9 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
 * `LeanChat.Protocol.Envelope` — the chat envelope inside a message, version 2 with the sequence
   number (with decode/encode proofs).
 * `LeanChat.Protocol.{Scheme,Core}` — the protocol, generic over its cryptography: `compose`, and
-  `receive` with the six checks, as `authenticate` (1–5) then `inOrder` (6: the expected sequence
-  number) (with what acceptance and `early` mean, and that honest runs are accepted).
+  `receive` with seven checks, as `authenticate` (1–5), `onTime` (7: the signed time within the
+  receiver's window) and `inOrder` (6: the expected sequence number) (with what acceptance and
+  `early` mean, and that honest runs are accepted).
 * `LeanChat.Protocol.Concrete` — the protocol over OpenPGP, contacts and counters (with the
   correctness of the OpenPGP scheme).
 * `LeanChat.OpenPGP.{SecretKey,KeyGen}` — unprotected secret keys (with roundtrip proofs) and key

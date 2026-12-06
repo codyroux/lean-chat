@@ -76,6 +76,12 @@ assumption). These are the assumptions they take. `Assumptions` bundles those th
 | `DolevYao.DolevYaoSound` | Every run of the concrete code (with `keyBinding`, `localSecrecy`, `signatureDomain`) has a symbolic counterpart: a `Model.Trace` with the same `sent`, `delivered` and `skipped` events, the attacker holding exactly the leaked keys | **The cryptographic assumption**; it cannot be proved in Lean. Justified by the security of Ed25519 (EUF-CMA), ECDH Cv25519 with AES key wrap, and SEIPDv1 with a strict MDC check (as authenticated encryption), with fresh unpredictable randomness, and by computational-soundness results for Dolev–Yao models. The proved codec facts (strict parsing, injective encodings, the envelope inside the signature, Stages 6–14) discharge its parts about formats. It also takes the data honest keys sign outside lean-chat to be known to the attacker, as the symbolic `oracle` rule does |
 | `Assumptions` | The bundle: `DolevYaoSound`, `keyBinding`, `localSecrecy`, `signatureDomain`, `rngFresh` | — |
 
+**Clocks** (Stage 36) are not an assumption of any theorem. `delivered_fresh` and
+`delivered_within` are about the clock readings the run records: the receiver's at delivery, and
+the time the sender signed. That a message is refused when it is more than 30 days old *in real time*
+holds if both users' clocks are roughly right; a receiver whose clock is far behind accepts old
+messages, and one far ahead refuses recent ones.
+
 `no_replay` and `deliveries_le_one` take no assumption: they follow from check 6 of the concrete
 code. `accept_exec` takes `localStateIntegrity`: under it, the client's `accept` is the receiving
 step of the model. `docs/SECURITY_PROOF.md` explains each theorem and what is not claimed.

@@ -93,7 +93,7 @@ def honestSuite : Suite := .mk "protocol-honest" do
     check s!"{name}'s key meets the hypotheses of Concrete.receive_compose" (meetsTheorem k)
   let w ← send a b.pub (idOf 1) "hello Bob"
   let bobsContacts : Contacts := [pin a.pub]
-  let r := receive b bobsContacts z w
+  let r := receive b bobsContacts created z w
   IO.println s!"    Alice to Bob: {verdict r}"
   checkEq "Alice to Bob: accepted, with the envelope composed" r.toOption
     (some { fromFpr := fingerprint a.pub, toFpr := fingerprint b.pub, msgId := idOf 1, seq := 0, timestamp := created,
@@ -101,7 +101,7 @@ def honestSuite : Suite := .mk "protocol-honest" do
   checkEq "the accepted text" (r.toOption.map (·.text)) (some "hello Bob")
   -- The reply, with Bob as sender.
   let w2 ← send b a.pub (idOf 2) "hi Alice ✓"
-  checkEq "Bob to Alice: accepted" ((receive a [pin b.pub] z w2).toOption.map (·.text)) (some "hi Alice ✓")
+  checkEq "Bob to Alice: accepted" ((receive a [pin b.pub] created z w2).toOption.map (·.text)) (some "hi Alice ✓")
   -- The message is a profile message gpg can read: it parses strictly, and opens to a tagged signed message.
   match parseMessage w with
   | .ok m =>
@@ -112,12 +112,12 @@ def honestSuite : Suite := .mk "protocol-honest" do
   | .error err => check "parses" false err
   -- Several contacts, an empty message, a long message.
   let many : Contacts := [pin (← carol).pub, pin (← mallory).pub, pin a.pub]
-  checkEq "accepted with several contacts" ((receive b many z w).toOption.map (·.text)) (some "hello Bob")
+  checkEq "accepted with several contacts" ((receive b many created z w).toOption.map (·.text)) (some "hello Bob")
   let w3 ← send a b.pub (idOf 3) ""
-  checkEq "an empty message" ((receive b many z w3).toOption.map (·.text)) (some "")
+  checkEq "an empty message" ((receive b many created z w3).toOption.map (·.text)) (some "")
   let long := String.ofList (List.replicate 5000 'x')
   let w4 ← send a b.pub (idOf 4) long
-  checkEq "a 5000-character message" ((receive b many z w4).toOption.map (·.text)) (some long)
+  checkEq "a 5000-character message" ((receive b many created z w4).toOption.map (·.text)) (some long)
   -- Composing refuses an invalid envelope.
   check "an id of the wrong length is refused when composing"
     (match compose a b.pub (idOf 1).dropLast 0 created (← rnd) (text "x") with
@@ -145,30 +145,30 @@ def attackSuite : Suite := .mk "protocol-attacks" do
   let d ← dana
   let bobsContacts : Contacts := [pin a.pub, pin m.pub, pin d.pub]
   let w ← send a b.pub (idOf 1) "meet at noon"
-  checkEq "control: Alice's message to Bob is accepted" (verdict (receive b bobsContacts z w))
+  checkEq "control: Alice's message to Bob is accepted" (verdict (receive b bobsContacts created z w))
     "accepted: meet at noon"
 
   -- Tampering: a changed bit in the session key packet, the encrypted data, or the MDC.
   for (where_, pos) in [("session key packet", 20), ("encrypted data", w.length / 2), ("MDC", w.length - 3)] do
     let w' := w.set pos (w.getD pos 0 ^^^ 0x04)
-    expectRejected s!"tampering ({where_})" (receive b bobsContacts z w') 1 (· matches .undecryptable _)
-  expectRejected "truncated" (receive b bobsContacts z w.dropLast) 1 (· matches .undecryptable _)
-  expectRejected "not a message at all" (receive b bobsContacts z (text "hello")) 1 (· matches .undecryptable _)
+    expectRejected s!"tampering ({where_})" (receive b bobsContacts created z w') 1 (· matches .undecryptable _)
+  expectRejected "truncated" (receive b bobsContacts created z w.dropLast) 1 (· matches .undecryptable _)
+  expectRejected "not a message at all" (receive b bobsContacts created z (text "hello")) 1 (· matches .undecryptable _)
 
   -- Wrong recipient: Carol has Alice as a contact, but the message is for Bob.
-  expectRejected "wrong recipient (Carol receives Alice's message to Bob)" (receive c [pin a.pub] z w) 1
+  expectRejected "wrong recipient (Carol receives Alice's message to Bob)" (receive c [pin a.pub] created z w) 1
     (· matches .undecryptable _) "not encrypted to this key"
 
   -- Forwarding: Bob decrypts Alice's message and re-encrypts her signed message to Carol. Checks 1–4
   -- pass (it decrypts for Carol; it is Alice's signature, for chat; it names Alice), check 5 does not.
   let s ← orThrow "Bob opens" (unsealBytes b w)
   let fwd ← orThrow "Bob re-encrypts to Carol" (sealSigned c.pub (← rnd) s)
-  expectRejected "forwarded (Bob re-encrypts Alice's message to Carol)" (receive c [pin a.pub] z fwd) 5
+  expectRejected "forwarded (Bob re-encrypts Alice's message to Carol)" (receive c [pin a.pub] created z fwd) 5
     (· matches .notForUs)
 
   -- Unknown sender: Carol writes to Bob, who has not pinned her key.
   let fromCarol ← send c b.pub (idOf 7) "hi, it's Carol"
-  expectRejected "unknown sender (Carol, not a contact of Bob)" (receive b bobsContacts z fromCarol) 2
+  expectRejected "unknown sender (Carol, not a contact of Bob)" (receive b bobsContacts created z fromCarol) 2
     (· matches .unknownSender)
 
   -- Key mismatch: Mallory (a contact) signs an envelope that names Alice as its sender.
@@ -177,64 +177,73 @@ def attackSuite : Suite := .mk "protocol-attacks" do
   let payload ← orThrow "encode" (encodeEnvelope asAlice)
   let sm ← orThrow "Mallory signs" (m.primary.signMessage created payload)
   let forged ← orThrow "seal" (sealSigned b.pub (← rnd) sm)
-  expectRejected "key mismatch (Mallory signs an envelope naming Alice)" (receive b bobsContacts z forged) 2
+  expectRejected "key mismatch (Mallory signs an envelope naming Alice)" (receive b bobsContacts created z forged) 2
     (· matches .badSignature _)
   -- And if Bob's contact list wrongly pins Mallory's key under Alice's fingerprint: the signature
   -- verifies under the pinned key, but that key's fingerprint is not the one the envelope names.
   let corrupted : Contacts := [(fingerprint a.pub, m.pub)]
-  expectRejected "key mismatch (Mallory's key pinned under Alice's fingerprint)" (receive b corrupted z forged) 4
+  expectRejected "key mismatch (Mallory's key pinned under Alice's fingerprint)" (receive b corrupted created z forged) 4
     (· matches .senderMismatch)
   checkEq "control: with Mallory's key pinned under Alice's fingerprint, Alice's real message fails check 2"
-    ((receive b corrupted z w) matches .error (.badSignature _)) true
+    ((receive b corrupted created z w) matches .error (.badSignature _)) true
 
   -- Signed for chat, but not an envelope.
   let notEnvelope ← orThrow "seal" (sealSigned b.pub (← rnd)
     (← orThrow "sign" (a.primary.signMessage created (text "just some text"))))
-  expectRejected "signed for chat, but not an envelope" (receive b bobsContacts z notEnvelope) 2
+  expectRejected "signed for chat, but not an envelope" (receive b bobsContacts created z notEnvelope) 2
     (· matches .malformed _) "magic"
 
   -- Missing chat tag, and a tag only in the unhashed area (made in process).
   let env1 ← orThrow "encode" (encodeEnvelope { asAlice with body := text "hi Bob", msgId := idOf 9 })
   let untaggedHashed := [Subpacket.issuerFingerprint (Bytes.toList a.pub.primary.fingerprint),
     Subpacket.creationTime created]
-  expectRejected "no chat tag" (receive b bobsContacts z (← signedWith a b.pub untaggedHashed [] env1)) 3
+  expectRejected "no chat tag" (receive b bobsContacts created z (← signedWith a b.pub untaggedHashed [] env1)) 3
     (· matches .notForChat _) "does not carry the lean-chat tag"
   expectRejected "chat tag only in the unhashed area"
-    (receive b bobsContacts z (← signedWith a b.pub untaggedHashed [chatTag.subpacket] env1)) 3
+    (receive b bobsContacts created z (← signedWith a b.pub untaggedHashed [chatTag.subpacket] env1)) 3
     (· matches .notForChat _) "only in the unhashed area"
   checkEq "control: the same subpackets plus the hashed tag are accepted"
-    (verdict (receive b bobsContacts z (← signedWith a b.pub (untaggedHashed ++ [chatTag.subpacket]) [] env1)))
+    (verdict (receive b bobsContacts created z (← signedWith a b.pub (untaggedHashed ++ [chatTag.subpacket]) [] env1)))
     "accepted: hi Bob"
   -- gpg's signed and encrypted envelope from Dana to Bob (Stage 13's fixture): no tag.
   let replay ← orThrow "fixture" (← readFixture "lean-chat/replay-untagged.gpg")
   expectRejected "signed by gpg (Dana's valid envelope to Bob, no tag)"
-    (receive b bobsContacts z replay.serialize) 3 (· matches .notForChat _)
+    (receive b bobsContacts created z replay.serialize) 3 (· matches .notForChat _)
 
   -- Replay in the same session: accept once (number 0), count it, then the same message again.
-  let r1 := receive b bobsContacts z w
+  let r1 := receive b bobsContacts created z w
   let .ok e := r1 | check "first delivery accepted" false (verdict r1)
   let after : Counters := ({} : Counters).set e.fromFpr (e.seq + 1)
-  expectRejected "replay (same session)" (receive b bobsContacts after.get w) 6 (· matches .replay)
+  expectRejected "replay (same session)" (receive b bobsContacts created after.get w) 6 (· matches .replay)
   -- A re-encryption of the same signed message by Alice's client (new session key) is the same message.
   let reenc ← orThrow "re-encrypt" (sealSigned b.pub (← rnd) (← orThrow "open" (unsealBytes b w)))
   check "the re-encrypted copy differs on the wire" (reenc != w)
-  expectRejected "replay (same signed message, encrypted again)" (receive b bobsContacts after.get reenc) 6
+  expectRejected "replay (same signed message, encrypted again)" (receive b bobsContacts created after.get reenc) 6
     (· matches .replay)
   -- Alice's next number is accepted; Mallory's first message is not affected by Alice's counter.
   let w2 ← send a b.pub (idOf 2) "second" (seq := 1)
-  checkEq "Alice's next number is accepted" (verdict (receive b bobsContacts after.get w2)) "accepted: second"
+  checkEq "Alice's next number is accepted" (verdict (receive b bobsContacts created after.get w2)) "accepted: second"
   let w3 ← send m b.pub (idOf 1) "same id, other sender"
-  checkEq "Mallory's number 0 is accepted after Alice's" (verdict (receive b bobsContacts after.get w3))
+  checkEq "Mallory's number 0 is accepted after Alice's" (verdict (receive b bobsContacts created after.get w3))
     "accepted: same id, other sender"
   -- Out of order: Alice's number 2 while Bob expects 1.
   let w4 ← send a b.pub (idOf 4) "third" (seq := 2)
-  expectRejected "out of order (number 2 before number 1)" (receive b bobsContacts after.get w4) 6
+  expectRejected "out of order (number 2 before number 1)" (receive b bobsContacts created after.get w4) 6
     (· matches .early 1 2) "message 2 has not arrived"
   checkEq "early: checks 1-5 still hold, so the client can hold it"
     ((authenticate b bobsContacts w4).toOption.map (·.seq)) (some 2)
   -- An old number with a fresh signature (a different message): refused as a replay too.
   let w5 ← send a b.pub (idOf 5) "another number 0" (seq := 0)
-  expectRejected "an old number, newly signed" (receive b bobsContacts after.get w5) 6 (· matches .replay)
+  expectRejected "an old number, newly signed" (receive b bobsContacts created after.get w5) 6 (· matches .replay)
+  -- Check 7 (Stage 36): the receiver's window around its clock.
+  expectRejected "stale (received more than 30 days after it was signed)"
+    (receive b bobsContacts (created + maxAge + 1) z w) 7 (· matches .stale) "30 days"
+  checkEq "received exactly 30 days after: accepted" (verdict (receive b bobsContacts (created + maxAge) z w))
+    "accepted: meet at noon"
+  expectRejected "from the future (signed more than 5 minutes after the receiver's clock)"
+    (receive b bobsContacts (created - maxSkew - 1) z w) 7 (· matches .fromTheFuture)
+  checkEq "signed 5 minutes ahead: accepted" (verdict (receive b bobsContacts (created - maxSkew) z w))
+    "accepted: meet at noon"
 
   -- The counters' JSON form.
   let c : Counters := after.set (fingerprint m.pub) 7

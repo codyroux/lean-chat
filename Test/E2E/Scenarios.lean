@@ -314,6 +314,25 @@ def evilSuite : Suite := .mk "e2e-evil" do
        contains o.stdout "drop test d3") (o.stdout ++ o.stderr)
     let o ← run home "bob" ["skip", "alice"]
     check "skip again: nothing held" (o.exitCode == 1 && contains o.stderr "no gap to skip") (o.stdout ++ o.stderr)
+    -- Check 7 (Stage 36): a message alice signed 31 days ago, delivered now by the server: refused as
+    -- stale; her next one is held, and shown by `skip`.
+    let pa ← profile home "alice"
+    let aliceSecret ← pa.loadSecret
+    let n := (← pa.loadState).nextSent fb
+    let old ← orThrow "compose" (compose aliceSecret bobPub (idOf 90) n ((← KeyGen.now) - 31 * 86400)
+      (← EncryptionRandomness.generate) (text "withheld for a month"))
+    evil.inject boxB (armored old)
+    expect "alice uses up that number (the message the server withheld)"
+      (← run home "alice" ["seal", "bob", "withheld for a month", "-o", (home / "withheld.asc").toString])
+    expect "alice sends the next one" (← run home "alice" ["send", "bob", "after the month"])
+    let o ← run home "bob" ["inbox"]
+    check "the month-old message: refused as stale, not shown; the next one held"
+      (o.exitCode == 1 && contains o.stderr "30 days" && !contains o.stdout "withheld for a month" &&
+       !contains o.stdout "after the month" && contains o.stderr "held") (o.stdout ++ o.stderr)
+    let o ← run home "bob" ["skip", "alice"]
+    check "skip: the stale message's number skipped, the next one shown"
+      (o.exitCode == 0 && contains o.stdout "skipped message" && contains o.stdout "after the month")
+      (o.stdout ++ o.stderr)
     -- A server that never advances.
     evil.mode.set .stuck
     let o ← run home "bob" ["inbox"] (ms := 30000)
@@ -322,7 +341,7 @@ def evilSuite : Suite := .mk "e2e-evil" do
     evil.mode.set .honest
     checkEq "bob's inbox on disk: the genuine messages, once each" (← inboxTexts home "bob")
       ["genuine 1", "tampered in transit", "genuine 2", "genuine 3", "in order r1", "in order r2", "in order r3",
-       "kept for later", "drop test d2", "drop test d3"]
+       "kept for later", "drop test d2", "drop test d3", "after the month"]
   finally
     IO.FS.removeDirAll home
     Std.Async.Async.block server.shutdown

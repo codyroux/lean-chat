@@ -32,7 +32,7 @@ def suite : Suite := .mk "model-symbolic" do
   let msg := sealed bob 1 sig
   let none' : Agent → Nat := fun _ => 0
   let recv (me : Agent) (contacts : Agent → Option Agent) (next : Agent → Nat) (x : Msg) :=
-    Core.receive Symbolic me contacts next x
+    Core.receive Symbolic me contacts (window 0) next x
   -- Honest run.
   checkEq "compose gives the sealed chat signature"
     (match Core.compose Symbolic alice bob 1 0 0 1 1 with | .ok x => some x | .error _ => none) (some msg)
@@ -67,6 +67,18 @@ def suite : Suite := .mk "model-symbolic" do
   checkEq "Alice's next number after the honest trace is accepted"
     (accepted (recv bob some (nextIn honestTrace bob) (sealed bob 2 (chatSig alice
       (encodeEnv ⟨alice, bob, 2, 1, 0, 3⟩))))) (some ⟨alice, bob, 2, 1, 0, 3⟩)
+  -- Check 7 (Stage 36): the receiver's window.
+  checkEq "signed more than maxAge before the receiver's clock: check 7 (stale)"
+    (Core.receive Symbolic bob some (window (maxAge + 1)) none' msg matches .error .stale) true
+  checkEq "exactly maxAge before: accepted" (accepted (Core.receive Symbolic bob some (window maxAge) none' msg))
+    (some env)
+  checkEq "signed after the receiver's clock, beyond the skew: check 7 (from the future)"
+    (Core.receive Symbolic bob some (window 0) none'
+      (sealed bob 1 (chatSig alice (encodeEnv ⟨alice, bob, 1, 0, maxSkew + 1, 1⟩))) matches .error .fromTheFuture)
+    true
+  checkEq "a stale message ahead of the expected number: refused, not early (check 7 comes first)"
+    (refusedBy (Core.receive Symbolic bob some (window (maxAge + 1)) none'
+      (sealed bob 2 (chatSig alice (encodeEnv ⟨alice, bob, 2, 5, 0, 2⟩))))) (some 7)
   -- A skip (Stage 32) moves the number expected forward.
   let afterSkip := nextIn [.skipped bob alice 1] bob
   checkEq "after skipping number 0: Alice's number 1 is accepted"
@@ -75,14 +87,14 @@ def suite : Suite := .mk "model-symbolic" do
   checkEq "and number 0, arriving late, is refused: check 6" (refusedBy (recv bob some afterSkip msg)) (some 6)
   -- The weakened receivers accept what the real one refuses.
   checkEq "without check 5, the forwarded message is accepted"
-    (match Attacks.receiveNoCheck5 Symbolic carol some none' Attacks.fwdMsg with
+    (match Attacks.receiveNoCheck5 Symbolic carol some (window 0) none' Attacks.fwdMsg with
      | .ok e => some e | .error _ => none) (some Attacks.fwdEnv)
   checkEq "without check 3, the signature made outside chat is accepted"
-    (match Attacks.receiveNoCheck3 Symbolic bob some none' Attacks.ccMsg with
+    (match Attacks.receiveNoCheck3 Symbolic bob some (window 0) none' Attacks.ccMsg with
      | .ok e => some e | .error _ => none) (some Attacks.ccEnv)
-  let seen1 := nextIn [.delivered bob alice 1 0 0 1] bob
+  let seen1 := nextIn [.delivered bob alice 1 0 0 1 0] bob
   checkEq "without check 6, a delivered message is accepted again"
-    (accepted (Attacks.receiveNoCheck6 bob some seen1 Attacks.rpMsg)) (some env)
+    (accepted (Attacks.receiveNoCheck6 bob some (window 0) seen1 Attacks.rpMsg)) (some env)
   checkEq "the real receive refuses it: check 6"
     (refusedBy (recv bob some seen1 Attacks.rpMsg)) (some 6)
   -- The honest trace, printed.

@@ -158,7 +158,8 @@ refused with "the profile is in use by another lean-chat process". Leave the cha
 ## Reading what lean-chat shows
 
 **A message is shown only after every check passed**: it decrypts with your key, it is signed by the
-key you pinned for the sender, it was signed for lean-chat, it is addressed to you, and it is the next
+key you pinned for the sender, it was signed for lean-chat, it is addressed to you, it was signed
+within the last 30 days (and not more than 5 minutes ahead of your clock), and it is the next
 message you expect from that contact. Each message carries its number in the sender's conversation
 with you, so each contact's messages are shown in the order they were written, never twice. A
 message is recorded on disk before it is shown, so a crash cannot make it appear twice.
@@ -209,6 +210,8 @@ something; in `chat` the line begins with `!`.
 | `not signed for lean-chat: …` | a signature made for something else (for example a gpg-signed file) re-sent as a chat message |
 | `the key pinned for the sender does not have the fingerprint the message names` | the message claims a sender whose pinned key does not match |
 | `the message is addressed to someone else; it may have been forwarded` | a contact passed on a message someone wrote to them |
+| `signed more than 30 days ago: too old to accept …` | the server held the message back, or delivered it very late; if later messages are held, `skip` |
+| `signed at a time ahead of this computer's clock …` | your clock or your contact's is wrong; set them to the right time |
 | `this message was already received (replay)` | a copy of a message already shown (or a message with a number already used) |
 | `out of order: this is message …, but message … has not arrived` | an early message that could not be held: 1000 messages from that contact are held already |
 

@@ -51,10 +51,12 @@ def pinned (cs : List Contact) : Contacts := cs.map fun c => (c.fingerprint, c.k
 def senderName (cs : List Contact) (fpr : List UInt8) : String :=
   ((cs.find? (·.fingerprint == fpr)).map (·.name)).getD "?"
 
-/-- A delivered message: the sender's contact name and the envelope. -/
+/-- A delivered message: the sender's contact name, the envelope, and the receiver's clock when it
+    was accepted (check 7). -/
 structure Delivered where
   sender : String
   env : ByteEnvelope
+  receivedAt : Nat := 0
   deriving Repr, DecidableEq, Inhabited
 
 /-- What identifies a message for replay protection: its sender and sequence number. -/
@@ -142,10 +144,11 @@ def State.hold (st : State) (e : ByteEnvelope) (w : List UInt8) : State :=
   else { st with held := st.held ++ [⟨e.fromFpr, e.seq, w⟩] }
 
 /-- Receive a message (checks 1–6). Accepted: append it to the inbox. Early (and authentic): hold it. -/
-def accept (me : SecretKeyBlock) (contacts : List Contact) (st : State) (w : List UInt8) : State × Decision :=
-  match receive me (pinned contacts) st.next w with
+def accept (me : SecretKeyBlock) (contacts : List Contact) (now : Nat) (st : State) (w : List UInt8) :
+    State × Decision :=
+  match receive me (pinned contacts) now st.next w with
   | .ok e =>
-    let d : Delivered := ⟨senderName contacts e.fromFpr, e⟩
+    let d : Delivered := { sender := senderName contacts e.fromFpr, env := e, receivedAt := now }
     ({ st with inbox := st.inbox ++ [.message d] }, .delivered d)
   | .error (.early n m) =>
     match authenticate me (pinned contacts) w with
@@ -163,31 +166,32 @@ def State.dropStale (st : State) : State :=
   { st with held := st.held.filter (fun h => decide (st.next h.fromFpr < h.seq)) }
 
 /-- Retry held messages whose turn has come, each with `accept`, at most `fuel` times. -/
-def release (me : SecretKeyBlock) (contacts : List Contact) : Nat → State → State × List Delivered
+def release (me : SecretKeyBlock) (contacts : List Contact) (now : Nat) : Nat → State → State × List Delivered
   | 0, st => (st.dropStale, [])
   | fuel + 1, st =>
     match st.ready with
     | none => (st.dropStale, [])
     | some h =>
-      match accept me contacts { st with held := st.held.erase h } h.wire with
+      match accept me contacts now { st with held := st.held.erase h } h.wire with
       | (st', .delivered d) =>
-        let r := release me contacts fuel st'
+        let r := release me contacts now fuel st'
         (r.1, d :: r.2)
-      | (st', _) => release me contacts fuel st'
+      | (st', _) => release me contacts now fuel st'
 
 /-- Receive a message, and after a delivery release the held messages that have become next. The new
     state, what happened to the message, and the held messages delivered after it. -/
-def receiveOne (me : SecretKeyBlock) (contacts : List Contact) (st : State) (w : List UInt8) :
+def receiveOne (me : SecretKeyBlock) (contacts : List Contact) (now : Nat) (st : State) (w : List UInt8) :
     State × Decision × List Delivered :=
-  match accept me contacts st w with
+  match accept me contacts now st w with
   | (st', .delivered d) =>
-    let r := release me contacts st'.held.length st'
+    let r := release me contacts now st'.held.length st'
     (r.1, .delivered d, r.2)
   | (st', dec) => (st', dec, [])
 
 /-- Receive messages one after the other. -/
-def acceptAll (me : SecretKeyBlock) (contacts : List Contact) (st : State) (ws : List (List UInt8)) : State :=
-  ws.foldl (fun st w => (receiveOne me contacts st w).1) st
+def acceptAll (me : SecretKeyBlock) (contacts : List Contact) (now : Nat) (st : State)
+    (ws : List (List UInt8)) : State :=
+  ws.foldl (fun st w => (receiveOne me contacts now st w).1) st
 
 /-- The lowest number held from `f`, if any. -/
 def State.lowestHeld (st : State) (f : List UInt8) : Option Nat :=
@@ -206,11 +210,11 @@ def State.skipGap (st : State) (contacts : List Contact) (f : List UInt8) : Opti
 
 /-- `skipGap`, then release the held messages that have become next: the new state, the gap, and the
     messages delivered after it. -/
-def skip (me : SecretKeyBlock) (contacts : List Contact) (st : State) (f : List UInt8) :
+def skip (me : SecretKeyBlock) (contacts : List Contact) (now : Nat) (st : State) (f : List UInt8) :
     Option (State × (Nat × Nat) × List Delivered) :=
   match st.skipGap contacts f with
   | some (st', a, j) =>
-    let r := release me contacts st'.held.length st'
+    let r := release me contacts now st'.held.length st'
     some (r.1, (a, j), r.2)
   | none => none
 
@@ -442,10 +446,10 @@ theorem State.Inv.nodup {st : State} (hi : st.Inv) : (st.messages.map Delivered.
 
 /-- What a delivery means: the message passed checks 1–6 against the state's counters, and is
     appended to the inbox. -/
-theorem accept_delivered {me : SecretKeyBlock} {contacts : List Contact} {st : State} {w : List UInt8}
-    {d : Delivered} (h : (accept me contacts st w).2 = .delivered d) :
-    receive me (pinned contacts) st.next w = .ok d.env ∧
-      (accept me contacts st w).1.inbox = st.inbox ++ [.message d] := by
+theorem accept_delivered {me : SecretKeyBlock} {contacts : List Contact} {now : Nat} {st : State} {w : List UInt8}
+    {d : Delivered} (h : (accept me contacts now st w).2 = .delivered d) :
+    receive me (pinned contacts) now st.next w = .ok d.env ∧
+      (accept me contacts now st w).1.inbox = st.inbox ++ [.message d] ∧ d.receivedAt = now := by
   unfold accept at h ⊢
   split at h
   · rename_i e he
@@ -457,13 +461,13 @@ theorem accept_delivered {me : SecretKeyBlock} {contacts : List Contact} {st : S
   · cases h
 
 /-- What does not deliver leaves the inbox as it was. -/
-theorem accept_inbox_of_not_delivered {me : SecretKeyBlock} {contacts : List Contact} {st : State}
-    {w : List UInt8} (h : ∀ d, (accept me contacts st w).2 ≠ .delivered d) :
-    (accept me contacts st w).1.inbox = st.inbox := by
+theorem accept_inbox_of_not_delivered {me : SecretKeyBlock} {contacts : List Contact} {now : Nat} {st : State}
+    {w : List UInt8} (h : ∀ d, (accept me contacts now st w).2 ≠ .delivered d) :
+    (accept me contacts now st w).1.inbox = st.inbox := by
   unfold accept at h ⊢
   split
   · rename_i e he
-    exact absurd (by simp [he]) (h ⟨senderName contacts e.fromFpr, e⟩)
+    exact absurd (by simp [he]) (h { sender := senderName contacts e.fromFpr, env := e, receivedAt := now })
   · split
     · split
       · rfl
@@ -472,8 +476,8 @@ theorem accept_inbox_of_not_delivered {me : SecretKeyBlock} {contacts : List Con
   · rfl
 
 /-- Receiving leaves the archived counters alone. -/
-theorem accept_archived (me : SecretKeyBlock) (contacts : List Contact) (st : State) (w : List UInt8) :
-    (accept me contacts st w).1.archived = st.archived := by
+theorem accept_archived (me : SecretKeyBlock) (contacts : List Contact) (now : Nat) (st : State) (w : List UInt8) :
+    (accept me contacts now st w).1.archived = st.archived := by
   unfold accept
   split
   · rfl
@@ -484,37 +488,37 @@ theorem accept_archived (me : SecretKeyBlock) (contacts : List Contact) (st : St
     · rfl
   · rfl
 
-theorem accept_inv {me : SecretKeyBlock} {contacts : List Contact} {st : State} {w : List UInt8}
-    (hi : st.Inv) : (accept me contacts st w).1.Inv := by
+theorem accept_inv {me : SecretKeyBlock} {contacts : List Contact} {now : Nat} {st : State} {w : List UInt8}
+    (hi : st.Inv) : (accept me contacts now st w).1.Inv := by
   unfold State.Inv
   rw [accept_archived]
-  by_cases hd : ∃ d, (accept me contacts st w).2 = .delivered d
+  by_cases hd : ∃ d, (accept me contacts now st w).2 = .delivered d
   · obtain ⟨d, hd⟩ := hd
-    obtain ⟨hr, hin⟩ := accept_delivered hd
+    obtain ⟨hr, hin, -⟩ := accept_delivered hd
     rw [hin]
     exact ordered_snoc.mpr ⟨hi, Core.receive_in_order (S := scheme) hr, by simp [Entry.first, Entry.next]⟩
   · rw [accept_inbox_of_not_delivered (fun d h => hd ⟨d, h⟩)]
     exact hi
 
-theorem release_inv {me : SecretKeyBlock} {contacts : List Contact} :
-    ∀ (fuel : Nat) {st : State}, st.Inv → (release me contacts fuel st).1.Inv
+theorem release_inv {me : SecretKeyBlock} {contacts : List Contact} {now : Nat} :
+    ∀ (fuel : Nat) {st : State}, st.Inv → (release me contacts now fuel st).1.Inv
   | 0, _, hi => hi
   | fuel + 1, st, hi => by
     unfold release
     split
     · exact hi
     · rename_i h _
-      have hi' := accept_inv (me := me) (contacts := contacts) (w := h.wire)
+      have hi' := accept_inv (me := me) (contacts := contacts) (now := now) (w := h.wire)
         (st := { st with held := st.held.erase h }) hi
-      generalize accept me contacts { st with held := st.held.erase h } h.wire = r at hi' ⊢
+      generalize accept me contacts now { st with held := st.held.erase h } h.wire = r at hi' ⊢
       obtain ⟨st', dec⟩ := r
       cases dec <;> exact release_inv fuel hi'
 
-theorem receiveOne_inv {me : SecretKeyBlock} {contacts : List Contact} {st : State} {w : List UInt8}
-    (hi : st.Inv) : (receiveOne me contacts st w).1.Inv := by
-  have hi' := accept_inv (me := me) (contacts := contacts) (w := w) hi
+theorem receiveOne_inv {me : SecretKeyBlock} {contacts : List Contact} {now : Nat} {st : State} {w : List UInt8}
+    (hi : st.Inv) : (receiveOne me contacts now st w).1.Inv := by
+  have hi' := accept_inv (me := me) (contacts := contacts) (now := now) (w := w) hi
   unfold receiveOne
-  generalize accept me contacts st w = r at hi' ⊢
+  generalize accept me contacts now st w = r at hi' ⊢
   obtain ⟨st', dec⟩ := r
   cases dec
   · exact release_inv _ hi'
@@ -543,8 +547,8 @@ theorem skipGap_inv {st : State} {contacts : List Contact} {f : List UInt8} {st'
   rw [hin, har]
   exact ordered_snoc.mpr ⟨hi, rfl, hlt⟩
 
-theorem skip_inv {me : SecretKeyBlock} {contacts : List Contact} {st : State} {f : List UInt8}
-    {r : State × (Nat × Nat) × List Delivered} (hi : st.Inv) (h : skip me contacts st f = some r) :
+theorem skip_inv {me : SecretKeyBlock} {contacts : List Contact} {now : Nat} {st : State} {f : List UInt8}
+    {r : State × (Nat × Nat) × List Delivered} (hi : st.Inv) (h : skip me contacts now st f = some r) :
     r.1.Inv := by
   unfold skip at h
   split at h
@@ -553,20 +557,20 @@ theorem skip_inv {me : SecretKeyBlock} {contacts : List Contact} {st : State} {f
     exact release_inv _ (skipGap_inv hi hs)
   · cases h
 
-theorem acceptAll_inv' (me : SecretKeyBlock) (contacts : List Contact) (ws : List (List UInt8)) :
-    ∀ st : State, st.Inv → (acceptAll me contacts st ws).Inv := by
+theorem acceptAll_inv' (me : SecretKeyBlock) (contacts : List Contact) (now : Nat) (ws : List (List UInt8)) :
+    ∀ st : State, st.Inv → (acceptAll me contacts now st ws).Inv := by
   induction ws with
   | nil => intro st hi; exact hi
   | cons w rest ih => intro st hi; exact ih _ (receiveOne_inv hi)
 
 /-- From the empty state, the inbox is always in order: from each sender, 0, 1, …, k−1. -/
-theorem acceptAll_inv (me : SecretKeyBlock) (contacts : List Contact) (ws : List (List UInt8)) :
-    (acceptAll me contacts {} ws).Inv :=
-  acceptAll_inv' me contacts ws {} rfl
+theorem acceptAll_inv (me : SecretKeyBlock) (contacts : List Contact) (now : Nat) (ws : List (List UInt8)) :
+    (acceptAll me contacts now {} ws).Inv :=
+  acceptAll_inv' me contacts now ws {} rfl
 
 /-- **No replay.** From the empty state, no sender and number is ever delivered twice. -/
-theorem acceptAll_nodup (me : SecretKeyBlock) (contacts : List Contact) (ws : List (List UInt8)) :
-    ((acceptAll me contacts {} ws).messages.map Delivered.key).Nodup :=
-  (acceptAll_inv me contacts ws).nodup
+theorem acceptAll_nodup (me : SecretKeyBlock) (contacts : List Contact) (now : Nat) (ws : List (List UInt8)) :
+    ((acceptAll me contacts now {} ws).messages.map Delivered.key).Nodup :=
+  (acceptAll_inv me contacts now ws).nodup
 
 end LeanChat.Client

@@ -24,11 +24,12 @@ namespace LeanChat.Model.Attacks
 
 open Set Protocol Sym
 
+
 /-! ## The weakened receivers -/
 
 /-- `Core.receive` without check 5 (the envelope is addressed to us). -/
 def receiveNoCheck5 (S : Scheme) (me : S.SecKey) (contacts : S.Fpr → Option S.PubKey)
-    (next : S.Fpr → Nat) (w : S.Wire) : Except Rejection S.Env :=
+    (clock : S.Time → Timeliness) (next : S.Fpr → Nat) (w : S.Wire) : Except Rejection S.Env :=
   match S.unsealWith me w with
   | .error d => .error (.undecryptable d)
   | .ok s =>
@@ -45,11 +46,14 @@ def receiveNoCheck5 (S : Scheme) (me : S.SecKey) (contacts : S.Fpr → Option S.
           | .error d => .error (.notForChat d)
           | .ok () =>
             if S.fingerprint c ≠ e.fromFpr then .error .senderMismatch
-            else Core.inOrder S next e
+            else
+              match Core.onTime S clock e with
+              | .error r => .error r
+              | .ok e => Core.inOrder S next e
 
 /-- `Core.receive` without check 3 (the signature carries the chat tag). -/
 def receiveNoCheck3 (S : Scheme) (me : S.SecKey) (contacts : S.Fpr → Option S.PubKey)
-    (next : S.Fpr → Nat) (w : S.Wire) : Except Rejection S.Env :=
+    (clock : S.Time → Timeliness) (next : S.Fpr → Nat) (w : S.Wire) : Except Rejection S.Env :=
   match S.unsealWith me w with
   | .error d => .error (.undecryptable d)
   | .ok s =>
@@ -64,7 +68,10 @@ def receiveNoCheck3 (S : Scheme) (me : S.SecKey) (contacts : S.Fpr → Option S.
         | .ok () =>
           if S.fingerprint c ≠ e.fromFpr then .error .senderMismatch
           else if e.toFpr ≠ S.fingerprint (S.pubOf me) then .error .notForUs
-          else Core.inOrder S next e
+          else
+            match Core.onTime S clock e with
+            | .error r => .error r
+            | .ok e => Core.inOrder S next e
 
 abbrev alice : Agent := .user 1
 abbrev bob : Agent := .user 2
@@ -82,7 +89,7 @@ def fwdEnv : Env := ⟨alice, bob, 1, 0, 0, 1⟩
 def fwdMsg : Msg := sealed carol 1 (chatSig alice (encodeEnv fwdEnv))
 
 def fwdTrace : List Event :=
-  [.delivered carol alice 1 0 0 1,
+  [.delivered carol alice 1 0 0 1 0,
    .says alice bob (sealed bob 1 (chatSig alice (encodeEnv fwdEnv))),
    .sent alice bob 1 0 0 1]
 
@@ -90,7 +97,7 @@ def fwdTrace : List Event :=
     Carol are honest and Alice never sent anything to Carol. -/
 theorem forwarding_attack :
     Run (receiveNoCheck5 Symbolic) fwdBad fwdTrace ∧ alice ∉ fwdBad ∧ carol ∉ fwdBad ∧
-      Event.delivered carol alice 1 0 0 1 ∈ fwdTrace ∧
+      Event.delivered carol alice 1 0 0 1 0 ∈ fwdTrace ∧
       ∀ n q time t, Event.sent alice carol n q time t ∉ fwdTrace := by
   have hA : alice ∉ fwdBad := by rintro (h | h) <;> cases h
   have hC : carol ∉ fwdBad := by rintro (h | h) <;> cases h
@@ -107,12 +114,12 @@ theorem forwarding_attack :
       (chatSig alice (encodeEnv fwdEnv))), .sent alice bob 1 0 0 1])) :=
     synth.mpair (synth.crypt (synth.inj hk) (analz.inj (Or.inr (Or.inl ⟨carol, rfl⟩))))
       (synth.crypt (synth.inj hs) hk)
-  refine ⟨Run.recv (contacts := some) h1 hC hX rfl, hA, hC, List.mem_cons_self .., ?_⟩
+  refine ⟨Run.recv (contacts := some) (now := 0) (e := fwdEnv) h1 hC hX rfl, hA, hC, List.mem_cons_self .., ?_⟩
   intro n q time t h
   simp [fwdTrace] at h
 
 /-- The real `Core.receive` refuses the forwarded message at check 5. -/
-example : Core.receive Symbolic carol some (fun _ => 0) fwdMsg = .error .notForUs := rfl
+example : Core.receive Symbolic carol some (window 0) (fun _ => 0) fwdMsg = .error .notForUs := rfl
 
 /-! ## Cross-context replay -/
 
@@ -128,7 +135,7 @@ def ccSig : Msg := .sign alice ⦃.tag (.other 0), encodeEnv ccEnv⦄
 def ccMsg : Msg := sealed bob 5 ccSig
 
 def ccTrace : List Event :=
-  [.delivered bob alice 7 0 0 9,
+  [.delivered bob alice 7 0 0 9 0,
    .says alice .spy ccSig,
    .gen (.key (.sess 5)), .gen (.text 9), .gen (.nonce 7)]
 
@@ -136,7 +143,7 @@ def ccTrace : List Event :=
     accepts a message from Alice, though both are honest and Alice never sent one. -/
 theorem cross_context_attack :
     Run (receiveNoCheck3 Symbolic) ccBad ccTrace ∧ alice ∉ ccBad ∧ bob ∉ ccBad ∧
-      Event.delivered bob alice 7 0 0 9 ∈ ccTrace ∧
+      Event.delivered bob alice 7 0 0 9 0 ∈ ccTrace ∧
       ∀ b n q time t, Event.sent alice b n q time t ∉ ccTrace := by
   have hA : alice ∉ ccBad := fun h => by cases h
   have hB : bob ∉ ccBad := fun h => by cases h
@@ -160,44 +167,45 @@ theorem cross_context_attack :
     synth.mpair (synth.crypt (synth.inj hk) (analz.inj (Or.inr (Or.inr (Or.inr (Or.inr
         (Or.inl ⟨bob, rfl⟩)))))))
       (synth.crypt (synth.inj (analz.inj (Or.inl rfl))) hk)
-  refine ⟨Run.recv (contacts := some) h4 hB hX rfl, hA, hB, List.mem_cons_self .., ?_⟩
+  refine ⟨Run.recv (contacts := some) (now := 0) (e := ccEnv) h4 hB hX rfl, hA, hB, List.mem_cons_self .., ?_⟩
   intro b n q time t h
   simp [ccTrace] at h
 
 /-- The real `Core.receive` refuses the replayed signature at check 3. -/
-example : Core.receive Symbolic bob some (fun _ => 0) ccMsg =
+example : Core.receive Symbolic bob some (window 0) (fun _ => 0) ccMsg =
     .error (.notForChat "not signed for lean-chat") := rfl
 
 /-! ## Replay -/
 
-/-- `Core.receive` without check 6: checks 1–5 only, whatever the number. -/
-def receiveNoCheck6 : Receiver := fun me contacts _ X => Core.authenticate Symbolic me contacts X
+/-- `Core.receive` without check 6: checks 1–5 and 7, whatever the number. -/
+def receiveNoCheck6 : Receiver := fun me contacts clock _ X =>
+  (Core.authenticate Symbolic me contacts X).bind (Core.onTime Symbolic clock)
 
 /-- Alice's message to Bob: id 1, number 0, time 0, body 1, session key 1. -/
 def rpMsg : Msg := sealed bob 1 (chatSig alice (encodeEnv ⟨alice, bob, 1, 0, 0, 1⟩))
 
 def rpTrace : List Event :=
-  [.delivered bob alice 1 0 0 1, .delivered bob alice 1 0 0 1,
+  [.delivered bob alice 1 0 0 1 0, .delivered bob alice 1 0 0 1 0,
    .says alice bob rpMsg, .sent alice bob 1 0 0 1]
 
 /-- **Without check 6, a message is delivered twice**: the attacker sends Bob Alice's message again. -/
 theorem replay_attack :
     Run receiveNoCheck6 {.spy} rpTrace ∧
-      (rpTrace.filter (· = .delivered bob alice 1 0 0 1)).length = 2 := by
+      (rpTrace.filter (· = .delivered bob alice 1 0 0 1 0)).length = 2 := by
   have hA : alice ∉ ({.spy} : Set Agent) := fun h => by cases h
   have hB : bob ∉ ({.spy} : Set Agent) := fun h => by cases h
   have h1 : Run receiveNoCheck6 {.spy} [.says alice bob rpMsg, .sent alice bob 1 0 0 1] :=
     Run.send Run.nil hA (by rintro ⟨_, h, _⟩; cases h) (by rintro ⟨_, h, hl⟩; cases h; exact hl)
       (by rintro ⟨_, h, _⟩; cases h) (compose_eq alice bob 1 0 0 1 1)
   have h2 : Run receiveNoCheck6 {.spy}
-      [.delivered bob alice 1 0 0 1, .says alice bob rpMsg, .sent alice bob 1 0 0 1] :=
+      [.delivered bob alice 1 0 0 1 0, .says alice bob rpMsg, .sent alice bob 1 0 0 1] :=
     Run.recv (contacts := some) (e := ⟨alice, bob, 1, 0, 0, 1⟩) h1 hB
       (synth.inj (analz.inj (mem_insert _ _))) rfl
   exact ⟨Run.recv (contacts := some) (e := ⟨alice, bob, 1, 0, 0, 1⟩) h2 hB
     (synth.inj (analz.inj (mem_insert _ _))) rfl, by decide⟩
 
 /-- The real `Core.receive` refuses the second copy at check 6. -/
-example : Core.receive Symbolic bob some (nextIn [.delivered bob alice 1 0 0 1] bob) rpMsg =
+example : Core.receive Symbolic bob some (window 0) (nextIn [.delivered bob alice 1 0 0 1 0] bob) rpMsg =
     .error .replay := rfl
 
 end LeanChat.Model.Attacks

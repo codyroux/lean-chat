@@ -49,10 +49,10 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S30 Assumption consolidation, concrete corollaries, release | ✅ done | **M5.** `Security.Execution`: deployments (`World`) and runs of the concrete code on bytes (`Exec`), no assumption. `Trust.Assumptions`: `Environment.{keyBinding, localSecrecy, rngFresh, signatureDomain, localStateIntegrity}`, `DolevYao.DolevYaoSound` (every concrete run has a `Model.Trace` with the same `sent`/`delivered` events), bundled as `Assumptions`. `Security`: the symbolic theorems restated; concrete `authenticity`, `delivered_only_to`, `confidentiality` under `Assumptions`; concrete `no_replay`/`deliveries_le_one` with no assumption; `accept_exec` (`Client.accept` is `Exec`'s `recv` step, under `localStateIntegrity`). `trust-report` lists every Prop-valued assumption and, for each theorem of `LeanChat.Security`, the assumptions it takes and its axioms; a test checks `ASSUMPTIONS.md` names them all. `docs/SECURITY_PROOF.md`. |
 | S31 Sequence numbers in the protocol and the client | ✅ done | Stretch goal: ordered delivery (§10.1). Envelope v2 with `seq`; check 6 compares it with the number expected (`replay` below, `early` above); `receive` = `authenticate` (1–5) then `inOrder` (6). The client counts what it received from its inbox (no seen-set), holds early messages and releases them in order, and saves its sent counters before a message leaves. Proved: the inbox holds each sender's messages 0, 1, …, k−1 in order; every S25–S30 theorem re-proved with numbered events, no-replay now from the counter (`delivered_seq_lt`). `open` holds and releases offline; an evil server that reorders a page: shown as written |
 | S32 Skips and the outbox | ✅ done | §10.1. `lean-chat skip NAME` and `/skip`: the gap before a contact's lowest held message is recorded in the inbox (an entry of its own) and the held messages shown. The outbox: a message is composed and saved with its number (one write, `sent.json`) before it is posted; `send`, `inbox` and `chat` post what it holds first; a message the server refuses (4xx) is dropped and reported. The model and `Exec` gain a `skip` rule; `skip_exec`: `Client.State.skipGap` is that step. Proved: the inbox's entries from each sender cover 0, 1, …, k−1, each once, in order. Evil-server `dropFirst` mode |
-| S33 The ordering theorem (symbolic) | planned (after S35–S36) | §10.1 |
+| S33 The ordering theorem (symbolic) | ⏳ next | §10.1 |
 | S34 Ordering on bytes, and release | planned | §10.1 |
 | S35 Bounding the inbox | ✅ done | §10.2. `State.archived` (per sender, the number archived entries reached) is the base of the counters; `State.archive n` drops the first `n` entries. Proved: `archive_next` (no counter changes), `archive_inv`, `Security.archive_integrity`; `inbox_in_order` now covers `archived f` to `next f`. `lean-chat archive [--keep N \| --days D]`, and automatic archiving above 2000 entries (down to 1000); archived entries go to `archive.jsonl` first |
-| S36 Freshness cutoff | ⏳ next | §10.2 |
+| S36 Freshness cutoff | ✅ done | §10.2. Check 7: `Core.receive` takes a window (`window now`: at most `maxAge` = 30 days before the receiver's clock, at most `maxSkew` = 5 minutes after it), checked after 1–5 and before 6, so a message refused for its time is never held (`stale`, `fromTheFuture`). Delivery events record the receiver's clock. Proved: `delivered_fresh` (model and bytes, no assumption) and `delivered_within` (with authenticity: sent as is, at most 30 days before delivery). A held message stale by its turn is dropped. Evil-server demo: a month-old message refused, the next held, shown by `skip` |
 
 ---
 
@@ -1396,3 +1396,23 @@ and a freshness bound on what a server can deliver late.
   message was signed no more than `maxAge` before the receiver's clock at delivery.
 - *Demo:* an evil server that withholds a message past the cutoff: refused as stale, the gap shown,
   `skip` shows what follows it.
+- *As built:*
+  - **The window is a parameter of `Core.receive`** (`clock : Time → Timeliness`), which the client
+    fills with `window now` from its clock and the model with `window now` for any `now`. Order:
+    checks 1–5, then 7 (`onTime`), then 6. A stale message is not authentic evidence of a gap, so it
+    is refused rather than held, and a held message is checked again when its turn comes: if it has
+    gone stale it is dropped, the gap stays, and `skip` passes it.
+  - **No clock assumption in the theorems.** The plan had `Environment.clockMonotonic`, but every
+    statement is about the clock readings the run records (`delivered … at`), and none needs them
+    to be monotonic. `delivered_fresh`: a delivery's reading is within the window of the signed time,
+    for any sender, with no assumption (it is check 7). `delivered_within`: for an honest sender, also
+    `sent` with that exact signed time (`authenticity`). What this means in real time depends on the
+    two clocks being roughly right, which `docs/ASSUMPTIONS.md` says in words. An assumption no
+    proof uses would only clutter `trust-report`.
+  - **Changes that ripple:** `Event.delivered` and `CEvent.delivered` gained the clock reading, and
+    `Receiver` and `Exec.recv` a clock argument; `Client.accept`, `release`, `receiveOne`, `skip` and
+    `acceptAll` take `now`, and `Delivered` records `receivedAt`. Every theorem was re-proved. The
+    weakened receivers of `Model.Attacks` keep check 7. Their `rfl` proofs needed the `match` form
+    instead of `Except.bind` to stay within Lean's recursion limit.
+  - **Tests** composing at the fixture date (2026-01-01) and receiving through the store, at the
+    real clock, now compose at the real clock: check 7 refuses the old date, as it should.

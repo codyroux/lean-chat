@@ -104,7 +104,7 @@ def apiSuite : Suite := .mk "server-api" do
   | .ok #[m] =>
     let text := (m.getObjValAs? String "message").toOption.getD ""
     check "a fetched message is the posted one" ((Armor.decode text).toOption.map (·.data.toList) == (Armor.decode m1).toOption.map (·.data.toList))
-    check "and Bob opens it" (receive b [pin a.pub] (fun _ => 0) ((Armor.decode text).toOption.map (Bytes.toList ·.data) |>.getD []) matches .ok _)
+    check "and Bob opens it" (receive b [pin a.pub] t0 (fun _ => 0) ((Armor.decode text).toOption.map (Bytes.toList ·.data) |>.getD []) matches .ok _)
   | _ => check "fetch one" false
   -- Size limit.
   let small : State := { st with limits := { maxMessageBytes := 100 } }

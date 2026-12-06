@@ -169,16 +169,16 @@ theorem chatSig_parts_spies_origin (h : Run rcv bad evs) {a : Agent} {x : Msg}
 /-- **Only the recipient delivers a message**: a client that delivers body `t`, sent to honest `B`,
     is `B`'s. -/
 theorem delivered_only_to {bad : Set Agent} {evs : List Event} (h : Trace bad evs)
-    {A B C a : Agent} {n q m r time time' t : Nat}
-    (hs : Event.sent A B n q time t ∈ evs) (hB : B ∉ bad) (hd : Event.delivered C a m r time' t ∈ evs) :
+    {A B C a : Agent} {n q m r time time' t now : Nat}
+    (hs : Event.sent A B n q time t ∈ evs) (hB : B ∉ bad) (hd : Event.delivered C a m r time' t now ∈ evs) :
     C = B := by
   induction h with
   | nil => cases hs
-  | @recv evs C' contacts X e hr _ hX hrcv ih =>
+  | @recv evs C' contacts X e _ hr _ hX hrcv ih =>
     simp only [List.mem_cons, reduceCtorEq, false_or] at hs
     simp only [List.mem_cons, Event.delivered.injEq] at hd
-    rcases hd with ⟨rfl, -, -, -, -, rfl⟩ | hd
-    · obtain ⟨⟨k, rfl⟩, hto, -, -⟩ := receive_eq_ok.mp hrcv
+    rcases hd with ⟨rfl, -, -, -, -, rfl, -⟩ | hd
+    · obtain ⟨⟨k, rfl⟩, hto, -, -, -⟩ := receive_eq_ok.mp hrcv
       have hp : chatSig e.fromFpr (encodeEnv e) ∈ parts (insert (sealed C k
           (chatSig e.fromFpr (encodeEnv e))) (spies bad evs)) :=
         parts.body (parts.snd (parts.inj (mem_insert _ _)))
@@ -209,7 +209,7 @@ theorem delivered_only_to {bad : Set Agent} {evs : List Event} (h : Trace bad ev
 theorem confidentiality {bad : Set Agent} {evs : List Event} (h : Trace bad evs)
     {A B : Agent} {n q time t : Nat} (hs : Event.sent A B n q time t ∈ evs) (hB : B ∉ bad) :
     Msg.text t ∉ analz (spies bad evs) ∧
-      ∀ C a m r time', Event.delivered C a m r time' t ∈ evs → C = B :=
-  ⟨text_secret h hs hB, fun _ _ _ _ _ hd => delivered_only_to h hs hB hd⟩
+      ∀ C a m r time' now, Event.delivered C a m r time' t now ∈ evs → C = B :=
+  ⟨text_secret h hs hB, fun _ _ _ _ _ _ hd => delivered_only_to h hs hB hd⟩
 
 end LeanChat.Model

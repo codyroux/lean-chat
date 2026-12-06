@@ -163,10 +163,11 @@ def authenticate (me : SecretKeyBlock) (contacts : Contacts) (w : List UInt8) :
     Except Rejection ByteEnvelope :=
   Core.authenticate scheme me contacts.lookup w
 
-/-- Receive a chat message (binary): checks 1–6, `next` giving the number expected from each sender. -/
-def receive (me : SecretKeyBlock) (contacts : Contacts) (next : List UInt8 → Nat) (w : List UInt8) :
-    Except Rejection ByteEnvelope :=
-  Core.receive scheme me contacts.lookup next w
+/-- Receive a chat message (binary) at clock reading `now`: checks 1–7, `next` giving the number
+    expected from each sender. -/
+def receive (me : SecretKeyBlock) (contacts : Contacts) (now : Nat) (next : List UInt8 → Nat)
+    (w : List UInt8) : Except Rejection ByteEnvelope :=
+  Core.receive scheme me contacts.lookup (window now) next w
 
 /-- A fresh message id. -/
 def freshId : IO (List UInt8) := do
@@ -280,8 +281,9 @@ theorem receive_compose (h : Trust.Contracts.Primitives) {a b : SecretKeyBlock} 
     (ha : SenderOk a) (hb : RecipientOk b k) {id : List UInt8} {seq time : Nat}
     {rnd : EncryptionRandomness} {body w : List UInt8} (hw : compose a b.pub id seq time rnd body = .ok w)
     {contacts : Contacts} (hcon : contacts.lookup (fingerprint a.pub) = some a.pub)
+    {now : Nat} (hnow : now ≤ time + maxAge ∧ time ≤ now + maxSkew)
     {next : List UInt8 → Nat} (hnext : next (fingerprint a.pub) = seq) :
-    receive b contacts next w = .ok ⟨fingerprint a.pub, fingerprint b.pub, id, seq, time, body⟩ :=
-  Core.receive_compose (correct h ha hb) hw hcon hnext
+    receive b contacts now next w = .ok ⟨fingerprint a.pub, fingerprint b.pub, id, seq, time, body⟩ :=
+  Core.receive_compose (correct h ha hb) hw hcon (window_eq_timely.mpr hnow) hnext
 
 end LeanChat.Protocol.Concrete

@@ -16,7 +16,8 @@ assumptions that connect the two worlds are in `LeanChat.Trust.Assumptions`.
   - `net`: the attacker puts any bytes on the wire;
   - `send`: an honest user runs **`Concrete.compose`** to a contact it has pinned, with any sequence
     number (Stage 34 constrains it);
-  - `recv`: an honest user runs **`Concrete.receive`** on any bytes, with its pinned contacts and
+  - `recv`: an honest user runs **`Concrete.receive`** on any bytes, at any clock reading, with its
+    pinned contacts and
     counters giving, for each sender, the number of messages it has delivered from it (`nextOf`:
     what `Client.State.next` reads from the inbox, see `Security.accept_exec`);
   - `outside`: an honest user's key signs anything, in any context, outside lean-chat (as with gpg);
@@ -55,15 +56,15 @@ inductive CEvent where
   | outside (a : Fpr) (sig : Signature)
   /-- Honest `a` composed body `body`, with id `id` and sequence number `seq`, for `b`. -/
   | sent (a b : Fpr) (id : List UInt8) (seq : Nat) (time : Nat) (body : List UInt8)
-  /-- Honest `b`'s client accepted and displayed a message as from `a`. -/
-  | delivered (b a : Fpr) (id : List UInt8) (seq : Nat) (time : Nat) (body : List UInt8)
+  /-- Honest `b`'s client accepted and displayed a message as from `a`, its clock reading `at`. -/
+  | delivered (b a : Fpr) (id : List UInt8) (seq : Nat) (time : Nat) (body : List UInt8) («at» : Nat)
   /-- Honest `b` gave up on the messages from `a` numbered below `upto` that never arrived. -/
   | skipped (b a : Fpr) (upto : Nat)
   deriving DecidableEq
 
 /-- How an event changes the number `b` expects next from `a` (as `Model.nextStep`). -/
 def CEvent.nextStep (b a : Fpr) (n : Nat) : CEvent → Nat
-  | .delivered b' a' _ _ _ _ => if b' = b ∧ a' = a then n + 1 else n
+  | .delivered b' a' _ _ _ _ _ => if b' = b ∧ a' = a then n + 1 else n
   | .skipped b' a' j => if b' = b ∧ a' = a then j else n
   | _ => n
 
@@ -83,11 +84,11 @@ inductive Exec (w : World) : List CEvent → Prop
       Concrete.compose skA pkB id seq time rnd body = .ok x →
       Exec w (.wire x :: .sent A B id seq time body :: evs)
   | recv {evs : List CEvent} {B : Fpr} {skB : SecretKeyBlock} {next : Fpr → Nat} {x : List UInt8}
-      {e : ByteEnvelope} :
+      {e : ByteEnvelope} {now : Nat} :
       Exec w evs → w.honest B → w.secretKey B = some skB →
       (∀ A, next A = nextOf evs B A) →
-      Concrete.receive skB (w.contacts B) next x = .ok e →
-      Exec w (.delivered B e.fromFpr e.msgId e.seq e.timestamp e.body :: evs)
+      Concrete.receive skB (w.contacts B) now next x = .ok e →
+      Exec w (.delivered B e.fromFpr e.msgId e.seq e.timestamp e.body now :: evs)
   | outside {evs : List CEvent} {A : Fpr} {sk : SecretKeyBlock} {seed : Crypto.Ed25519.Seed}
       {sigType hashAlgo : UInt8} {hashed unhashed : List RawSubpacket} {data : List UInt8}
       {sig : Signature} :
@@ -101,7 +102,7 @@ inductive Exec (w : World) : List CEvent → Prop
 /-- The events the theorems are about: `sent`, `delivered` and `skipped`. -/
 def CEvent.obs : CEvent → Option CEvent
   | .sent a b n q time t => some (.sent a b n q time t)
-  | .delivered b a n q time t => some (.delivered b a n q time t)
+  | .delivered b a n q time t now => some (.delivered b a n q time t now)
   | .skipped b a j => some (.skipped b a j)
   | _ => none
 
@@ -112,7 +113,7 @@ def CEvent.sentId : CEvent → Option (Fpr × List UInt8)
 
 /-- Whether an event is `b`'s delivery of message number `q` from `a` (as `Model.isDeliveryOf`). -/
 def CEvent.isDeliveryOf (b a : Fpr) (q : Nat) : CEvent → Bool
-  | .delivered b' a' _ q' _ _ => decide (b' = b ∧ a' = a ∧ q' = q)
+  | .delivered b' a' _ q' _ _ _ => decide (b' = b ∧ a' = a ∧ q' = q)
   | _ => false
 
 /-- How symbolic agents, ids and texts are realised as bytes. Sequence numbers and times are
@@ -129,8 +130,8 @@ def Concretization.bad (γ : Concretization) (w : World) : Model.Set Model.Agent
 /-- A symbolic `sent`, `delivered` or `skipped` event, on bytes. -/
 def Concretization.obs (γ : Concretization) : Model.Event → Option CEvent
   | .sent a b n q time t => some (.sent (γ.agent a) (γ.agent b) (γ.nonce n) q time (γ.text t))
-  | .delivered b a n q time t =>
-    some (.delivered (γ.agent b) (γ.agent a) (γ.nonce n) q time (γ.text t))
+  | .delivered b a n q time t now =>
+    some (.delivered (γ.agent b) (γ.agent a) (γ.nonce n) q time (γ.text t) now)
   | .skipped b a j => some (.skipped (γ.agent b) (γ.agent a) j)
   | _ => none
 
