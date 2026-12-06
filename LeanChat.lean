@@ -108,7 +108,8 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
 * `LeanChat.OpenPGP.KeyCheck` — whether a key may be used for chat at a given time (self-signatures,
   expiration).
 * `LeanChat.Client.State` — the profile's state (inbox of messages and skips, held messages, sent
-  counters, outbox), `accept`, holding early messages and releasing them in order, `skip` (with the
+  counters, outbox, archived counters), `accept`, holding early messages and releasing them in order,
+  `skip`, `archive` (with the
   proofs that the inbox covers each sender's numbers in order without gaps, and that nothing is
   delivered twice);
   `LeanChat.Client.Store` — the profile directory: atomic writes, the lock; `LeanChat.Client.Commands` — `whoami`, `export-key`,

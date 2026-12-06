@@ -47,6 +47,10 @@ structure Opts where
   serverCa : Option String := none
   /-- `chat`: seconds between two fetches of the mailbox. -/
   interval : Option String := none
+  /-- `archive`: how many inbox entries to keep. -/
+  keep : Option String := none
+  /-- `archive`: keep the messages of the last this many days. -/
+  days : Option String := none
   positional : List String := []
 
 /-- Parse options; `-` alone is a positional argument (standard input). -/
@@ -69,6 +73,8 @@ def parseOpts : List String → Except String Opts
     | "--server-pin" => withValue fun o v => { o with serverPin := some v }
     | "--server-ca" => withValue fun o v => { o with serverCa := some v }
     | "--interval" => withValue fun o v => { o with interval := some v }
+    | "--keep" => withValue fun o v => { o with keep := some v }
+    | "--days" => withValue fun o v => { o with days := some v }
     | _ =>
       if a.startsWith "-" && a != "-" then .error s!"unknown option {a}"
       else do
@@ -333,5 +339,29 @@ def «skip» (args : List String) : IO UInt32 :=
     | none =>
       IO.eprintln s!"lean-chat skip: nothing from {name} is held, so there is no gap to skip"
       return 1
+
+/-! ## `archive` -/
+
+def archiveUsage : String :=
+  "usage: lean-chat archive [--keep N | --days D]   (move older inbox entries to archive.jsonl;\n" ++
+  "       by default keep the newest 100; the inbox is also archived when it passes 2000 entries)"
+
+def «archive» (args : List String) : IO UInt32 :=
+  command "archive" archiveUsage args fun o p => do
+    unless o.positional.isEmpty do return ← usageError archiveUsage
+    if o.keep.isSome && o.days.isSome then return ← usageError archiveUsage
+    let keep ← match o.keep with
+      | some k => match k.toNat? with
+        | some n => pure (some n)
+        | none => throw (IO.userError "--keep must be a whole number")
+      | none => pure none
+    let before ← match o.days with
+      | some d => match d.toNat? with
+        | some n => pure (some ((← KeyGen.now) - n * 86400))
+        | none => throw (IO.userError "--days must be a whole number")
+      | none => pure none
+    let n ← p.withLock (p.archiveLocked keep before)
+    IO.println s!"archived {n} inbox entr{if n == 1 then "y" else "ies"} to {p.archivePath}"
+    return 0
 
 end LeanChat.Client.Commands

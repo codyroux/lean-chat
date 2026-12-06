@@ -68,6 +68,7 @@ Use one profile per identity. Its files:
 | `inbox.jsonl` | every message received, in order (it is also the replay protection) |
 | `held.jsonl` | messages that arrived before an earlier one from the same contact |
 | `sent.json` | how many messages you have written to each contact (each message is numbered), and the outbox: messages not yet accepted by the server |
+| `archive.jsonl` | older messages moved out of the inbox (`lean-chat archive`); lean-chat never reads it back |
 | `server.json` | the server, your name there, how its TLS key is checked, how far you have read |
 | `lock` | locked while a lean-chat command uses the profile |
 
@@ -182,6 +183,11 @@ lean-chat skip bob          # in a chat: /skip
 The skip is recorded in your inbox. If message 4 turns up later, it is refused as a replay; ask Bob
 what it said. You can only skip a gap that a later message has shown to exist.
 
+**Archiving.** The inbox keeps every message, so it grows. `lean-chat archive` moves the older
+entries to `archive.jsonl` (keeping the newest 100, or with `--days D` those of the last D days); it
+also happens by itself when the inbox passes 2000 entries. The inbox remembers how far each contact's
+archived messages went, so an archived message is still refused as a replay.
+
 **The outbox.** A message you send is saved, with its number, before it goes to the server, and
 stays in the outbox until the server has it. If the server cannot be reached, `send` says the
 message is kept; the next `send`, `inbox` or `chat` sends it first. A message the server refuses
@@ -274,6 +280,7 @@ Exit codes: 0 success; 1 failure, or a rejected message; 2 wrong usage (the usag
 | `inbox` | fetch, check and show new messages |
 | `seal NAME [TEXT…] [-o FILE]` · `open FILE` | a message as a file, without a server |
 | `skip NAME` | show NAME's held messages, accepting that the earlier missing ones are lost |
+| `archive [--keep N \| --days D]` | move older inbox entries to `archive.jsonl` (default: keep the newest 100) |
 
 Every command takes `--profile NAME` (`-p`) and `--home DIR`; the online commands take `--server URL`,
 `--server-pin`, `--server-ca` (otherwise those saved by `register`). `lean-chat dev` has developer

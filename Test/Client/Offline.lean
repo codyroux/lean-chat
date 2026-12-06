@@ -380,6 +380,63 @@ def faultSuite : Suite := .mk "fault-injection" do
     finally
       IO.FS.removeDirAll home
 
+/-! ## Archiving the inbox (Stage 35) -/
+
+def archiveSuite : Suite := .mk "archive" do
+  let a ← alice
+  let b ← bob
+  let rnd ← EncryptionRandomness.generate
+  let cs := [contactOf "alice" a]
+  let fa := fingerprint a.pub
+  let ws ← (List.range 4).mapM fun i =>
+    orThrow "compose" (compose a b.pub (idOf (40 + i)) i (created + i) rnd (text s!"m{i}"))
+  let st := acceptAll b cs {} (ws.take 3)
+  -- Pure: archiving the first two entries.
+  let (st', old) := st.archive 2
+  checkEq "two entries archived, one left" (old.length, st'.inbox.length) (2, 1)
+  checkEq "the counter is unchanged" (st'.next fa) (st.next fa)
+  check "the invariant holds" (decide st'.Inv)
+  checkEq "the archived counter" (st'.archived.get fa) 2
+  checkEq "message 1 again: a replay" (accept b cs st' ws[0]!).2 (.rejected .replay)
+  checkEq "message 4: accepted" ((accept b cs st' ws[3]!).2 matches .delivered _) true
+  checkEq "archiving everything" ((st.archive 10).1.inbox.length, (st.archive 10).1.next fa) (0, 3)
+  checkEq "older than the second message's time: one entry" (st.olderThan (created + 1)) 1
+  check "an inbox not starting at the archived number is refused"
+    (!decide ({ st' with archived := {} } : State).Inv)
+  -- In a profile: `archive --keep 1`, then a replay.
+  let home ← IO.FS.createTempDir
+  try
+    let p ← Profile.resolve (some home.toString) (some "bob")
+    p.ensureDir
+    p.saveSecret b
+    p.saveContacts cs
+    for w in ws.take 3 do discard <| p.acceptMessage w
+    let (c, out, _) ← lc home "bob" Commands.«archive» ["--keep", "1"]
+    check "archive --keep 1: two entries archived" (c == 0 && contains out "archived 2 inbox entries") out
+    let st2 ← p.loadState
+    checkEq "the inbox keeps the newest" (st2.messages.map (·.env.text)) ["m2"]
+    checkEq "the counter survives on disk" (st2.next fa) 3
+    let archived ← IO.FS.readFile (home / "bob" / "archive.jsonl")
+    check "archive.jsonl holds the two older messages" (contains archived "m0" && contains archived "m1") archived
+    checkEq "message 1 again: a replay" (← p.acceptMessage ws[0]!).1 (.rejected .replay)
+    checkEq "message 4: delivered" ((← p.acceptMessage ws[3]!).1 matches .delivered _) true
+    let (c, out, _) ← lc home "bob" Commands.«archive» ["--days", "0"]
+    check "archive --days 0: everything older than now" (c == 0 && contains out "archived 2 inbox entries") out
+    let (c, _, _) ← lc home "bob" Commands.«archive» ["--keep", "1", "--days", "2"]
+    checkEq "--keep and --days together: usage error" c 2
+    -- Automatic archiving: 2001 entries (skips, made directly) archived down to 1000 when saved.
+    let many : List Entry := (List.range 2001).map fun i => .skip "carol" [7] i (i + 1)
+    let st3 ← p.loadState
+    let big : State := { st3 with inbox := st3.inbox ++ many }
+    check "a big inbox: in order" (decide big.Inv)
+    let saved ← p.saveReceived big
+    checkEq "saved with 1000 entries" saved.inbox.length 1000
+    let st4 ← p.loadState
+    checkEq "reloaded: 1000 entries, the counters unchanged" (st4.inbox.length, st4.next [7], st4.next fa)
+      (1000, 2001, 4)
+  finally
+    IO.FS.removeDirAll home
+
 /-! ## The profile lock, across processes -/
 
 def exe : System.FilePath :=

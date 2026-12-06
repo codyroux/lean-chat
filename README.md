@@ -4,8 +4,8 @@ An end-to-end-encrypted chat server and client, written in Lean 4. It uses OpenP
 messages over HTTP/HTTPS, and comes with a machine-checked Dolev–Yao proof of confidentiality and authenticity.
 
 Status: all 30 stages of [docs/PLAN.md](docs/PLAN.md) are done. In progress: ordered delivery, a stretch
-goal (stages 31–34, PLAN §10.1); stages 31 (numbered messages shown in order) and 32 (`skip`, the
-outbox) are done.
+goal (stages 31–34, PLAN §10.1), and the bounded cutoff (stages 35–36, §10.2). Done: 31 (numbered
+messages shown in order), 32 (`skip`, the outbox) and 35 (archiving the inbox).
 
 - **OpenPGP in Lean.** Keys, signatures, encryption and the strict lean-chat message format,
   interoperating with gpg in every direction. C is used only for the primitives (Monocypher, BearSSL),

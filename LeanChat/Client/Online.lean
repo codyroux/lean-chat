@@ -169,8 +169,7 @@ def receiveHeld (p : Profile) (srv : Remote.Server) (report : Fetched → IO Uni
           report (.rejected m.id e)
         | .ok w =>
           let (st', dec, released) := receiveOne me contacts st w
-          if st' != st then p.saveReceived st'
-          st := st'
+          st ← if st' != st then p.saveReceived st' else pure st'
           match dec with
           | .delivered d =>
             res := { res with delivered := res.delivered + 1 + released.length }

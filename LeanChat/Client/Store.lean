@@ -16,6 +16,7 @@ Each profile lives in `<home>/<profile>/`, where `<home>` is `--home`, else `$LE
 | `inbox.jsonl`   | every delivered message, and every gap skipped, one JSON object per line   |
 | `held.jsonl`    | messages that arrived early, waiting for an earlier one (D10)              |
 | `sent.json`     | the number of the next message to each contact (D8), and the outbox (D11)  |
+| `archive.jsonl` | inbox entries archived (D12): kept for the user, never read for replay      |
 | `server.json`   | the server, the name registered there, how far each mailbox has been read  |
 | `lock`          | locked exclusively while a command reads and writes the profile            |
 
@@ -108,11 +109,29 @@ def Entry.fromJson? (j : Lean.Json) : Except String Entry := do
       (← j.getObjValAs? Nat "upto")
   | _ => return .message (← Delivered.fromJson? j)
 
-def renderInbox (inbox : List Entry) : String :=
-  String.join (inbox.map fun e => e.toJson.compress ++ "\n")
+/-- The inbox file: if entries were archived, a first line `{"archived": [[fingerprint, number], ...]}`
+    (D12); then one entry per line. -/
+def renderInbox (inbox : List Entry) (archived : Counters := {}) : String :=
+  let header := if archived.entries.isEmpty then ""
+    else (Lean.Json.mkObj [("archived", archived.toJson)]).compress ++ "\n"
+  header ++ String.join (inbox.map fun e => e.toJson.compress ++ "\n")
 
-def parseInbox (text : String) : Except String (List Entry) :=
-  ((text.splitOn "\n").filter (· ≠ "")).mapM fun line => (Lean.Json.parse line).bind Entry.fromJson?
+/-- The entries of an inbox file. -/
+def renderEntries (entries : List Entry) : String :=
+  String.join (entries.map fun e => e.toJson.compress ++ "\n")
+
+def parseInboxFile (text : String) : Except String (List Entry × Counters) := do
+  let lines := (text.splitOn "\n").filter (· ≠ "")
+  let (archived, rest) ← match lines with
+    | first :: rest =>
+      let j ← Lean.Json.parse first
+      match j.getObjVal? "archived" with
+      | .ok a => pure (← Counters.fromJson? a, rest)
+      | .error _ => pure ({}, lines)
+    | [] => pure ({}, [])
+  return (← rest.mapM fun line => (Lean.Json.parse line).bind Entry.fromJson?, archived)
+
+def parseInbox (text : String) : Except String (List Entry) := (parseInboxFile text).map (·.1)
 
 def Held.toJson (h : Held) : Lean.Json :=
   Lean.Json.mkObj [("fromFpr", hexOf h.fromFpr), ("seq", h.seq), ("message", hexOf h.wire)]
@@ -166,6 +185,7 @@ def Profile.oldSeenPath (p : Profile) : System.FilePath := p.dir / "seen.json"
 def Profile.inboxPath (p : Profile) : System.FilePath := p.dir / "inbox.jsonl"
 def Profile.heldPath (p : Profile) : System.FilePath := p.dir / "held.jsonl"
 def Profile.sentPath (p : Profile) : System.FilePath := p.dir / "sent.json"
+def Profile.archivePath (p : Profile) : System.FilePath := p.dir / "archive.jsonl"
 def Profile.lockPath (p : Profile) : System.FilePath := p.dir / "lock"
 def Profile.serverPath (p : Profile) : System.FilePath := p.dir / "server.json"
 
@@ -264,16 +284,16 @@ def Profile.saveContacts (p : Profile) (cs : List Contact) : IO Unit :=
 def Profile.loadState (p : Profile) : IO State := do
   if ← p.oldSeenPath.pathExists then
     throw (IO.userError s!"{p.dir} was written by lean-chat before messages were numbered (Stage 31): move seen.json and inbox.jsonl out of the profile to start a new inbox")
-  let inbox ← match ← readTextIfExists p.inboxPath with
-    | some text => orThrowAt p.inboxPath (parseInbox text)
-    | none => pure []
+  let (inbox, archived) ← match ← readTextIfExists p.inboxPath with
+    | some text => orThrowAt p.inboxPath (parseInboxFile text)
+    | none => pure ([], {})
   let held ← match ← readTextIfExists p.heldPath with
     | some text => orThrowAt p.heldPath (parseHeld text)
     | none => pure []
   let (sent, outbox) ← match ← readTextIfExists p.sentPath with
     | some text => orThrowAt p.sentPath (parseSent text)
     | none => pure ({}, [])
-  let st : State := { inbox, held, sent, outbox }
+  let st : State := { inbox, held, sent, outbox, archived }
   unless decide st.Inv do
     throw (IO.userError s!"{p.dir}: inconsistent profile: the inbox is not in order")
   return st.dropStale
@@ -283,10 +303,29 @@ structure Crash where
   inbox : Option CrashPoint := none
   held : Option CrashPoint := none
 
-/-- Write what receiving changes: the inbox, then the held messages. -/
-def Profile.saveReceived (p : Profile) (st : State) (crash : Crash := {}) : IO Unit := do
-  writeAtomic p.inboxPath (renderInbox st.inbox) crash.inbox
+/-- When the inbox passes this many entries, it is archived down to `archiveDownTo` (D12). -/
+def archiveAbove : Nat := 2000
+def archiveDownTo : Nat := 1000
+
+/-- Archive the first `n` inbox entries: append them to `archive.jsonl` (flushed), and return the
+    state without them. The caller writes the state; a crash in between leaves them in both files,
+    which is harmless: `archive.jsonl` is never read for replay. -/
+def Profile.archiveEntries (p : Profile) (st : State) (n : Nat) : IO State := do
+  if n = 0 then return st
+  let (st', old) := st.archive n
+  IO.FS.withFile p.archivePath .append fun h => do
+    h.putStr (renderEntries old)
+    h.flush
+  return st'
+
+/-- Write what receiving changes: the inbox, then the held messages. An inbox over `archiveAbove`
+    entries is archived down to `archiveDownTo` first. The state written. -/
+def Profile.saveReceived (p : Profile) (st : State) (crash : Crash := {}) : IO State := do
+  let st ← if st.inbox.length > archiveAbove then p.archiveEntries st (st.inbox.length - archiveDownTo)
+    else pure st
+  writeAtomic p.inboxPath (renderInbox st.inbox st.archived) crash.inbox
   writeAtomic p.heldPath (renderHeld st.held) crash.held
+  return st
 
 /-- Receive a message into the profile, the caller holding the lock: load, `receiveOne`, save. What
     happened to the message, and the held messages delivered after it. The caller shows them only
@@ -295,8 +334,19 @@ def Profile.receiveLocked (p : Profile) (me : SecretKeyBlock) (contacts : List C
     (crash : Crash := {}) : IO (Decision × List Delivered) := do
   let st ← p.loadState
   let (st', d, released) := receiveOne me contacts st w
-  if st' != st then p.saveReceived st' crash
+  if st' != st then discard <| p.saveReceived st' crash
   return (d, released)
+
+/-- Archive the inbox, the caller holding the lock: keep the newest `keep` entries, or (with
+    `before`) archive the oldest entries signed before that time. How many entries were archived. -/
+def Profile.archiveLocked (p : Profile) (keep : Option Nat) (before : Option Nat) : IO Nat := do
+  let st ← p.loadState
+  let n := match before with
+    | some cutoff => st.olderThan cutoff
+    | none => st.inbox.length - keep.getD 100
+  let st' ← p.archiveEntries st n
+  discard <| p.saveReceived st'
+  return n
 
 /-- `receiveLocked`, holding the profile lock. -/
 def Profile.acceptMessage (p : Profile) (w : List UInt8) (crash : Crash := {}) :
@@ -346,7 +396,7 @@ def Profile.skipLocked (p : Profile) (me : SecretKeyBlock) (contacts : List Cont
   let st ← p.loadState
   match skip me contacts st f with
   | some (st', gap, released) =>
-    p.saveReceived st'
+    discard <| p.saveReceived st'
     return some (gap, released)
   | none => return none
 

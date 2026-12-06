@@ -35,6 +35,8 @@ def clientSpec : Cli.Spec where
       handler := some Client.Commands.chat },
     { name := "skip",     summary := "show a contact's held messages, accepting that earlier ones are lost", stage := 32,
       handler := some Client.Commands.«skip» },
+    { name := "archive",  summary := "move older inbox entries to archive.jsonl (--keep N, --days D)", stage := 35,
+      handler := some Client.Commands.«archive» },
     { name := "dev",      summary := "developer tools (armor, hashes, packet dumps, ...)",  stage := 2,
       handler := some Dev.run }
   ]

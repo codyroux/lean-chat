@@ -101,6 +101,7 @@ def allSuites : List Suite := [
   LeanChat.Test.Client.Offline.stateSuite,
   LeanChat.Test.Client.Offline.offlineSuite,
   LeanChat.Test.Client.Offline.faultSuite,
+  LeanChat.Test.Client.Offline.archiveSuite,
   LeanChat.Test.Client.Offline.lockSuite,
   LeanChat.Test.Server.Api.apiSuite,
   LeanChat.Test.Server.Api.httpSuite,

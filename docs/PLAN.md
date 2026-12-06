@@ -49,8 +49,10 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S30 Assumption consolidation, concrete corollaries, release | ✅ done | **M5.** `Security.Execution`: deployments (`World`) and runs of the concrete code on bytes (`Exec`), no assumption. `Trust.Assumptions`: `Environment.{keyBinding, localSecrecy, rngFresh, signatureDomain, localStateIntegrity}`, `DolevYao.DolevYaoSound` (every concrete run has a `Model.Trace` with the same `sent`/`delivered` events), bundled as `Assumptions`. `Security`: the symbolic theorems restated; concrete `authenticity`, `delivered_only_to`, `confidentiality` under `Assumptions`; concrete `no_replay`/`deliveries_le_one` with no assumption; `accept_exec` (`Client.accept` is `Exec`'s `recv` step, under `localStateIntegrity`). `trust-report` lists every Prop-valued assumption and, for each theorem of `LeanChat.Security`, the assumptions it takes and its axioms; a test checks `ASSUMPTIONS.md` names them all. `docs/SECURITY_PROOF.md`. |
 | S31 Sequence numbers in the protocol and the client | ✅ done | Stretch goal: ordered delivery (§10.1). Envelope v2 with `seq`; check 6 compares it with the number expected (`replay` below, `early` above); `receive` = `authenticate` (1–5) then `inOrder` (6). The client counts what it received from its inbox (no seen-set), holds early messages and releases them in order, and saves its sent counters before a message leaves. Proved: the inbox holds each sender's messages 0, 1, …, k−1 in order; every S25–S30 theorem re-proved with numbered events, no-replay now from the counter (`delivered_seq_lt`). `open` holds and releases offline; an evil server that reorders a page: shown as written |
 | S32 Skips and the outbox | ✅ done | §10.1. `lean-chat skip NAME` and `/skip`: the gap before a contact's lowest held message is recorded in the inbox (an entry of its own) and the held messages shown. The outbox: a message is composed and saved with its number (one write, `sent.json`) before it is posted; `send`, `inbox` and `chat` post what it holds first; a message the server refuses (4xx) is dropped and reported. The model and `Exec` gain a `skip` rule; `skip_exec`: `Client.State.skipGap` is that step. Proved: the inbox's entries from each sender cover 0, 1, …, k−1, each once, in order. Evil-server `dropFirst` mode |
-| S33 The ordering theorem (symbolic) | ⏳ next | §10.1 |
+| S33 The ordering theorem (symbolic) | planned (after S35–S36) | §10.1 |
 | S34 Ordering on bytes, and release | planned | §10.1 |
+| S35 Bounding the inbox | ✅ done | §10.2. `State.archived` (per sender, the number archived entries reached) is the base of the counters; `State.archive n` drops the first `n` entries. Proved: `archive_next` (no counter changes), `archive_inv`, `Security.archive_integrity`; `inbox_in_order` now covers `archived f` to `next f`. `lean-chat archive [--keep N \| --days D]`, and automatic archiving above 2000 entries (down to 1000); archived entries go to `archive.jsonl` first |
+| S36 Freshness cutoff | ⏳ next | §10.2 |
 
 ---
 
@@ -1201,7 +1203,7 @@ lake exe lean-chat --profile bob   chat alice          # interactive
   theorem that the delivered sequence is a prefix of the sent one. **Planned as S31–S34 (§10.1).**
 - Bounded seen-set: reject messages whose signed timestamp is older than a cutoff, and prune ids older
   than that cutoff. Needs a clock-monotonicity assumption and time in the model. (S31's counters
-  replace the seen-set with one number per contact, which bounds the state without using time.)
+  replace the seen-set with one number per contact, which bounds the state without using time.) **Planned as S35–S36 (§10.2).**
 - Multi-device support: a seen-set synchronized between devices, or per-device subkeys.
 - Key rotation and revocation, and a theorem about accepting only non-revoked keys.
 - Proving more of `DolevYaoSound`'s simulation half for the concrete Scheme (functional correctness
@@ -1352,3 +1354,45 @@ no new rule, and the client theorems already cover it.
 - Docs: `SECURITY_PROOF.md`, `PROTOCOL_MODEL.md` (new diagrams: held message, skip, reordering
   attack), `ASSUMPTIONS.md`, `USER-GUIDE.md`.
 - *Demo:* `lake exe trust-report` lists the new theorems with their assumptions.
+
+### 10.2 The bounded cutoff (S35–S36)
+
+S31 replaced the seen-set with one number per contact, so the replay state is bounded already. Two
+things in this goal still matter: the inbox, which grows forever and which every delivery rewrites,
+and a freshness bound on what a server can deliver late.
+
+| # | Decision | Alternative | Why |
+|---|---|---|---|
+| D12 | **Archiving drops a prefix of the inbox** and keeps, per sender, the number its archived entries reached (`archived`, stored as the first line of `inbox.jsonl`). The number expected from a sender is unchanged. Archived messages are appended to `archive.jsonl` first, which is never read for replay. | Keep the last N entries per sender; or summarize each sender in an entry of its own | A prefix of the whole inbox is the simplest cut that keeps every sender's entries contiguous. The counters, `localStateIntegrity` and every theorem are unaffected, so no new model rule is needed. |
+| D13 | **Freshness: check 7.** A message whose signed time is more than `maxAge` (default 30 days) before the receiver's clock, or more than `maxSkew` (5 minutes) after it, is refused (`stale`, `fromTheFuture`). Held messages that grow stale are dropped. | Leave it to the counters | The counters keep messages in order, but a server can still withhold one and deliver it months later. With a cutoff, a withheld message expires: the user sees the gap instead. |
+
+**S35 · Bounding the inbox**
+- `Client.State.archived : Counters`; `nextAfter` starts from it. `State.archive n` drops the first
+  `n` entries and moves their numbers into `archived`. Proved: `archive_next` (the counters are
+  unchanged), `archive_inv`, `inbox_in_order` restated as "the entries cover `archived f` to
+  `next f`"; `Security.archive_integrity` (`localStateIntegrity` is kept).
+- `lean-chat archive [--keep N | --days D]` (default: keep the newest 100 entries), and automatic
+  archiving when the inbox passes 2000 entries (down to 1000). Archived messages are appended to
+  `archive.jsonl` before `inbox.jsonl` is rewritten.
+- *Demo:* 3000 messages through `acceptAll`; the inbox stays under 2000 entries, a replay of the
+  first message is still refused, and `archive.jsonl` holds the rest.
+
+- *As built:* as planned. The base lives in the first line of `inbox.jsonl`, so archiving writes
+  one file for the state (after appending to `archive.jsonl`, which is never read back; a crash in
+  between only duplicates entries there). `nextAfter` takes the base, and `orderedFrom_congr` and
+  `orderedFrom_append_list` show that cutting a prefix off an ordered inbox leaves an ordered inbox
+  whose base is what the prefix reached. `Profile.saveReceived` archives automatically and returns
+  the state it wrote, so `inbox`'s loop goes on from it. `--days` archives the longest prefix of
+  entries signed before the cutoff. Tests: the pure archive, `archive --keep`/`--days` in a profile
+  (replays still refused, the next number accepted), and 2001 entries archived to 1000 on save with
+  the counters unchanged after a reload.
+
+**S36 · Freshness cutoff**
+- `Core.receive` takes the receiver's time. Check 7 refuses a signed time outside
+  `[now − maxAge, now + maxSkew]`. Held messages are re-checked when released, so stale ones are
+  dropped and reported.
+- The model gets time: `recv` takes the time it happens, and `Clock` events are monotonic per agent.
+  The assumption `Environment.clockMonotonic` covers honest clocks. Theorem: every delivered
+  message was signed no more than `maxAge` before the receiver's clock at delivery.
+- *Demo:* an evil server that withholds a message past the cutoff: refused as stale, the gap shown,
+  `skip` shows what follows it.

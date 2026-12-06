@@ -4,12 +4,14 @@ import LeanChat.Protocol.Concrete
 # The client's state, and accepting a message (`docs/PLAN.md` §2.3, §10.1)
 
 A profile's state is its inbox, the messages it holds because they arrived early, the sequence
-numbers it uses for its own messages (D8), and its outbox (D11).
+numbers it uses for its own messages (D8), and its outbox (D11). The oldest inbox entries can be
+archived (`State.archive`, D12): they leave the inbox, and `archived` keeps, per sender, the number
+they reached.
 
 **The inbox is a list of entries**: a delivered message, or a gap the user accepted (`Entry.skip`,
 D10: "the messages from this sender numbered `first` to `upto − 1` never arrived"). **The number
 expected from each sender is read from the inbox** (`State.next`): one past the last entry from that
-sender. The inbox is the one file a delivery or a skip writes, so the counters can never disagree with
+sender, or `archived` if the inbox has none. The inbox is the one file a delivery or a skip writes, so the counters can never disagree with
 it, even after a crash.
 
 `accept` is the one way a message gets delivered: it runs `Protocol.Concrete.receive` against the
@@ -22,8 +24,9 @@ a sender (`State.skipGap`), then releases.
 
 Proved:
 * `inbox_in_order`: in a state with the invariant `State.Inv`, the entries from each sender cover
-  the numbers 0, 1, …, k−1, each once, in that order, where k is `State.next` for that sender: every
+  the numbers from `archived` up to `State.next` for that sender, each once, in that order: every
   number is a delivered message or inside a gap the user accepted;
+* `archive_next`, `archive_inv`: archiving changes no counter and keeps the invariant;
 * `accept_inv`, `release_inv`, `receiveOne_inv`, `skipGap_inv`, `skip_inv`: every step keeps the
   invariant;
 * `Inv.nodup`: no `(sender, seq)` is delivered twice: no replay;
@@ -108,14 +111,17 @@ structure State where
   sent : Counters := {}
   /-- Messages composed but not yet accepted by the server, oldest first. -/
   outbox : List Outgoing := []
+  /-- For each sender, the number its archived entries reached (D12). -/
+  archived : Counters := {}
   deriving Repr, DecidableEq, Inhabited
 
-/-- The number expected from `f` after the entries `l`: one past the last entry from `f`. -/
-def nextAfter (l : List Entry) (f : List UInt8) : Nat :=
-  l.foldl (fun n e => if e.fromFpr = f then e.next else n) 0
+/-- The number expected from `f` after the entries `l`, starting from `base`: one past the last
+    entry from `f`. -/
+def nextAfter (base : Counters) (l : List Entry) (f : List UInt8) : Nat :=
+  l.foldl (fun n e => if e.fromFpr = f then e.next else n) (base.get f)
 
 /-- The number expected next from `f`. -/
-def State.next (st : State) (f : List UInt8) : Nat := nextAfter st.inbox f
+def State.next (st : State) (f : List UInt8) : Nat := nextAfter st.archived st.inbox f
 
 /-- The delivered messages, in order. -/
 def State.messages (st : State) : List Delivered := st.inbox.filterMap Entry.message?
@@ -220,17 +226,33 @@ def State.heldSummary (st : State) : List (List UInt8 × Nat × Nat) :=
   let senders := (st.held.map (·.fromFpr)).eraseDups
   senders.map fun f => (f, st.next f, (st.held.filter (·.fromFpr == f)).length)
 
+/-- The archived counters after `l`: each entry sets its sender's number. -/
+def archiveAll (c : Counters) (l : List Entry) : Counters :=
+  l.foldl (fun c e => c.set e.fromFpr e.next) c
+
+/-- **Archive the first `n` inbox entries** (D12): they leave the inbox, and `archived` keeps the
+    numbers they reached. The new state, and the entries archived. -/
+def State.archive (st : State) (n : Nat) : State × List Entry :=
+  ({ st with inbox := st.inbox.drop n, archived := archiveAll st.archived (st.inbox.take n) }, st.inbox.take n)
+
+/-- How many of the oldest inbox entries are older than `cutoff` (messages signed before it, and the
+    skips among them). -/
+def State.olderThan (st : State) (cutoff : Nat) : Nat :=
+  (st.inbox.takeWhile fun
+    | .message d => decide (d.env.timestamp < cutoff)
+    | .skip .. => true).length
+
 /-! ## The invariant -/
 
-/-- Each entry starts at the number expected from its sender after `acc` and the entries before it,
-    and covers at least one number. -/
-def orderedFrom : List Entry → List Entry → Bool
+/-- Each entry starts at the number expected from its sender after `acc` and the entries before it
+    (from `base`), and covers at least one number. -/
+def orderedFrom (base : Counters) : List Entry → List Entry → Bool
   | _, [] => true
   | acc, e :: rest =>
-    e.first == nextAfter acc e.fromFpr && decide (e.first < e.next) && orderedFrom (acc ++ [e]) rest
+    e.first == nextAfter base acc e.fromFpr && decide (e.first < e.next) && orderedFrom base (acc ++ [e]) rest
 
 /-- The invariant: each inbox entry starts at the number expected from its sender. -/
-def State.Inv (st : State) : Prop := orderedFrom [] st.inbox = true
+def State.Inv (st : State) : Prop := orderedFrom st.archived [] st.inbox = true
 
 instance (st : State) : Decidable st.Inv := by unfold State.Inv; infer_instance
 
@@ -244,60 +266,117 @@ theorem snoc_induction {α : Type} {motive : List α → Prop} (nil : motive [])
   | nil => exact nil
   | cons x r ih => rw [List.reverse_cons]; exact append_singleton _ _ ih
 
+variable {base : Counters}
+
 theorem nextAfter_append (l : List Entry) (e : Entry) (f : List UInt8) :
-    nextAfter (l ++ [e]) f = if e.fromFpr = f then e.next else nextAfter l f := by
+    nextAfter base (l ++ [e]) f = if e.fromFpr = f then e.next else nextAfter base l f := by
   simp [nextAfter, List.foldl_append]
 
-@[simp] theorem nextAfter_nil (f : List UInt8) : nextAfter [] f = 0 := rfl
+@[simp] theorem nextAfter_nil (f : List UInt8) : nextAfter base [] f = base.get f := rfl
+
+theorem archiveAll_get (c : Counters) (l : List Entry) (f : List UInt8) :
+    (archiveAll c l).get f = nextAfter c l f := by
+  induction l generalizing c with
+  | nil => rfl
+  | cons e l ih =>
+    simp only [archiveAll, List.foldl_cons] at ih ⊢
+    rw [ih, nextAfter, nextAfter, List.foldl_cons, Counters.get_set]
+    by_cases h : e.fromFpr = f
+    · simp [h]
+    · have : f ≠ e.fromFpr := fun e' => h e'.symm
+      simp [h, this]
+
+theorem nextAfter_append_list (c : Counters) (l m : List Entry) (f : List UInt8) :
+    nextAfter c (l ++ m) f = nextAfter (archiveAll c l) m f := by
+  simp only [nextAfter, List.foldl_append]
+  rw [← nextAfter, ← archiveAll_get]
 
 theorem orderedFrom_append (acc l : List Entry) (e : Entry) :
-    orderedFrom acc (l ++ [e]) =
-      (orderedFrom acc l && (e.first == nextAfter (acc ++ l) e.fromFpr && decide (e.first < e.next))) := by
+    orderedFrom base acc (l ++ [e]) =
+      (orderedFrom base acc l &&
+        (e.first == nextAfter base (acc ++ l) e.fromFpr && decide (e.first < e.next))) := by
   induction l generalizing acc with
   | nil => simp [orderedFrom]
   | cons x xs ih =>
     simp only [List.cons_append, orderedFrom, ih, List.append_assoc, List.nil_append, Bool.and_assoc]
 
 theorem ordered_snoc {l : List Entry} {e : Entry} :
-    orderedFrom [] (l ++ [e]) = true ↔
-      orderedFrom [] l = true ∧ e.first = nextAfter l e.fromFpr ∧ e.first < e.next := by
+    orderedFrom base [] (l ++ [e]) = true ↔
+      orderedFrom base [] l = true ∧ e.first = nextAfter base l e.fromFpr ∧ e.first < e.next := by
   rw [orderedFrom_append]; simp
 
-theorem range_append_range' {a b : Nat} (h : a ≤ b) :
-    List.range a ++ List.range' a (b - a) = List.range b := by
-  have := List.range'_append (s := 0) (m := a) (n := b - a) (step := 1)
-  simp only [Nat.one_mul, Nat.zero_add] at this
-  rw [List.range_eq_range', List.range_eq_range', this]
+/-- `orderedFrom` depends on its base and its earlier entries only through the numbers they give. -/
+theorem orderedFrom_congr {c c' : Counters} :
+    ∀ (l acc acc' : List Entry), (∀ m f, nextAfter c (acc ++ m) f = nextAfter c' (acc' ++ m) f) →
+      orderedFrom c acc l = orderedFrom c' acc' l
+  | [], _, _, _ => rfl
+  | e :: r, acc, acc', h => by
+    have h0 := h [] e.fromFpr
+    simp only [List.append_nil] at h0
+    simp only [orderedFrom, h0]
+    rw [orderedFrom_congr r (acc ++ [e]) (acc' ++ [e]) (fun m f => by simpa using h (e :: m) f)]
+
+theorem orderedFrom_append_list (c : Counters) (l m : List Entry) :
+    orderedFrom c [] (l ++ m) = (orderedFrom c [] l && orderedFrom (archiveAll c l) [] m) := by
+  induction m using snoc_induction with
+  | nil => simp [orderedFrom]
+  | append_singleton m e ih =>
+    rw [← List.append_assoc, orderedFrom_append, ih, orderedFrom_append, List.nil_append, List.nil_append,
+      nextAfter_append_list c l m, Bool.and_assoc]
+
+/-- Each sender's number only grows along an ordered list. -/
+theorem ordered_ge {l : List Entry} (h : orderedFrom base [] l = true) (f : List UInt8) :
+    base.get f ≤ nextAfter base l f := by
+  induction l using snoc_induction with
+  | nil => simp
+  | append_singleton l e ih =>
+    obtain ⟨hl, hfirst, hlt⟩ := ordered_snoc.mp h
+    rw [nextAfter_append]
+    split
+    · rename_i hf; subst hf; have := ih hl; omega
+    · exact ih hl
+
+theorem range'_append_range' {s a b : Nat} (h1 : s ≤ a) (h2 : a ≤ b) :
+    List.range' s (a - s) ++ List.range' a (b - a) = List.range' s (b - s) := by
+  have := List.range'_append (s := s) (m := a - s) (n := b - a) (step := 1)
+  simp only [Nat.one_mul] at this
+  rw [show s + (a - s) = a by omega] at this
+  rw [this]
   congr 1
   omega
 
-/-- **In order, without gaps**: the entries from `f` cover 0, 1, …, k−1, each once, in order. -/
-theorem ordered_covers {l : List Entry} (h : orderedFrom [] l = true) (f : List UInt8) :
-    (l.filter (·.fromFpr == f)).flatMap Entry.covers = List.range (nextAfter l f) := by
+/-- **In order, without gaps**: the entries from `f` cover the numbers from `base` to the one expected
+    next, each once, in order. -/
+theorem ordered_covers {l : List Entry} (h : orderedFrom base [] l = true) (f : List UInt8) :
+    (l.filter (·.fromFpr == f)).flatMap Entry.covers =
+      List.range' (base.get f) (nextAfter base l f - base.get f) := by
   induction l using snoc_induction with
-  | nil => rfl
+  | nil => simp
   | append_singleton l e ih =>
     obtain ⟨hl, hfirst, hlt⟩ := ordered_snoc.mp h
     rw [List.filter_append, List.flatMap_append, ih hl, nextAfter_append]
     by_cases hf : e.fromFpr = f
     · subst hf
-      have hc : e.covers = List.range' (nextAfter l e.fromFpr) (e.next - nextAfter l e.fromFpr) := by
+      have hge := ordered_ge hl e.fromFpr
+      have hc : e.covers = List.range' (nextAfter base l e.fromFpr) (e.next - nextAfter base l e.fromFpr) := by
         simp [Entry.covers, hfirst]
       simp only [beq_self_eq_true, List.filter_cons_of_pos, List.filter_nil, List.flatMap_cons,
         List.flatMap_nil, List.append_nil, hc, ↓reduceIte]
-      exact range_append_range' (by omega)
+      exact range'_append_range' hge (by omega)
     · simp [hf]
 
-theorem ordered_seq_lt {l : List Entry} (h : orderedFrom [] l = true) {d : Delivered}
-    (hd : Entry.message d ∈ l) : d.env.seq < nextAfter l d.env.fromFpr := by
+theorem ordered_seq_lt {l : List Entry} (h : orderedFrom base [] l = true) {d : Delivered}
+    (hd : Entry.message d ∈ l) : d.env.seq < nextAfter base l d.env.fromFpr := by
   have hs := ordered_covers h d.env.fromFpr
   have hm : d.env.seq ∈ (l.filter (·.fromFpr == d.env.fromFpr)).flatMap Entry.covers :=
     List.mem_flatMap.mpr ⟨.message d, List.mem_filter.mpr ⟨hd, by simp [Entry.fromFpr]⟩,
       by simp [Entry.covers, Entry.first, Entry.next]⟩
   rw [hs] at hm
-  exact List.mem_range.mp hm
+  have := (List.mem_range'_1.mp hm).2
+  have := ordered_ge h d.env.fromFpr
+  omega
 
-theorem ordered_nodup {l : List Entry} (h : orderedFrom [] l = true) :
+theorem ordered_nodup {l : List Entry} (h : orderedFrom base [] l = true) :
     ((l.filterMap Entry.message?).map Delivered.key).Nodup := by
   induction l using snoc_induction with
   | nil => exact List.nodup_nil
@@ -332,11 +411,30 @@ theorem ordered_nodup {l : List Entry} (h : orderedFrom [] l = true) :
         exact Nat.lt_irrefl _ this
 
 /-- **The order of the inbox**: in a state with the invariant, the entries from each sender cover
-    the numbers 0, 1, …, k−1, each once, in that order, where k is the number expected next from it:
-    every number below it is a message delivered, or inside a gap the user accepted. -/
+    the numbers from where its archived entries stopped up to the one expected next, each once, in
+    that order: every number is a message delivered, or inside a gap the user accepted. Without
+    archived entries, that is 0, 1, …, k−1 (`inbox_in_order_of_unarchived`). -/
 theorem inbox_in_order {st : State} (hi : st.Inv) (f : List UInt8) :
-    (st.inbox.filter (·.fromFpr == f)).flatMap Entry.covers = List.range (st.next f) :=
+    (st.inbox.filter (·.fromFpr == f)).flatMap Entry.covers =
+      List.range' (st.archived.get f) (st.next f - st.archived.get f) :=
   ordered_covers hi f
+
+theorem inbox_in_order_of_unarchived {st : State} (hi : st.Inv) (ha : st.archived = {}) (f : List UInt8) :
+    (st.inbox.filter (·.fromFpr == f)).flatMap Entry.covers = List.range (st.next f) := by
+  rw [inbox_in_order hi, ha, List.range_eq_range']
+  simp [Counters.get]
+
+/-- **Archiving changes no counter.** -/
+theorem archive_next (st : State) (n : Nat) (f : List UInt8) : (st.archive n).1.next f = st.next f := by
+  simp only [State.archive, State.next]
+  rw [← nextAfter_append_list, List.take_append_drop]
+
+/-- **Archiving keeps the invariant.** -/
+theorem archive_inv {st : State} (hi : st.Inv) (n : Nat) : (st.archive n).1.Inv := by
+  unfold State.Inv at hi ⊢
+  simp only [State.archive]
+  rw [← List.take_append_drop n st.inbox, orderedFrom_append_list] at hi
+  exact (Bool.and_eq_true _ _ ▸ hi).2
 
 /-- **No replay**: in a state with the invariant, no sender and number is delivered twice. -/
 theorem State.Inv.nodup {st : State} (hi : st.Inv) : (st.messages.map Delivered.key).Nodup :=
@@ -373,16 +471,29 @@ theorem accept_inbox_of_not_delivered {me : SecretKeyBlock} {contacts : List Con
     · rfl
   · rfl
 
+/-- Receiving leaves the archived counters alone. -/
+theorem accept_archived (me : SecretKeyBlock) (contacts : List Contact) (st : State) (w : List UInt8) :
+    (accept me contacts st w).1.archived = st.archived := by
+  unfold accept
+  split
+  · rfl
+  · split
+    · split
+      · rfl
+      · simp only [State.hold]; split <;> rfl
+    · rfl
+  · rfl
+
 theorem accept_inv {me : SecretKeyBlock} {contacts : List Contact} {st : State} {w : List UInt8}
     (hi : st.Inv) : (accept me contacts st w).1.Inv := by
+  unfold State.Inv
+  rw [accept_archived]
   by_cases hd : ∃ d, (accept me contacts st w).2 = .delivered d
   · obtain ⟨d, hd⟩ := hd
     obtain ⟨hr, hin⟩ := accept_delivered hd
-    unfold State.Inv
     rw [hin]
     exact ordered_snoc.mpr ⟨hi, Core.receive_in_order (S := scheme) hr, by simp [Entry.first, Entry.next]⟩
-  · unfold State.Inv
-    rw [accept_inbox_of_not_delivered (fun d h => hd ⟨d, h⟩)]
+  · rw [accept_inbox_of_not_delivered (fun d h => hd ⟨d, h⟩)]
     exact hi
 
 theorem release_inv {me : SecretKeyBlock} {contacts : List Contact} :
@@ -415,21 +526,21 @@ theorem receiveOne_inv {me : SecretKeyBlock} {contacts : List Contact} {st : Sta
 theorem skipGap_eq_some {st : State} {contacts : List Contact} {f : List UInt8} {st' : State}
     {a j : Nat} (h : st.skipGap contacts f = some (st', a, j)) :
     a = st.next f ∧ a < j ∧ st'.inbox = st.inbox ++ [.skip (senderName contacts f) f a j] ∧
-      st'.held = st.held ∧ st'.sent = st.sent ∧ st'.outbox = st.outbox := by
+      st'.held = st.held ∧ st'.sent = st.sent ∧ st'.outbox = st.outbox ∧ st'.archived = st.archived := by
   unfold State.skipGap at h
   split at h
   · split at h
     · rename_i hlt
       cases h
-      exact ⟨rfl, hlt, rfl, rfl, rfl, rfl⟩
+      exact ⟨rfl, hlt, rfl, rfl, rfl, rfl, rfl⟩
     · cases h
   · cases h
 
 theorem skipGap_inv {st : State} {contacts : List Contact} {f : List UInt8} {st' : State} {a j : Nat}
     (hi : st.Inv) (h : st.skipGap contacts f = some (st', a, j)) : st'.Inv := by
-  obtain ⟨rfl, hlt, hin, -⟩ := skipGap_eq_some h
+  obtain ⟨rfl, hlt, hin, -, -, -, har⟩ := skipGap_eq_some h
   unfold State.Inv
-  rw [hin]
+  rw [hin, har]
   exact ordered_snoc.mpr ⟨hi, rfl, hlt⟩
 
 theorem skip_inv {me : SecretKeyBlock} {contacts : List Contact} {st : State} {f : List UInt8}

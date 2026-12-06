@@ -268,7 +268,7 @@ theorem accept_exec (h : Exec w evs) {B : Fpr} {skB : OpenPGP.SecretKeyBlock}
   rw [hc] at hrecv
   have hseq : d.env.seq = st.next d.env.fromFpr := Core.receive_in_order (S := Concrete.scheme) hrecv
   refine ⟨Exec.recv h hB hsk hint hrecv, fun a => ?_⟩
-  simp only [Client.State.next, hin, Client.nextAfter_append, Client.Entry.fromFpr, Client.Entry.next,
+  simp only [Client.State.next, hin, Client.accept_archived, Client.nextAfter_append, Client.Entry.fromFpr, Client.Entry.next,
     nextOf_cons, CEvent.nextStep, true_and]
   have ha := hint a
   simp only [Client.State.next] at ha hseq
@@ -281,12 +281,18 @@ theorem skip_exec (h : Exec w evs) {B : Fpr} {contacts : List Client.Contact} {s
     {f : Fpr} {a j : Nat} (hB : w.honest B) (hint : Environment.localStateIntegrity evs B st)
     (hs : st.skipGap contacts f = some (st', a, j)) :
     Exec w (.skipped B f j :: evs) ∧ Environment.localStateIntegrity (.skipped B f j :: evs) B st' := by
-  obtain ⟨rfl, hlt, hin, -⟩ := Client.skipGap_eq_some hs
+  obtain ⟨rfl, hlt, hin, -, -, -, har⟩ := Client.skipGap_eq_some hs
   refine ⟨Exec.skip h hB (by rw [← hint f]; exact hlt), fun a' => ?_⟩
-  simp only [Client.State.next, hin, Client.nextAfter_append, Client.Entry.fromFpr, Client.Entry.next,
+  simp only [Client.State.next, hin, har, Client.nextAfter_append, Client.Entry.fromFpr, Client.Entry.next,
     nextOf_cons, CEvent.nextStep, true_and]
   have ha := hint a'
   simp only [Client.State.next] at ha
   split <;> simp_all
+
+/-- **Archiving is invisible to the run** (D12): the archived state's counters are the same, so
+    `localStateIntegrity` still holds and no event is needed. -/
+theorem archive_integrity {B : Fpr} {st : Client.State} (hint : Environment.localStateIntegrity evs B st)
+    (n : Nat) : Environment.localStateIntegrity evs B (st.archive n).1 := fun a => by
+  rw [Client.archive_next]; exact hint a
 
 end LeanChat.Security
