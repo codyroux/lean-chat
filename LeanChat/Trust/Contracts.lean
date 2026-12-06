@@ -13,7 +13,8 @@ module states, as plain `Prop`s, the functional properties our code relies on.
 * These are *functional* contracts: correct outputs on correct inputs. They say nothing about security,
   which is the Dolev–Yao assumption (`LeanChat.Trust.DolevYao`, Stage 30).
 
-`trust-report` lists every closed `Prop` declared under `LeanChat.Trust`.
+`trust-report` lists every `Prop`-valued definition or structure declared under `LeanChat.Trust`
+(`ValidAesKey` is an `abbrev`, a helper, and is not listed).
 -/
 
 namespace LeanChat.Trust.Contracts
@@ -21,7 +22,7 @@ namespace LeanChat.Trust.Contracts
 open FFI
 
 /-- A valid AES key: 16, 24 or 32 bytes (AES-128/192/256). -/
-def ValidAesKey (key : ByteArray) : Prop := key.size = 16 ∨ key.size = 24 ∨ key.size = 32
+abbrev ValidAesKey (key : ByteArray) : Prop := key.size = 16 ∨ key.size = 24 ∨ key.size = 32
 
 instance : DecidablePred ValidAesKey := fun _ => inferInstanceAs (Decidable (_ ∨ _ ∨ _))
 

@@ -3,29 +3,34 @@
 An end-to-end-encrypted chat server and client, written in Lean 4. It uses OpenPGP keys to sign and encrypt
 messages over HTTP/HTTPS, and comes with a machine-checked Dolev–Yao proof of confidentiality and authenticity.
 
-Status: stages 1–29 of 30 done (skeleton, CI, trust-boundary audit; byte encodings and ASCII armor;
-vendored C crypto built with Lean's bundled clang; all primitives bound, tested against official
-vectors and OpenSSL, with stated functional contracts; CFB and AES key wrap written in Lean with
-inverse proofs; OpenPGP packet framing, parsing identical to gpg's; v4 keys and fingerprints matching gpg's; signatures parsed, made and verified, interoperating with gpg; key generation, with keys gpg imports
-and uses; signed messages carrying the lean-chat tag, verified by gpg; encryption and decryption interoperating with
-gpg, with the integrity check made before any plaintext is released; the strict lean-chat message format,
-sign-then-encrypt, opened by gpg and opening gpg's: milestone M2, OpenPGP interoperability; a gpg interop
-matrix, cross-context replay, mutation and fuzz tests; the protocol core, generic over its cryptography,
-with the six receive checks and an attack suite; offline chat by exchanging files, with profiles,
-pinned contacts and replay protection that survives crashes; the relay server: key directory and
-mailboxes over HTTP; the client's HTTP/1.1 stack; chat through the server, keys pinned by fingerprint:
-milestone M3, encrypted chat over HTTP; a server that keeps its state across restarts, and end-to-end
-tests with real processes, concurrent clients and an evil server; HTTPS on BearSSL's TLS engine, driven
-from Lean, with the client checking the server by a pin of its key or by CA certificates: milestone M4,
-chat over HTTPS; the interactive chat, and a user guide; the Dolev–Yao message algebra and its
-closure operators, the start of the security proof, and their lemma library; the protocol core run
-on symbolic terms, the trace semantics, and the forwarding and cross-context attacks that checks 5
-and 3 prevent, as traces; honest private keys never leak, and an honest user's chat signature in the
-traffic always comes from a message that user sent; the session key of a message to an honest
-recipient is never learned; confidentiality: a message to an honest recipient is read by no one
-else; authenticity: a message accepted as from an honest sender was sent by that sender, exactly
-so, to that recipient, and is accepted only once). See
-[docs/USER-GUIDE.md](docs/USER-GUIDE.md) to use lean-chat; [docs/PLAN.md](docs/PLAN.md) for the
+Status: all 30 stages of [docs/PLAN.md](docs/PLAN.md) are done.
+
+- **OpenPGP in Lean.** Keys, signatures, encryption and the strict lean-chat message format,
+  interoperating with gpg in every direction. C is used only for the primitives (Monocypher, BearSSL),
+  which are tested against official vectors and have stated contracts.
+- **Chat.** Offline by exchanging files, or through a relay server over HTTP or HTTPS. Contacts are
+  pinned by fingerprint, and replay protection survives crashes. There is an interactive chat.
+- **A machine-checked security proof.** The client's own protocol code runs in a Dolev–Yao model
+  where the attacker controls the network and the server, and also gets honest keys to sign anything
+  outside chat. In that model, three things are proved:
+  - *confidentiality*: a message to an honest recipient is read by no one else;
+  - *authenticity*: a message accepted as from an honest sender was sent by that sender, exactly
+    so, to that recipient;
+  - *no replay*: no message is accepted twice.
+
+  These carry over to the deployed code under named, audited assumptions.
+
+## Security
+
+[docs/SECURITY_PROOF.md](docs/SECURITY_PROOF.md) says in plain words what is proved, under which
+assumptions, and what is not claimed (metadata, forward secrecy, delivery, among others).
+[docs/ASSUMPTIONS.md](docs/ASSUMPTIONS.md) is the register of assumptions. `lake exe trust-report`
+audits the library: no `axiom` and no `sorry`, foreign code only in `LeanChat.Trust`, and each
+security theorem with the assumptions it takes and its axioms.
+
+## Using it
+
+See [docs/USER-GUIDE.md](docs/USER-GUIDE.md) to use lean-chat; [docs/PLAN.md](docs/PLAN.md) for the
 architecture, the formal model and the stages; [docs/BUILD.md](docs/BUILD.md) and
 [docs/TESTING.md](docs/TESTING.md) for how to build and test.
 

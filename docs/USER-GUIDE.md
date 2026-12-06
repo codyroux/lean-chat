@@ -11,7 +11,8 @@ Each message is signed with your key and encrypted to your contact's key (OpenPG
 GnuPG). The relay server only stores and forwards messages, and is **not trusted**: a server that
 lies, alters messages or replays old ones cannot make your client show a message your contact did not
 write to you, or show one twice. This is proved for the protocol's model (`docs/PLAN.md` §5), under
-the assumptions listed in [ASSUMPTIONS.md](ASSUMPTIONS.md).
+the assumptions listed in [ASSUMPTIONS.md](ASSUMPTIONS.md); [SECURITY_PROOF.md](SECURITY_PROOF.md)
+says in plain words what is proved and what is not.
 
 That holds only if:
 * **You compare fingerprints with each contact over a channel you trust**: in person, or by a phone

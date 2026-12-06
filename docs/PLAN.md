@@ -46,7 +46,7 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S27 Session-key secrecy | ✅ done | `Model.SessionKeys`, for runs with any receive function: the session key of a message sent to an honest recipient is never learned (`sessKey_secret`, `sent_sessKey_secret`); to a compromised one it is (`sessKey_analz_of_bad`). Single-message lemmas (`analz_insert_sealed`, `analz_insert_sealed_open`, `analz_send_key`) and two invariants (`key_used_of_crypt`: no ciphertext under an unused key; `analz_insert_fresh`) compute each rule's effect on `analz` exactly, so Paulson's `analz_image_freshK` is not needed. `sent_suffix`: a `sent` event lies just below its message. Standard axioms only. |
 | S28 Confidentiality theorem | ✅ done | `Model.Confidentiality`: `confidentiality` — when an agent sends body `t` to an honest `B`, the attacker never learns `text t` (`text_secret`, for runs with any receive function) and no client but `B`'s delivers it (`delivered_only_to`, for `Trace`: check 5 plus `chatSig_parts_spies_origin`, every chat signature in the traffic is on an envelope its signer sent or on something the attacker can build). Sharpness: `text_analz_of_bad`. Standard axioms only; the `Assumptions` hypothesis of §6.3 comes with S30's concrete statements. |
 | S29 Authenticity & no-replay | ✅ done | `Model.Authenticity`, for `Trace`, with the `oracle` rule: `authenticity` (a message delivered as from honest `A` was sent by `A` to that recipient with the same id, time and body), `no_replay` (§6.3's form) from the stronger `deliveries_le_one` (an id from a sender is delivered at most once, by check 6), and `injective_agreement`. `seenIn` is now built from `isDeliveryOf`, the predicate the count uses. `Model.Attacks.replay_attack`: without check 6 a message is delivered twice. Standard axioms only. |
-| S30 Assumption consolidation, concrete corollaries, release | next | |
+| S30 Assumption consolidation, concrete corollaries, release | ✅ done | **M5.** `Security.Execution`: deployments (`World`) and runs of the concrete code on bytes (`Exec`), no assumption. `Trust.Assumptions`: `Environment.{keyBinding, localSecrecy, rngFresh, signatureDomain, localStateIntegrity}`, `DolevYao.DolevYaoSound` (every concrete run has a `Model.Trace` with the same `sent`/`delivered` events), bundled as `Assumptions`. `Security`: the symbolic theorems restated; concrete `authenticity`, `delivered_only_to`, `confidentiality` under `Assumptions`; concrete `no_replay`/`deliveries_le_one` with no assumption; `accept_exec` (`Client.accept` is `Exec`'s `recv` step, under `localStateIntegrity`). `trust-report` lists every Prop-valued assumption and, for each theorem of `LeanChat.Security`, the assumptions it takes and its axioms; a test checks `ASSUMPTIONS.md` names them all. `docs/SECURITY_PROOF.md`. |
 
 ---
 
@@ -362,6 +362,15 @@ instantiated with the symbolic `Scheme`.
   hold anyway, which proves the chat tag is sufficient domain separation.
 
 ### 6.3 Theorems (`LeanChat/Security.lean`)
+
+The original sketch follows. The theorems as built are listed below.
+- Events carry the time.
+- The symbolic theorems take no `Assumptions`: in the model, the assumptions are built into the
+  rules.
+- The concrete theorems, in `Security.lean`, take `Trust.Assumptions` and are about runs on bytes.
+- No-replay on bytes takes no assumption.
+
+See S28–S30's "As built", and `docs/SECURITY_PROOF.md`.
 
 ```lean
 /-- Only the intended recipient can read a message. -/
@@ -1030,6 +1039,51 @@ commands that show progress.
 - `docs/ASSUMPTIONS.md`, generated or checked against `trust-report` output.
 - *Demo:* `lake exe trust-report` prints the final TCB plus axiom audit, and CI enforces it.
 - **Milestone M5: machine-checked security theorems with audited assumptions.**
+- *As built:*
+  - **The concrete world** (`LeanChat/Security/Execution.lean`, no assumption):
+    - A `World` gives each user's key under its lean-chat fingerprint (filed consistently, a proof
+      field), who is honest, whose keys are leaked, and what each user has pinned.
+    - `Exec w` is the runs over bytes. The attacker puts any bytes on the wire. Honest users run
+      `Concrete.compose` to a pinned contact, and `Concrete.receive` with a seen-set holding what
+      they delivered. Honest keys sign anything outside lean-chat (the concrete `oracle`).
+    - A `Concretization` maps symbolic agents, ids and texts to bytes. It need not be injective:
+      two messages saying "hello" are distinct symbolic texts.
+  - **The assumptions** (`LeanChat/Trust/Assumptions.lean`) are §6.4's, as `Prop`s:
+    - `keyBinding` and `localSecrecy` are about the `World`;
+    - `rngFresh` (no sender repeats an id) and `signatureDomain` (outside signatures lack the chat
+      tag) are about the run;
+    - `localStateIntegrity` is about a client's state: it records everything that user delivered;
+    - `DolevYaoSound` is closed. Every run, with `keyBinding`, `localSecrecy` and
+      `signatureDomain`, has a `Model.Trace` with `bad` = the leaked users and the same `sent` and
+      `delivered` events in the same order (`filterMap` equality).
+    - `Assumptions w evs` bundles what the concrete theorems take. `Contracts.Primitives` is not
+      in it: the security theorems do not use it.
+  - **The theorems** (`LeanChat/Security.lean`):
+    - `authenticity`: pulled back from `Model.authenticity` through the correspondence, with
+      `localSecrecy` making the sender symbolically honest.
+    - `delivered_only_to`: concrete. Messages are identified by sender and id, because bodies on
+      bytes may repeat; it follows from `authenticity` and `rngFresh`.
+    - `confidentiality`: stated of the run's symbolic counterpart. The text standing for each
+      message to an honest recipient is never learned, and no other client delivers it. What
+      that means for bytes is what `DolevYaoSound` asserts.
+    - `no_replay` and `deliveries_le_one` take **no assumption**. They follow from check 6 of the
+      concrete code (`Client.receive_not_seen'`) and `Exec`'s seen-set.
+    - `accept_exec` links them to the client: from a state with `State.Inv` (checked by the store
+      on load) and `localStateIntegrity`, a delivery by `Client.accept` is an `Exec.recv` step, and
+      the new state again satisfies `localStateIntegrity`. This is the S15 lemma connected as
+      planned. The connection goes to `Exec`'s seen-set rather than to `Model.seenIn`, because the
+      model is reached only through `DolevYaoSound`.
+  - **trust-report changes:**
+    - It now lists every `Prop`-valued definition or structure under `LeanChat.Trust`, with
+      parameters or not, so the environment assumptions appear. Abbreviations are helpers and are
+      not listed (`Contracts.ValidAesKey` became an `abbrev`).
+    - It prints, for each documented theorem of `LeanChat.Security`, the assumptions its statement
+      takes and its axioms.
+    - The `trust-boundary` suite checks that `docs/ASSUMPTIONS.md` names every listed assumption.
+    - The fixture gained a parameterized assumption, a structure, and an `abbrev`.
+  - `docs/SECURITY_PROOF.md` renders the theorems and assumptions in English. It also lists what is
+    not claimed: metadata, delivery, forward secrecy, deniability, accuracy of times, guessing and
+    length, the bridge itself, careless pinning, several devices.
 
 ### Recommended execution order and dependencies
 

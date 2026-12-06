@@ -17,7 +17,14 @@ opaque allowedOpaque : Nat
 /-- A stated assumption: listed by the audit, not a violation. -/
 def AllowedAssumption : Prop := allowedOpaque = allowedOpaque
 
-/-- A predicate (not a closed Prop): not listed as an assumption. -/
-def NotAnAssumption (n : Nat) : Prop := n = allowedOpaque
+/-- An assumption with parameters: listed too. -/
+def ParamAssumption (n : Nat) : Prop := n = allowedOpaque
+
+/-- A structure of assumptions: listed. -/
+structure BundledAssumption (n : Nat) : Prop where
+  holds : ParamAssumption n
+
+/-- A helper abbreviation: not listed as an assumption. -/
+abbrev NotAnAssumption (n : Nat) : Prop := n = allowedOpaque
 
 end Fixture

@@ -27,7 +27,8 @@ def suite : Suite := .mk "trust-boundary" do
     (sorted (r.findings.map (·.decl)))
     (sorted #[`Fixture.allowedImpl, `Fixture.allowedOpaque,
               `Fixture.strayImpl, `Fixture.strayOpaque, `Fixture.strayAxiom])
-  checkEq "fixture: stated assumptions" (sorted (r.assumptions.map (·.decl))) [`Fixture.AllowedAssumption]
+  checkEq "fixture: stated assumptions" (sorted (r.assumptions.map (·.decl)))
+    (sorted #[`Fixture.AllowedAssumption, `Fixture.ParamAssumption, `Fixture.BundledAssumption])
   check "fixture: sorry is named as such"
     (r.violations.any fun v => v.decl == `Fixture.usesSorry && v.reason == "uses `sorry`")
   -- The real library.
@@ -37,5 +38,17 @@ def suite : Suite := .mk "trust-boundary" do
   checkEq "LeanChat: no violations" (r.violations.map (·.decl.toString)) #[]
   check "LeanChat: contracts are listed as assumptions"
     (r.assumptions.any (·.decl == `LeanChat.Trust.Contracts.Primitives))
+  let expected := [`LeanChat.Trust.DolevYao.DolevYaoSound, `LeanChat.Trust.Environment.keyBinding,
+    `LeanChat.Trust.Environment.localSecrecy, `LeanChat.Trust.Environment.rngFresh,
+    `LeanChat.Trust.Environment.signatureDomain, `LeanChat.Trust.Environment.localStateIntegrity,
+    `LeanChat.Trust.Assumptions]
+  checkEq "LeanChat: the environment and Dolev–Yao assumptions are listed"
+    (expected.filter fun n => !r.assumptions.any (·.decl == n)) []
+  -- docs/ASSUMPTIONS.md names every listed assumption (by its last component, in backticks).
+  let doc ← IO.FS.readFile "docs/ASSUMPTIONS.md"
+  let missing := r.assumptions.toList.filterMap fun a =>
+    let short := a.decl.components.getLast!.toString
+    if (doc.splitOn s!"`{short}`").length > 1 then none else some a.decl
+  checkEq "docs/ASSUMPTIONS.md names every stated assumption" missing []
 
 end LeanChat.Test.Unit.TrustBoundary

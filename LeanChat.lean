@@ -64,6 +64,9 @@ import LeanChat.Model.KeySecrecy
 import LeanChat.Model.SessionKeys
 import LeanChat.Model.Confidentiality
 import LeanChat.Model.Authenticity
+import LeanChat.Security.Execution
+import LeanChat.Trust.Assumptions
+import LeanChat.Security
 
 /-!
 # LeanChat
@@ -76,7 +79,8 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
 * `LeanChat.Util.*` — bytes, hex, big-endian integers, base64, CRC-24 (with roundtrip proofs),
   UTC dates.
 * `LeanChat.Trust.FFI` — every `@[extern]` (the C trust boundary).
-* `LeanChat.Trust.Contracts` — functional contracts of the C primitives (stated assumptions).
+* `LeanChat.Trust.Contracts` — functional contracts of the C primitives (stated assumptions);
+  `LeanChat.Trust.Assumptions` — the environment and Dolev–Yao assumptions (Stage 30, below).
 * `LeanChat.Crypto.*` — typed wrappers: hashes, AES, X25519/Ed25519, OS randomness; CFB mode and
   AES Key Wrap written in Lean (with inverse proofs), the ECDH KDF.
 * `LeanChat.OpenPGP.Armor` — ASCII armor.
@@ -134,4 +138,9 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
 * `LeanChat.Model.Confidentiality` — `confidentiality`: a message to an honest recipient is read by
   no one else, and delivered by no other client (Stage 28); `LeanChat.Model.Authenticity` —
   `authenticity`, `no_replay`, `injective_agreement` (Stage 29).
+* `LeanChat.Security.Execution` — deployments and runs of the concrete code on bytes (no assumption);
+  `LeanChat.Trust.Assumptions` — the environment assumptions and `DolevYaoSound`, bundled as
+  `Assumptions`; `LeanChat.Security` — **the security theorems** (read first): the symbolic ones, and
+  the concrete `authenticity`, `delivered_only_to`, `confidentiality`, `no_replay`, `accept_exec`
+  (Stage 30; `docs/SECURITY_PROOF.md`).
 -/

@@ -9,6 +9,10 @@ listed here. Each one has a formal counterpart in `LeanChat/Trust/` (see `docs/P
 - no `axiom` is declared, so assumptions enter theorems only as explicit hypotheses;
 - no declaration depends on `sorry` or any axiom beyond `propext`, `Classical.choice` and `Quot.sound`.
 
+It lists every stated assumption: each `Prop`-valued definition or structure under `LeanChat.Trust`.
+For each documented theorem of `LeanChat.Security`, it prints the assumptions its statement takes and
+its axioms.
+
 ## Status
 
 `lake exe trust-report` prints the current list from the compiled library. The table below must match it.
@@ -34,7 +38,7 @@ borrowed seed.
 
 ### Functional contracts (`LeanChat/Trust/Contracts.lean`)
 
-Stated as `Prop`s and used only as explicit hypotheses (bundled as `Contracts.Primitives`). Each is
+Stated as `Prop`s and used only as explicit hypotheses (bundled as `Primitives`). Each is
 checked on random inputs by the `contracts` suite, in a check of the same name.
 
 | Lean name | Statement |
@@ -54,20 +58,34 @@ Theorems currently using them: `Crypto.Aes.decryptBlock_encryptBlock`,
 CFB decryption's correctness (`Crypto.Cfb.decryptList_encryptList`) needs no contract. CFB uses only
 the cipher's encryption direction, and only needs it to be a function.
 
-## Planned entries
+### The environment and the cryptography (`LeanChat/Trust/Assumptions.lean`)
 
-| Assumption | Lean name | Stage |
+The security theorems of `LeanChat/Security.lean` are about runs of the concrete code in a deployment
+(`Security.World`, `Security.Exec`, in `LeanChat/Security/Execution.lean`, which states no
+assumption). These are the assumptions they take. `Assumptions` bundles those that `authenticity`,
+`confidentiality` and `delivered_only_to` need. What each theorem takes is printed by `trust-report`
+("Theorems of LeanChat.Security").
+
+| Lean name | Statement | How it is justified |
 |---|---|---|
-| OS randomness is fresh and unpredictable (in the model: freshness of generated atoms) | `LeanChat.Trust.Environment.rngFresh` | 25 |
-| Pinned contact keys are genuine | `LeanChat.Trust.Environment.keyBinding` | 18 |
-| Honest users' secret-key files are not readable by the attacker | `LeanChat.Trust.Environment.localSecrecy` | 15 |
-| An honest client's seen-set is never rolled back or deleted; one client state (device) per key | `LeanChat.Trust.Environment.localStateIntegrity` | 15 |
-| Honest users never produce lean-chat-tagged signatures outside lean-chat | `LeanChat.Trust.Environment.signatureDomain` | 14 |
-| Concrete executions correspond to symbolic Dolev–Yao traces | `LeanChat.Trust.DolevYao.DolevYaoSound` | 30 |
+| `Environment.keyBinding` | Every key a user has pinned is the genuine key of the user whose fingerprint it is pinned under | Users compare the lean-chat fingerprint out of band (D7; `contact fetch` asks for it, Stage 18). Relies on SHA-256 second-preimage resistance |
+| `Environment.localSecrecy` | Honest users' secret keys are not leaked | OS file permissions on the profile; out of lean-chat's control |
+| `Environment.rngFresh` | No sender uses a message id twice | 16-byte ids from the OS CSPRNG (`randomBytes`); a repeat has probability about n²/2¹²⁹ |
+| `Environment.signatureDomain` | Signatures an honest key makes outside lean-chat never carry the lean-chat tag | The tag (`protocol@lean-chat=v1`) is a notation that ordinary gpg signing never adds |
+| `Environment.localStateIntegrity` | An honest client's state records every message it delivered | Durable atomic writes, seen-set first, and the profile lock (Stage 15). The assumption covers what the code cannot: restoring an old backup, or using a key from two profiles or devices |
+| `DolevYao.DolevYaoSound` | Every run of the concrete code (with `keyBinding`, `localSecrecy`, `signatureDomain`) has a symbolic counterpart: a `Model.Trace` with the same `sent` and `delivered` events, the attacker holding exactly the leaked keys | **The cryptographic assumption**; it cannot be proved in Lean. Justified by the security of Ed25519 (EUF-CMA), ECDH Cv25519 with AES key wrap, and SEIPDv1 with a strict MDC check (as authenticated encryption), with fresh unpredictable randomness, and by computational-soundness results for Dolev–Yao models. The proved codec facts (strict parsing, injective encodings, the envelope inside the signature, Stages 6–14) discharge its parts about formats. It also takes the data honest keys sign outside lean-chat to be known to the attacker, as the symbolic `oracle` rule does |
+| `Assumptions` | The bundle: `DolevYaoSound`, `keyBinding`, `localSecrecy`, `signatureDomain`, `rngFresh` | — |
+
+`no_replay` and `deliveries_le_one` take no assumption: they follow from check 6 of the concrete
+code. `accept_exec` takes `localStateIntegrity`: under it, the client's `accept` is the receiving
+step of the model. `docs/SECURITY_PROOF.md` explains each theorem and what is not claimed.
 
 The user-facing assumptions (`keyBinding`, `localSecrecy`, `localStateIntegrity`) are explained to
 users, with what they must do, in `docs/USER-GUIDE.md` ("What lean-chat protects, and what it does
 not").
+
+The test suite checks this file against the report: every assumption `trust-report` lists is named
+here (`trust-boundary` suite).
 
 ## Outside the formal register (trusted computing base, prose only)
 

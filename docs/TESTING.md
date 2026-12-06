@@ -37,7 +37,7 @@ and append it to `allSuites`.
 | Suite | File | Covers |
 |---|---|---|
 | `cli` | `Test/Unit/Cli.lean` | Argument parsing, exit codes, help text, version line |
-| `trust-boundary` | `Test/Unit/TrustBoundary.lean` | The audit reports exactly the deliberate violations in `Test/Fixtures/TrustViolations*`, and none in `LeanChat` |
+| `trust-boundary` | `Test/Unit/TrustBoundary.lean` | The audit reports exactly the deliberate violations in `Test/Fixtures/TrustViolations*`, and none in `LeanChat`; it lists the fixture's assumptions (closed, with parameters, a structure; not an `abbrev`) and `LeanChat`'s environment and Dolev–Yao assumptions; `docs/ASSUMPTIONS.md` names every listed assumption |
 | `hex`, `base64` | `Test/Unit/Encoding.lean` | RFC 4648 §10 vectors; rejection of malformed and non-canonical input; roundtrips on pseudo-random data |
 | `big-endian`, `crc24`, `ctEq` | `Test/Unit/Encoding.lean` | Fixed-width integers; CRC-24 check value `0x21CF02`; constant-time comparison |
 | `armor-gpg` | `Test/Unit/Armor.lean` | Our decoding equals gpg's binary, and our encoding equals gpg's armor byte for byte, for a key, a signed message and a detached signature |
@@ -280,6 +280,16 @@ the stronger `deliveries_le_one` (check 6), and `injective_agreement`. `Model/At
 `replay_attack`: without check 6, a message is delivered twice. All three §6.3 theorems show only
 `propext`, `Classical.choice` and `Quot.sound` under `#print axioms`.
 
+Stage 30 (`Security.lean`) carries the theorems over to runs of the concrete code on bytes
+(`Security/Execution.lean`):
+- `authenticity`, `delivered_only_to` and `confidentiality` hold under `Trust.Assumptions`, whose
+  core is `DolevYaoSound`;
+- `no_replay` and `deliveries_le_one` hold with no assumption;
+- `accept_exec`: `Client.accept` is the model's receiving step, under `localStateIntegrity`.
+
+`docs/SECURITY_PROOF.md` explains them. `lake exe trust-report` prints, for each documented theorem
+of `LeanChat.Security`, the assumptions it takes and its axioms.
+
 The test vectors for RFC 7748, RFC 8032 and RFC 3394 are in `Test/Vectors/RfcData.lean` and
 `Test/Vectors/KeyWrapData.lean`. They were extracted mechanically from the RFC texts rather than typed in.
 
@@ -498,8 +508,13 @@ the rules of `docs/PLAN.md` §6.4:
 3. Every declaration depends only on `propext`, `Classical.choice` and `Quot.sound`. This excludes
    `sorry` and `native_decide`.
 
+It also lists the stated assumptions: every `Prop`-valued definition or structure under
+`LeanChat.Trust`, except abbreviations. For each documented theorem of `LeanChat.Security`, it prints
+the assumptions its statement takes and its axioms.
+
 The audit is itself tested against `Test/Fixtures/TrustViolations.lean`, which contains one example of
-each violation and of each accepted look-alike.
+each violation and of each accepted look-alike. The same suite checks that `docs/ASSUMPTIONS.md`
+names every assumption the audit lists.
 
 Known limitation: the executables' root modules (`Main.lean`, `ServerMain.lean`) are outside the audited
 library. Keep them as thin wrappers with no declarations of their own beyond the CLI spec and `main`.
