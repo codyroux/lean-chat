@@ -23,7 +23,8 @@ lean-chat open FILE                          decrypt, check (checks 1–6) and s
 `--fingerprint` it shows the key's fingerprint and pins nothing. The key must pass `checkKey` (good
 self-signatures, not expired), as must the recipient's key and our own when sealing.
 
-`open` shows a message only after it is recorded in the seen-set; opening it again reports a replay.
+`open` shows a message only after it is recorded in the inbox; opening it again reports a replay. A
+message that arrives before an earlier one from its sender is held, and shown after it.
 Commands that change the profile hold its lock. Exit codes: 0 success, 1 failure or rejected message,
 2 usage error.
 -/
@@ -249,22 +250,27 @@ def findContact (p : Profile) (name : String) : IO Contact := do
     | throw (IO.userError s!"no contact named '{name}' (see `lean-chat contact list`)")
   return c
 
-/-- Sign and encrypt `body` to the contact `c`, armored. Both keys are checked first (they may have
-    expired). -/
-def sealTo (me : SecretKeyBlock) (c : Contact) (body : List UInt8) : IO String := do
+/-- Check both keys (they may have expired). -/
+def checkKeys (me : SecretKeyBlock) (c : Contact) : IO Unit := do
   checkOwnKey me
   discard <| orFail s!"the key of '{c.name}' cannot be used" (checkKey c.key (← KeyGen.now))
-  let wire ← orFail "cannot seal the message" (← composeIO me c.key body)
+
+/-- Sign and encrypt `body` to the contact `c`, with sequence number `seq`, armored. -/
+def sealTo (me : SecretKeyBlock) (c : Contact) (seq : Nat) (body : List UInt8) : IO String := do
+  let wire ← orFail "cannot seal the message" (← composeIO me c.key seq body)
   return Armor.encode { kind := .message, data := Bytes.ofList wire }
 
 /-- Sign and encrypt a message to the contact `name`: the words, or standard input if there are none.
-    Both keys are checked first. The contact, and the message armored. -/
+    Both keys are checked first; the message's number is then taken from the profile and saved as
+    used (`takeSeq`). The contact, and the message armored. -/
 def sealFor (p : Profile) (name : String) (words : List String) : IO (Contact × String) := do
   let me ← p.loadSecret
   let c ← findContact p name
   let body ← if words.isEmpty then pure (dropFinalNewline (Bytes.toList (← readStdin)))
     else pure (Bytes.toList (Bytes.ofString (" ".intercalate words)))
-  return (c, ← sealTo me c body)
+  checkKeys me c
+  let seq ← p.takeSeq c.fingerprint
+  return (c, ← sealTo me c seq body)
 
 def «seal» (args : List String) : IO UInt32 :=
   command "seal" sealUsage args fun o p => do
@@ -291,10 +297,14 @@ def «open» (args : List String) : IO UInt32 :=
       let raw ← if file == "-" then readStdin else IO.FS.readBinFile file
       let data ← orFail file (Dump.binaryOrArmored raw)
       match ← p.acceptMessage (Bytes.toList data) with
-      | .delivered d =>
+      | (.delivered d, released) =>
         showDelivered d
+        for d' in released do showDelivered d'
         return 0
-      | .rejected r =>
+      | (.held sender expected got, _) =>
+        IO.eprintln s!"lean-chat open: message {got + 1} from {sender} held: message {expected + 1} has not arrived yet; it will be shown after it"
+        return 0
+      | (.rejected r, _) =>
         IO.eprintln s!"lean-chat open: message rejected: {r}"
         return 1
     | _ => usageError openUsage

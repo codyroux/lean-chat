@@ -147,7 +147,7 @@ def onlineSuite : Suite := .mk "online-chat" do
     let shown ← IO.mkRef ([] : List String)
     let r ← receiveNew pb srv (fun
       | .delivered _ d => shown.modify (· ++ [d.env.text])
-      | .rejected _ _ => pure ()) (pageSize := 2)
+      | _ => pure ()) (pageSize := 2)
     checkEq "paging (2 per page): all five, in order" (← shown.get) ((List.range 5).map (s!"page message {· + 1}"))
     checkEq "paging: delivered and rejected" r { delivered := 5, rejected := 0 }
     let last := (← Remote.fetch srv (hexOf fb) (after := 0) (limit := 500)).next

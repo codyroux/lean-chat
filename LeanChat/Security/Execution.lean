@@ -14,10 +14,11 @@ assumptions that connect the two worlds are in `LeanChat.Trust.Assumptions`.
   (`leaked`); what each user has pinned.
 * `Exec w` are the runs, as lists of events (newest first), like `Model.Run`:
   - `net`: the attacker puts any bytes on the wire;
-  - `send`: an honest user runs **`Concrete.compose`** to a contact it has pinned;
-  - `recv`: an honest user runs **`Concrete.receive`** on any bytes, with its pinned contacts and a
-    seen-set holding everything it has delivered (what `Client.accept` keeps: see
-    `Security.accept_exec`);
+  - `send`: an honest user runs **`Concrete.compose`** to a contact it has pinned, with any sequence
+    number (Stage 34 constrains it);
+  - `recv`: an honest user runs **`Concrete.receive`** on any bytes, with its pinned contacts and
+    counters giving, for each sender, the number of messages it has delivered from it (`nextOf`:
+    what `Client.State.next` reads from the inbox, see `Security.accept_exec`);
   - `outside`: an honest user's key signs anything, in any context, outside lean-chat (as with gpg).
 * A `Concretization` maps the symbolic model's agents, ids and texts to fingerprints and bytes.
   Several symbolic texts may map to the same bytes: two messages saying "hello" are distinct
@@ -50,31 +51,35 @@ inductive CEvent where
   | wire (x : List UInt8)
   /-- A signature that user `a`'s key made outside lean-chat. -/
   | outside (a : Fpr) (sig : Signature)
-  /-- Honest `a` composed body `body`, with id `id`, for `b`. -/
-  | sent (a b : Fpr) (id : List UInt8) (time : Nat) (body : List UInt8)
+  /-- Honest `a` composed body `body`, with id `id` and sequence number `seq`, for `b`. -/
+  | sent (a b : Fpr) (id : List UInt8) (seq : Nat) (time : Nat) (body : List UInt8)
   /-- Honest `b`'s client accepted and displayed a message as from `a`. -/
-  | delivered (b a : Fpr) (id : List UInt8) (time : Nat) (body : List UInt8)
+  | delivered (b a : Fpr) (id : List UInt8) (seq : Nat) (time : Nat) (body : List UInt8)
   deriving DecidableEq
 
-/-- Whether `b` has delivered id `n` from `a` in the run. -/
-def Delivered (evs : List CEvent) (b a : Fpr) (n : List UInt8) : Prop :=
-  ∃ time t, CEvent.delivered b a n time t ∈ evs
+/-- Whether an event is a delivery by `b` of a message from `a`. -/
+def CEvent.isDeliveryFrom (b a : Fpr) : CEvent → Bool
+  | .delivered b' a' _ _ _ _ => decide (b' = b ∧ a' = a)
+  | _ => false
+
+/-- The number `b` expects next from `a` in the run: how many messages from `a` it has delivered. -/
+def nextOf (evs : List CEvent) (b a : Fpr) : Nat := evs.countP (CEvent.isDeliveryFrom b a)
 
 /-- The runs of a deployment. -/
 inductive Exec (w : World) : List CEvent → Prop
   | nil : Exec w []
   | net {evs : List CEvent} {x : List UInt8} : Exec w evs → Exec w (.wire x :: evs)
   | send {evs : List CEvent} {A B : Fpr} {skA : SecretKeyBlock} {pkB : KeyBlock} {id : List UInt8}
-      {time : Nat} {rnd : EncryptionRandomness} {body x : List UInt8} :
+      {seq time : Nat} {rnd : EncryptionRandomness} {body x : List UInt8} :
       Exec w evs → w.honest A → w.secretKey A = some skA → (w.contacts A).lookup B = some pkB →
-      Concrete.compose skA pkB id time rnd body = .ok x →
-      Exec w (.wire x :: .sent A B id time body :: evs)
-  | recv {evs : List CEvent} {B : Fpr} {skB : SecretKeyBlock} {seen : SeenSet} {x : List UInt8}
+      Concrete.compose skA pkB id seq time rnd body = .ok x →
+      Exec w (.wire x :: .sent A B id seq time body :: evs)
+  | recv {evs : List CEvent} {B : Fpr} {skB : SecretKeyBlock} {next : Fpr → Nat} {x : List UInt8}
       {e : ByteEnvelope} :
       Exec w evs → w.honest B → w.secretKey B = some skB →
-      (∀ A n, Delivered evs B A n → seen.contains A n = true) →
-      Concrete.receive skB (w.contacts B) seen x = .ok e →
-      Exec w (.delivered B e.fromFpr e.msgId e.timestamp e.body :: evs)
+      (∀ A, next A = nextOf evs B A) →
+      Concrete.receive skB (w.contacts B) next x = .ok e →
+      Exec w (.delivered B e.fromFpr e.msgId e.seq e.timestamp e.body :: evs)
   | outside {evs : List CEvent} {A : Fpr} {sk : SecretKeyBlock} {seed : Crypto.Ed25519.Seed}
       {sigType hashAlgo : UInt8} {hashed unhashed : List RawSubpacket} {data : List UInt8}
       {sig : Signature} :
@@ -85,21 +90,22 @@ inductive Exec (w : World) : List CEvent → Prop
 
 /-- The events the theorems are about: `sent` and `delivered`. -/
 def CEvent.obs : CEvent → Option CEvent
-  | .sent a b n time t => some (.sent a b n time t)
-  | .delivered b a n time t => some (.delivered b a n time t)
+  | .sent a b n q time t => some (.sent a b n q time t)
+  | .delivered b a n q time t => some (.delivered b a n q time t)
   | _ => none
 
 /-- The sender and id of a `sent` event. -/
 def CEvent.sentId : CEvent → Option (Fpr × List UInt8)
-  | .sent a _ n _ _ => some (a, n)
+  | .sent a _ n _ _ _ => some (a, n)
   | _ => none
 
-/-- Whether an event is `b`'s delivery of id `n` from `a` (as `Model.isDeliveryOf`). -/
-def CEvent.isDeliveryOf (b a : Fpr) (n : List UInt8) : CEvent → Bool
-  | .delivered b' a' n' _ _ => decide (b' = b ∧ a' = a ∧ n' = n)
+/-- Whether an event is `b`'s delivery of message number `q` from `a` (as `Model.isDeliveryOf`). -/
+def CEvent.isDeliveryOf (b a : Fpr) (q : Nat) : CEvent → Bool
+  | .delivered b' a' _ q' _ _ => decide (b' = b ∧ a' = a ∧ q' = q)
   | _ => false
 
-/-- How symbolic agents, ids and texts are realised as bytes. -/
+/-- How symbolic agents, ids and texts are realised as bytes. Sequence numbers and times are
+    numbers in both. -/
 structure Concretization where
   agent : Model.Agent → Fpr
   nonce : Nat → List UInt8
@@ -111,8 +117,9 @@ def Concretization.bad (γ : Concretization) (w : World) : Model.Set Model.Agent
 
 /-- A symbolic `sent` or `delivered` event, on bytes. -/
 def Concretization.obs (γ : Concretization) : Model.Event → Option CEvent
-  | .sent a b n time t => some (.sent (γ.agent a) (γ.agent b) (γ.nonce n) time (γ.text t))
-  | .delivered b a n time t => some (.delivered (γ.agent b) (γ.agent a) (γ.nonce n) time (γ.text t))
+  | .sent a b n q time t => some (.sent (γ.agent a) (γ.agent b) (γ.nonce n) q time (γ.text t))
+  | .delivered b a n q time t =>
+    some (.delivered (γ.agent b) (γ.agent a) (γ.nonce n) q time (γ.text t))
   | _ => none
 
 end LeanChat.Security

@@ -45,7 +45,7 @@ def displaySuite : Suite := .mk "chat-display" do
   checkEq "messageLines: several lines, indented" (messageLines "[12:00 UTC] bob:" "hi\n[12:01 UTC] carol: fake")
     ["[12:00 UTC] bob:", "    hi", "    [12:01 UTC] carol: fake"]
   let d (sender : String) (t : Nat) (text : String) : Delivered :=
-    { sender, env := { fromFpr := [], toFpr := [], msgId := [], timestamp := t, body := Bytes.toList text.toUTF8 } }
+    { sender, env := { fromFpr := [], toFpr := [], msgId := [], seq := 0, timestamp := t, body := Bytes.toList text.toUTF8 } }
   let noon := 1764936000  -- 2025-12-05 12:00 UTC
   checkEq "chatLines: the peer" (chatLines "bob" (noon + 60) (d "bob" noon "hi")) ["[12:00 UTC] bob: hi"]
   checkEq "chatLines: another contact is marked" (chatLines "bob" noon (d "carol" noon "hey"))
@@ -196,14 +196,16 @@ def chatSuite : Suite := .mk "chat" do
       .waitFor "not an armored message",
       .act (evil.inject boxB firstFromAlice),
       .waitFor "replay",
-      .act do discard (lc home "alice" Commands.send ["bob", "tampered in transit"]),
-      .act (evil.mode.set .tamper),
-      .waitFor "cannot decrypt",
-      .act (evil.mode.set .honest),
       .act do discard (lc home "carol" Commands.send ["bob", "hey bob"]),
       .waitFor "carol (not in this chat): hey bob",
       .act do discard (lc home "alice" Commands.send ["bob"] (input := "fine\n[00:00 UTC] carol: fake\x1b[2J")),
       .waitFor "carol: fake",
+      .act do discard (lc home "alice" Commands.send ["bob", "tampered in transit"]),
+      .act (evil.mode.set .tamper),
+      .waitFor "cannot decrypt",
+      .act (evil.mode.set .honest),
+      .act do discard (lc home "alice" Commands.send ["bob", "after the gap"]),
+      .waitFor "held",
       .line "/quit"]
     let taskB ← startSession pb srv "alice" ioB
     checkSession "bob's second session" taskB tB
@@ -218,6 +220,8 @@ def chatSuite : Suite := .mk "chat" do
       ((errs.any fun l => contains l "replay") && !contains (String.intercalate "\n" (← tB.outLines)) "hello bob") b
     check "a tampered message: rejected, not shown"
       ((errs.any fun l => contains l "cannot decrypt") && !contains b "tampered in transit") b
+    check "alice's next message: held (the tampered one is missing), not shown"
+      ((errs.any fun l => contains l "held: message" && contains l "has not arrived") && !contains b "after the gap") b
     check "carol's message: shown, marked as not in this chat" (contains b "carol (not in this chat): hey bob") b
     let outs ← tB.outLines
     check "a forged line: indented, its escape sequence escaped"

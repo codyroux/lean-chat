@@ -11,8 +11,9 @@ Dolev–Yao terms (the right column of the table in `Protocol.Scheme`). The trac
 * Keys, public and secret, are agents (`A`'s key pairs are `pubEK A`/`priEK A` and `pubSK A`/`priSK A`),
   and a fingerprint is the agent: fingerprints identify keys (the assumption `keyBinding` makes this
   true of the real ones).
-* An envelope is the nested pair `⦃agent from, ⦃agent to, ⦃nonce id, ⦃number time, text body⦄⦄⦄⦄`
-  (`Sym.encodeEnv`); the message id is a nonce, the body a text.
+* An envelope is the nested pair
+  `⦃agent from, ⦃agent to, ⦃nonce id, ⦃number seq, ⦃number time, text body⦄⦄⦄⦄⦄` (`Sym.encodeEnv`);
+  the message id is a nonce, the sequence number and the time are public numbers, the body a text.
 * Signing for chat gives `sign A ⦃tag chat, p⦄` (`Sym.chatSig`); `content` reads `p` whatever the tag,
   `verify` checks the signer, `checkTag` the tag.
 * Sealing to `B` with randomness `k` gives `⦃crypt (pubEK B) (key (sess k)), crypt (sess k) s⦄`
@@ -24,7 +25,8 @@ Proved:
 * `Sym.compose_eq`: what `Core.compose` produces, as a term.
 * `Sym.receive_eq_ok`: what `Core.receive` accepts, as terms: exactly a message sealed to us whose
   signed content is a chat signature by the sender the envelope names, the envelope addressed to us,
-  from a pinned contact, with an id not seen before. The security proofs start from this.
+  from a pinned contact, with the sequence number expected from it. The security proofs start from
+  this. `Sym.authenticate_eq_ok`: the same for checks 1–5.
 -/
 
 namespace LeanChat.Model
@@ -39,10 +41,10 @@ abbrev Env := Envelope Agent Nat Nat Nat
 
 /-- An envelope as a term. -/
 def encodeEnv (e : Env) : Msg :=
-  ⦃.agent e.fromFpr, ⦃.agent e.toFpr, ⦃.nonce e.msgId, ⦃.number e.timestamp, .text e.body⦄⦄⦄⦄
+  ⦃.agent e.fromFpr, ⦃.agent e.toFpr, ⦃.nonce e.msgId, ⦃.number e.seq, ⦃.number e.timestamp, .text e.body⦄⦄⦄⦄⦄
 
 def decodeEnv : Msg → Except String Env
-  | ⦃.agent a, ⦃.agent b, ⦃.nonce n, ⦃.number time, .text t⦄⦄⦄⦄ => .ok ⟨a, b, n, time, t⟩
+  | ⦃.agent a, ⦃.agent b, ⦃.nonce n, ⦃.number q, ⦃.number time, .text t⦄⦄⦄⦄⦄ => .ok ⟨a, b, n, q, time, t⟩
   | _ => .error "not an envelope"
 
 /-- `a`'s chat signature on `p`. -/
@@ -167,25 +169,24 @@ theorem correct (a b : Agent) : Symbolic.Correct a b where
   checkTag_sign _ _ _ h := by cases h; rfl
   unseal_seal _ _ _ h := by cases h; simp [Symbolic, unsealMsg, sealed]
 
-theorem envelope_eq (a b : Agent) (n time t : Nat) :
-    Core.envelope Symbolic a b n time t = (⟨a, b, n, time, t⟩ : Env) := rfl
+theorem envelope_eq (a b : Agent) (n q time t : Nat) :
+    Core.envelope Symbolic a b n q time t = (⟨a, b, n, q, time, t⟩ : Env) := rfl
 
-/-- What `a` sends to `b`, with id `n`, time `time`, session key `sess k` and body `text t`. -/
-theorem compose_eq (a b : Agent) (n time k t : Nat) :
-    Core.compose Symbolic a b n time k t =
-      .ok (sealed b k (chatSig a (encodeEnv ⟨a, b, n, time, t⟩))) := rfl
+/-- What `a` sends to `b`, with id `n`, sequence number `q`, time `time`, session key `sess k` and
+    body `text t`. -/
+theorem compose_eq (a b : Agent) (n q time k t : Nat) :
+    Core.compose Symbolic a b n q time k t =
+      .ok (sealed b k (chatSig a (encodeEnv ⟨a, b, n, q, time, t⟩))) := rfl
 
-/-- **What `Core.receive` accepts, symbolically.** `b` accepts `e` from `X` exactly when `X` is a
-    message sealed to `b` whose content is the chat signature, by the sender `e` names, on `e`;
-    `e` is addressed to `b`; the sender is pinned (under its own key); and the id is new from it. -/
-theorem receive_eq_ok {b : Agent} {contacts : Agent → Option Agent} {seen : Agent → Nat → Bool}
-    {X : Msg} {e : Env} :
-    Core.receive Symbolic b contacts seen X = .ok e ↔
+/-- **What checks 1–5 accept, symbolically**: a message sealed to `b` whose content is the chat
+    signature, by the sender `e` names, on `e`; `e` is addressed to `b`; the sender is pinned. -/
+theorem authenticate_eq_ok {b : Agent} {contacts : Agent → Option Agent} {X : Msg} {e : Env} :
+    Core.authenticate Symbolic b contacts X = .ok e ↔
       (∃ k, X = sealed b k (chatSig e.fromFpr (encodeEnv e))) ∧ e.toFpr = b ∧
-        contacts e.fromFpr = some e.fromFpr ∧ seen e.fromFpr e.msgId = false := by
-  rw [Core.receive_eq_ok]
+        contacts e.fromFpr = some e.fromFpr := by
+  rw [Core.authenticate_eq_ok]
   constructor
-  · rintro ⟨s, c, hs, hd, hc, hv, ht, h4, h5, h6⟩
+  · rintro ⟨s, c, hs, hd, hc, hv, ht, h4, h5⟩
     change unsealMsg b X = .ok s at hs
     change (content s >>= decodeEnv) = .ok e at hd
     change verify c s = .ok () at hv
@@ -200,10 +201,24 @@ theorem receive_eq_ok {b : Agent} {contacts : Agent → Option Agent} {seen : Ag
     have hd : decodeEnv p = .ok e := hd
     rw [decodeEnv_eq_ok] at hd
     subst hd
-    exact ⟨⟨k, rfl⟩, h5, hc, h6⟩
-  · rintro ⟨⟨k, rfl⟩, h5, hc, h6⟩
+    exact ⟨⟨k, rfl⟩, h5, hc⟩
+  · rintro ⟨⟨k, rfl⟩, h5, hc⟩
     exact ⟨chatSig e.fromFpr (encodeEnv e), e.fromFpr, by simp [Symbolic, unsealMsg, sealed], rfl, hc,
-      by simp [verify, chatSig], rfl, rfl, h5, h6⟩
+      by simp [verify, chatSig], rfl, rfl, h5⟩
+
+/-- **What `Core.receive` accepts, symbolically.** `b` accepts `e` from `X` exactly when `X` is a
+    message sealed to `b` whose content is the chat signature, by the sender `e` names, on `e`;
+    `e` is addressed to `b`; the sender is pinned (under its own key); and its sequence number is
+    the one `b` expects from it. -/
+theorem receive_eq_ok {b : Agent} {contacts : Agent → Option Agent} {next : Agent → Nat}
+    {X : Msg} {e : Env} :
+    Core.receive Symbolic b contacts next X = .ok e ↔
+      (∃ k, X = sealed b k (chatSig e.fromFpr (encodeEnv e))) ∧ e.toFpr = b ∧
+        contacts e.fromFpr = some e.fromFpr ∧ e.seq = next e.fromFpr := by
+  rw [Core.receive_eq_ok_iff_authenticate, authenticate_eq_ok]
+  constructor
+  · rintro ⟨⟨h1, h2, h3⟩, h4⟩; exact ⟨h1, h2, h3, h4⟩
+  · rintro ⟨h1, h2, h3, h4⟩; exact ⟨⟨h1, h2, h3⟩, h4⟩
 
 end Sym
 

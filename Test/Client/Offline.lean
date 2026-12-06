@@ -129,8 +129,9 @@ def stateSuite : Suite := .mk "client-state" do
   let a ← alice
   let b ← bob
   let rnd ← EncryptionRandomness.generate
-  let w1 ← orThrow "compose" (compose a b.pub (idOf 1) created rnd (text "one"))
-  let w2 ← orThrow "compose" (compose a b.pub (idOf 2) created rnd (text "two"))
+  let w1 ← orThrow "compose" (compose a b.pub (idOf 1) 0 created rnd (text "one"))
+  let w2 ← orThrow "compose" (compose a b.pub (idOf 2) 1 created rnd (text "two"))
+  let w3 ← orThrow "compose" (compose a b.pub (idOf 3) 2 created rnd (text "three"))
   let cs := [contactOf "alice" a]
   let (st1, d1) := accept b cs {} w1
   check "first message delivered, from 'alice'" (match d1 with
@@ -142,8 +143,30 @@ def stateSuite : Suite := .mk "client-state" do
   let st := acceptAll b cs {} [w1, w1, w2, w1, w2, text "junk"]
   checkEq "acceptAll: two deliveries out of six" (st.inbox.map (·.env.text)) ["one", "two"]
   check "acceptAll: the invariant holds" (decide st.Inv)
+  checkEq "the number expected next from Alice" (st.next (fingerprint a.pub)) 2
+  -- Out of order: three, then two, then one. Three and two are held; one releases both, in order.
+  let (s1, dA, rA) := receiveOne b cs {} w3
+  checkEq "message 3 first: held (message 1 expected)" dA (.held "alice" 0 2)
+  checkEq "nothing delivered yet" (rA.length, s1.inbox.length, s1.held.length) (0, 0, 1)
+  let (s2, dB, _) := receiveOne b cs s1 w2
+  checkEq "message 2: held too" dB (.held "alice" 0 1)
+  let (s2', dB', _) := receiveOne b cs s2 w3
+  checkEq "message 3 again: held once only" (dB', s2'.held.length) (.held "alice" 0 2, 2)
+  checkEq "what is held" (heldReport cs s2) ["2 message(s) from alice held: message 1 has not arrived"]
+  let (s3, dC, released) := receiveOne b cs s2 w1
+  checkEq "message 1: delivered" (match dC with | .delivered d => d.env.text | _ => "") "one"
+  checkEq "then the held messages, in order" (released.map (·.env.text)) ["two", "three"]
+  checkEq "the inbox is in order, nothing held" (s3.inbox.map (·.env.seq), s3.held.length) ([0, 1, 2], 0)
+  check "the invariant holds" (decide s3.Inv)
+  checkEq "acceptAll, any order: the same inbox"
+    ((acceptAll b cs {} [w3, w2, w3, w1, w1]).inbox.map (·.env.text)) ["one", "two", "three"]
+  -- The sent counters.
+  let sst := (({} : State).recordSent (fingerprint b.pub)).recordSent (fingerprint b.pub)
+  checkEq "two messages sent to Bob: the next is number 2" (sst.nextSent (fingerprint b.pub)) 2
+  checkEq "none sent to Alice" (sst.nextSent (fingerprint a.pub)) 0
   -- File formats.
-  checkEq "seen-set: JSON roundtrip" (SeenSet.parse st.seen.render |>.toOption) (some st.seen)
+  checkEq "sent counters: JSON roundtrip" (parseSent (renderSent sst.sent) |>.toOption) (some sst.sent)
+  checkEq "held messages: JSON-lines roundtrip" (parseHeld (renderHeld s2.held) |>.toOption) (some s2.held)
   checkEq "inbox: JSON-lines roundtrip" (parseInbox (renderInbox st.inbox) |>.toOption) (some st.inbox)
   checkEq "inbox: multi-byte text roundtrip"
     (parseInbox (renderInbox [{ sender := "x", env := { (st.inbox.head?.map (·.env)).get! with body := text "héllo ✓ \"q\"\n2" } }])
@@ -237,6 +260,18 @@ def offlineSuite : Suite := .mk "offline-chat" do
     check "seal to an unknown contact: refused" (c == 1 && contains err "no contact named") err
     let (c, _, err) ← lc home "alice" Commands.«seal» ["bob", "-o"]
     check "usage error: exit 2" (c == 2) err
+    -- Out of order: Alice seals messages 2 and 3; Bob opens 3 first (held), then 2 (both shown).
+    discard <| lc home "alice" Commands.«seal» ["bob", "number two", "-o", file "mA.asc"]
+    discard <| lc home "alice" Commands.«seal» ["bob", "number three", "-o", file "mB.asc"]
+    let (c, out, err) ← lc home "bob" Commands.«open» [file "mB.asc"]
+    check "open message 3 first: held, not shown"
+      (c == 0 && contains err "held" && contains err "message 2 has not arrived" && !contains out "number three") err
+    let (c, out, _) ← lc home "bob" Commands.«open» [file "mA.asc"]
+    check "open message 2: shown, then message 3"
+      (c == 0 && contains out "number two" && contains out "number three" &&
+        (out.splitOn "number two").head!.length < (out.splitOn "number three").head!.length) out
+    let (c, _, err) ← lc home "bob" Commands.«open» [file "mB.asc"]
+    check "message 3 again: a replay" (c == 1 && contains err "replay") err
     -- Bob removes Alice: her next message is from an unknown sender.
     discard <| lc home "alice" Commands.«seal» ["bob", "second", "-o", file "m2.asc"]
     let (c, _, _) ← lc home "bob" Commands.contact ["remove", "alice"]
@@ -246,8 +281,11 @@ def offlineSuite : Suite := .mk "offline-chat" do
     -- The profile on disk.
     let p ← Profile.resolve (some home.toString) (some "bob")
     let st ← p.loadState
-    checkEq "bob's inbox on disk" (st.inbox.map (·.env.text)) ["hello Bob"]
-    check "bob's seen-set has it" (decide st.Inv && st.seen.entries.length == 1)
+    checkEq "bob's inbox on disk" (st.inbox.map (·.env.text)) ["hello Bob", "number two", "number three"]
+    check "bob's inbox is in order, and he expects message 4 from alice"
+      (decide st.Inv && st.next (fingerprint aliceKey) == 3 && st.held.isEmpty)
+    let pa ← Profile.resolve (some home.toString) (some "alice")
+    checkEq "alice's next number for bob (four sealed)" ((← pa.loadState).nextSent (fingerprint (← bob).pub)) 4
   finally
     IO.FS.removeDirAll home
 
@@ -257,15 +295,15 @@ def faultSuite : Suite := .mk "fault-injection" do
   let a ← alice
   let b ← bob
   let rnd ← EncryptionRandomness.generate
-  let earlier ← orThrow "compose" (compose a b.pub (idOf 1) created rnd (text "earlier"))
-  let w ← orThrow "compose" (compose a b.pub (idOf 2) created rnd (text "the message"))
+  let earlier ← orThrow "compose" (compose a b.pub (idOf 1) 0 created rnd (text "earlier"))
+  let w ← orThrow "compose" (compose a b.pub (idOf 2) 1 created rnd (text "the message"))
   let points : List (String × Crash) := [
-    ("writing the seen-set's temporary file", { seen := some .writingTemp }),
-    ("before renaming the seen-set", { seen := some .beforeRename }),
-    ("after renaming the seen-set", { seen := some .afterRename }),
     ("writing the inbox's temporary file", { inbox := some .writingTemp }),
     ("before renaming the inbox", { inbox := some .beforeRename }),
-    ("after renaming the inbox", { inbox := some .afterRename })]
+    ("after renaming the inbox", { inbox := some .afterRename }),
+    ("writing the held messages' temporary file", { held := some .writingTemp }),
+    ("before renaming the held messages", { held := some .beforeRename }),
+    ("after renaming the held messages", { held := some .afterRename })]
   for (where_, crash) in points do
     let home ← IO.FS.createTempDir
     try
@@ -280,24 +318,24 @@ def faultSuite : Suite := .mk "fault-injection" do
       -- What a new process finds.
       let st ← p.loadState
       check s!"crash {where_}: the profile loads, consistent" (decide st.Inv)
-      let key := (fingerprint a.pub, idOf 2)
+      let key := (fingerprint a.pub, 1)
       let inInbox := st.inbox.any (·.key == key)
-      let inSeen := st.seen.contains key.1 key.2
-      check s!"crash {where_}: if the message is in the inbox, it is in the seen-set" (!inInbox || inSeen)
+      check s!"crash {where_}: the counter is the inbox's"
+        (st.next (fingerprint a.pub) == if inInbox then 2 else 1)
       check s!"crash {where_}: the earlier message is still there" (st.inbox.any (·.env.text == "earlier"))
       -- Opening it again.
       let again ← p.acceptMessage w
-      if inSeen then
-        checkEq s!"crash {where_}: id saved, so opening again is a replay" again (.rejected .replay)
+      if inInbox then
+        checkEq s!"crash {where_}: in the inbox, so opening again is a replay" again.1 (.rejected .replay)
       else
-        check s!"crash {where_}: id not saved (never shown), so opening again delivers it"
-          (again matches .delivered _)
+        check s!"crash {where_}: not saved (never shown), so opening again delivers it"
+          (again.1 matches .delivered _)
       let st' ← p.loadState
-      check s!"crash {where_}: in the end the message is in the inbox at most once"
-        ((st'.inbox.filter (·.key == key)).length ≤ 1)
+      check s!"crash {where_}: in the end the message is in the inbox exactly once"
+        ((st'.inbox.filter (·.key == key)).length == 1)
       check s!"crash {where_}: and it is never accepted a third time"
-        ((← p.acceptMessage w) == .rejected .replay)
-      IO.println s!"    crash {where_}: {if inSeen then "id saved; " ++ (if inInbox then "in the inbox" else "not in the inbox (lost, never shown)") else "nothing saved; delivered when opened again"}"
+        ((← p.acceptMessage w).1 == .rejected .replay)
+      IO.println s!"    crash {where_}: {if inInbox then "in the inbox, its number used" else "nothing saved; delivered when opened again"}"
     finally
       IO.FS.removeDirAll home
 
@@ -315,7 +353,7 @@ def lockSuite : Suite := .mk "profile-lock" do
     p.ensureDir
     p.saveSecret b
     p.saveContacts [contactOf "alice" a]
-    let w ← orThrow "compose" (compose a b.pub (idOf 3) created (← EncryptionRandomness.generate) (text "locked?"))
+    let w ← orThrow "compose" (compose a b.pub (idOf 3) 0 created (← EncryptionRandomness.generate) (text "locked?"))
     let msg := home / "m.gpg"
     IO.FS.writeBinFile msg (Bytes.ofList w)
     let run := IO.Process.output { cmd := exe.toString, args := #["open", msg.toString, "--home", home.toString, "--profile", "bob"] }

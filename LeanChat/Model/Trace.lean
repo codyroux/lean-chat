@@ -11,8 +11,9 @@ depends on that.)
 Events:
 * `says a b x`: `x` was sent, nominally from `a` to `b`. Everything said is seen by the attacker
   (`spies`), which also delivers anything it likes.
-* `sent a b n time t`: honest `a` composed body `text t`, id `nonce n`, for `b`: the user's intent.
-* `delivered b a n time t`: honest `b`'s client accepted and displayed it as from `a`.
+* `sent a b n q time t`: honest `a` composed body `text t`, id `nonce n`, sequence number `q`, for
+  `b`: the user's intent.
+* `delivered b a n q time t`: honest `b`'s client accepted and displayed it as from `a`.
 * `gen x`: the attacker invented a fresh nonce, text or session key.
 
 Rules (`Run`):
@@ -21,7 +22,8 @@ Rules (`Run`):
   this is how its own messages get ids and bodies.
 * `send`: honest `A` runs **`Core.compose`** for `B` with a fresh id, session key and body.
 * `recv`: honest `B` runs **`Core.receive`** on anything the attacker can build, with any contact
-  list, and the seen-set read from the trace (`seenIn`: what `B` has delivered, §2.3).
+  list, and the numbers it expects read from the trace (`nextIn`: how many messages `B` has
+  delivered from each sender, D9).
 * `oracle`: honest `A` signs anything the attacker asks for, in any context but chat (`tag (other j)`):
   the keys are used outside lean-chat too.
 
@@ -29,8 +31,7 @@ Rules (`Run`):
 weakened copy under the same rules; `Trace` is `Run` with `Core.receive Symbolic`, the client's code.
 
 Proved: `honest_run_possible` (non-vacuity, via `Core.receive_compose`); `parts_spies_subset_used`
-(what the attacker sees was used, so a fresh value is not seen); `seenIn_eq_true`; monotonicity of
-`spies` and `used`.
+(what the attacker sees was used, so a fresh value is not seen); monotonicity of `spies` and `used`.
 -/
 
 namespace LeanChat.Model
@@ -39,15 +40,15 @@ open Set Protocol Sym
 
 inductive Event where
   | says (a b : Agent) (x : Msg)
-  | sent (a b : Agent) (id time t : Nat)
-  | delivered (b a : Agent) (id time t : Nat)
+  | sent (a b : Agent) (id seq time t : Nat)
+  | delivered (b a : Agent) (id seq time t : Nat)
   | gen (x : Msg)
   deriving DecidableEq, Inhabited
 
 def Event.toString : Event → String
   | .says a b x => s!"says ({a}) ({b}) {x}"
-  | .sent a b n time t => s!"sent ({a}) ({b}) id {n}, time {time}, text {t}"
-  | .delivered b a n time t => s!"delivered ({b}) ({a}) id {n}, time {time}, text {t}"
+  | .sent a b n q time t => s!"sent ({a}) ({b}) id {n}, seq {q}, time {time}, text {t}"
+  | .delivered b a n q time t => s!"delivered ({b}) ({a}) id {n}, seq {q}, time {time}, text {t}"
   | .gen x => s!"gen {x}"
 
 instance : ToString Event := ⟨Event.toString⟩
@@ -75,8 +76,8 @@ def Key.LongTerm : Key → Prop
 def used : List Event → Set Msg
   | [] => fun x => ∃ k, x = .key k ∧ k.LongTerm
   | .says _ _ x :: evs => parts {x} ∪ used evs
-  | .sent _ _ n _ t :: evs => insert (.nonce n) (insert (.text t) (used evs))
-  | .delivered _ _ n _ t :: evs => insert (.nonce n) (insert (.text t) (used evs))
+  | .sent _ _ n _ _ t :: evs => insert (.nonce n) (insert (.text t) (used evs))
+  | .delivered _ _ n _ _ t :: evs => insert (.nonce n) (insert (.text t) (used evs))
   | .gen x :: evs => parts {x} ∪ used evs
 
 /-- What the attacker may invent: an id, a body or a session key. -/
@@ -84,17 +85,23 @@ def Msg.Inventable : Msg → Prop
   | .nonce _ | .text _ | .key (.sess _) => True
   | _ => False
 
-/-- Whether an event is `b`'s delivery of id `n` from `a`. -/
-def isDeliveryOf (b a : Agent) (n : Nat) : Event → Bool
-  | .delivered b' a' n' _ _ => decide (b' = b ∧ a' = a ∧ n' = n)
+/-- Whether an event is a delivery by `b` of a message from `a`. -/
+def isDeliveryFrom (b a : Agent) : Event → Bool
+  | .delivered b' a' _ _ _ _ => decide (b' = b ∧ a' = a)
   | _ => false
 
-/-- `b`'s seen-set, read from the trace: whether `b` has delivered id `n` from `a`. -/
-def seenIn (evs : List Event) (b a : Agent) (n : Nat) : Bool :=
-  evs.any (isDeliveryOf b a n)
+/-- Whether an event is `b`'s delivery of message number `q` from `a`. -/
+def isDeliveryOf (b a : Agent) (q : Nat) : Event → Bool
+  | .delivered b' a' _ q' _ _ => decide (b' = b ∧ a' = a ∧ q' = q)
+  | _ => false
 
-/-- A receive function, as `Core.receive Symbolic` is: our key, contacts, seen-set, message. -/
-abbrev Receiver := Agent → (Agent → Option Agent) → (Agent → Nat → Bool) → Msg → Except Rejection Env
+/-- The number `b` expects next from `a`, read from the trace: how many messages from `a` it has
+    delivered. -/
+def nextIn (evs : List Event) (b a : Agent) : Nat :=
+  evs.countP (isDeliveryFrom b a)
+
+/-- A receive function, as `Core.receive Symbolic` is: our key, contacts, counters, message. -/
+abbrev Receiver := Agent → (Agent → Option Agent) → (Agent → Nat) → Msg → Except Rejection Env
 
 /-- The runs of the protocol whose clients receive with `rcv`. -/
 inductive Run (rcv : Receiver) (bad : Set Agent) : List Event → Prop
@@ -103,15 +110,15 @@ inductive Run (rcv : Receiver) (bad : Set Agent) : List Event → Prop
       Run rcv bad evs → X ∈ synth (analz (spies bad evs)) → Run rcv bad (.says .spy B X :: evs)
   | gen {evs : List Event} {x : Msg} :
       Run rcv bad evs → x.Inventable → x ∉ used evs → Run rcv bad (.gen x :: evs)
-  | send {evs : List Event} {A B : Agent} {n time k t : Nat} {X : Msg} :
+  | send {evs : List Event} {A B : Agent} {n q time k t : Nat} {X : Msg} :
       Run rcv bad evs → A ∉ bad →
       Msg.nonce n ∉ used evs → Msg.key (.sess k) ∉ used evs → Msg.text t ∉ used evs →
-      Core.compose Symbolic A B n time k t = .ok X →
-      Run rcv bad (.says A B X :: .sent A B n time t :: evs)
+      Core.compose Symbolic A B n q time k t = .ok X →
+      Run rcv bad (.says A B X :: .sent A B n q time t :: evs)
   | recv {evs : List Event} {B : Agent} {contacts : Agent → Option Agent} {X : Msg} {e : Env} :
       Run rcv bad evs → B ∉ bad → X ∈ synth (analz (spies bad evs)) →
-      rcv B contacts (seenIn evs B) X = .ok e →
-      Run rcv bad (.delivered B e.fromFpr e.msgId e.timestamp e.body :: evs)
+      rcv B contacts (nextIn evs B) X = .ok e →
+      Run rcv bad (.delivered B e.fromFpr e.msgId e.seq e.timestamp e.body :: evs)
   | oracle {evs : List Event} {A : Agent} {j : Nat} {X : Msg} :
       Run rcv bad evs → A ∉ bad → X ∈ synth (analz (spies bad evs)) →
       Run rcv bad (.says A .spy (.sign A ⦃.tag (.other j), X⦄) :: evs)
@@ -130,19 +137,19 @@ variable {bad : Set Agent} {evs : List Event}
 @[simp] theorem used_says (a b : Agent) (x : Msg) :
     used (.says a b x :: evs) = parts {x} ∪ used evs := rfl
 @[simp] theorem used_gen (x : Msg) : used (.gen x :: evs) = parts {x} ∪ used evs := rfl
-@[simp] theorem used_sent (a b : Agent) (n time t : Nat) :
-    used (.sent a b n time t :: evs) = insert (.nonce n) (insert (.text t) (used evs)) := rfl
-@[simp] theorem used_delivered (b a : Agent) (n time t : Nat) :
-    used (.delivered b a n time t :: evs) = insert (.nonce n) (insert (.text t) (used evs)) := rfl
+@[simp] theorem used_sent (a b : Agent) (n q time t : Nat) :
+    used (.sent a b n q time t :: evs) = insert (.nonce n) (insert (.text t) (used evs)) := rfl
+@[simp] theorem used_delivered (b a : Agent) (n q time t : Nat) :
+    used (.delivered b a n q time t :: evs) = insert (.nonce n) (insert (.text t) (used evs)) := rfl
 
 @[simp] theorem spies_nil : spies bad [] = initSpies bad := rfl
 @[simp] theorem spies_says (a b : Agent) (x : Msg) :
     spies bad (.says a b x :: evs) = insert x (spies bad evs) := rfl
 @[simp] theorem spies_gen (x : Msg) : spies bad (.gen x :: evs) = insert x (spies bad evs) := rfl
-@[simp] theorem spies_sent (a b : Agent) (n time t : Nat) :
-    spies bad (.sent a b n time t :: evs) = spies bad evs := rfl
-@[simp] theorem spies_delivered (b a : Agent) (n time t : Nat) :
-    spies bad (.delivered b a n time t :: evs) = spies bad evs := rfl
+@[simp] theorem spies_sent (a b : Agent) (n q time t : Nat) :
+    spies bad (.sent a b n q time t :: evs) = spies bad evs := rfl
+@[simp] theorem spies_delivered (b a : Agent) (n q time t : Nat) :
+    spies bad (.delivered b a n q time t :: evs) = spies bad evs := rfl
 
 theorem spies_mono (ev : Event) : spies bad evs ⊆ spies bad (ev :: evs) := by
   cases ev <;> first | exact subset_insert _ _ | exact Subset.refl _
@@ -176,51 +183,42 @@ theorem not_mem_parts_spies_of_fresh {x : Msg} (h : x ∉ used evs) : x ∉ part
 theorem not_mem_analz_spies_of_fresh {x : Msg} (h : x ∉ used evs) : x ∉ analz (spies bad evs) :=
   fun hx => h (parts_spies_subset_used (analz_subset_parts hx))
 
-theorem seenIn_eq_true {b a : Agent} {n : Nat} :
-    seenIn evs b a n = true ↔ ∃ time t, Event.delivered b a n time t ∈ evs := by
-  unfold seenIn
-  rw [List.any_eq_true]
-  constructor
-  · rintro ⟨ev, hm, h⟩
-    cases ev with
-    | delivered b' a' n' time t =>
-      simp only [isDeliveryOf, decide_eq_true_eq] at h
-      obtain ⟨rfl, rfl, rfl⟩ := h
-      exact ⟨time, t, hm⟩
-    | _ => cases h
-  · rintro ⟨time, t, hm⟩
-    exact ⟨_, hm, by simp [isDeliveryOf]⟩
+@[simp] theorem nextIn_nil (b a : Agent) : nextIn [] b a = 0 := rfl
+
+theorem nextIn_cons (ev : Event) (b a : Agent) :
+    nextIn (ev :: evs) b a = nextIn evs b a + if isDeliveryFrom b a ev then 1 else 0 := by
+  unfold nextIn; rw [List.countP_cons]
 
 /-! ## Non-vacuity -/
 
 /-- The message honest `A` sends to `B`. -/
-theorem trace_send {A B : Agent} (hA : A ∉ bad) (n time k t : Nat) :
-    Trace bad [.says A B (sealed B k (chatSig A (encodeEnv ⟨A, B, n, time, t⟩))), .sent A B n time t] :=
+theorem trace_send {A B : Agent} (hA : A ∉ bad) (n q time k t : Nat) :
+    Trace bad [.says A B (sealed B k (chatSig A (encodeEnv ⟨A, B, n, q, time, t⟩))), .sent A B n q time t] :=
   Run.send Run.nil hA (by rintro ⟨_, h, _⟩; cases h) (by rintro ⟨_, h, hl⟩; cases h; exact hl)
-    (by rintro ⟨_, h, _⟩; cases h) (compose_eq A B n time k t)
+    (by rintro ⟨_, h, _⟩; cases h) (compose_eq A B n q time k t)
 
 /-- **The model allows an honest run**: `B` delivers what `A` sent, so the theorems about traces
     are not true for lack of traces. The delivery is `Core.receive_compose`, at the symbolic
     instance. -/
 theorem honest_run_possible {A B : Agent} (hA : A ∉ bad) (hB : B ∉ bad) (n time t : Nat) :
-    ∃ evs, Trace bad evs ∧ Event.delivered B A n time t ∈ evs := by
-  have hw := compose_eq A B n time 0 t
+    ∃ evs, Trace bad evs ∧ Event.delivered B A n 0 time t ∈ evs := by
+  have hw := compose_eq A B n 0 time 0 t
   have hr := Core.receive_compose (correct A B) hw (contacts := some) rfl
-    (seen := seenIn [.says A B (sealed B 0 (chatSig A (encodeEnv ⟨A, B, n, time, t⟩))),
-      .sent A B n time t] B) rfl
-  exact ⟨_, Run.recv (trace_send hA n time 0 t) hB (synth.inj (analz.inj (mem_insert _ _))) hr,
+    (next := nextIn [.says A B (sealed B 0 (chatSig A (encodeEnv ⟨A, B, n, 0, time, t⟩))),
+      .sent A B n 0 time t] B) rfl
+  exact ⟨_, Run.recv (trace_send hA n 0 time 0 t) hB (synth.inj (analz.inj (mem_insert _ _))) hr,
     List.mem_cons_self ..⟩
 
 /-- An honest run, to look at: `#eval LeanChat.Model.honestTrace`. Alice (`user 1`) sends text 1,
-    with id 1 and session key 1, to Bob (`user 2`), who accepts it. -/
+    with id 1, sequence number 0 and session key 1, to Bob (`user 2`), who accepts it. -/
 def honestTrace : List Event :=
-  [.delivered (.user 2) (.user 1) 1 0 1,
-   .says (.user 1) (.user 2) (sealed (.user 2) 1 (chatSig (.user 1) (encodeEnv ⟨.user 1, .user 2, 1, 0, 1⟩))),
-   .sent (.user 1) (.user 2) 1 0 1]
+  [.delivered (.user 2) (.user 1) 1 0 0 1,
+   .says (.user 1) (.user 2) (sealed (.user 2) 1 (chatSig (.user 1) (encodeEnv ⟨.user 1, .user 2, 1, 0, 0, 1⟩))),
+   .sent (.user 1) (.user 2) 1 0 0 1]
 
 theorem honestTrace_trace : Trace {.spy} honestTrace :=
-  Run.recv (trace_send (fun h => by cases h) 1 0 1 1) (fun h => by cases h)
+  Run.recv (trace_send (fun h => by cases h) 1 0 0 1 1) (fun h => by cases h)
     (synth.inj (analz.inj (mem_insert _ _)))
-    (Core.receive_compose (correct _ _) (compose_eq _ _ 1 0 1 1) (contacts := some) rfl rfl)
+    (Core.receive_compose (correct _ _) (compose_eq _ _ 1 0 0 1 1) (contacts := some) rfl rfl)
 
 end LeanChat.Model

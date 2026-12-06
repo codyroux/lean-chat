@@ -517,11 +517,17 @@ def openCmd (args : List String) : IO UInt32 := do
   | _ => IO.eprintln openUsage; return 2
 
 /--
-`envelope FROMKEY TOKEY [FILE] [--id HEX] [--time T] [-o OUT]`: the binary chat envelope of the UTF-8
-text in FILE from FROMKEY to TOKEY (by their lean-chat fingerprints). `--id` fixes the 16-byte message
-id (random by default). Stage 14 builds the full chat protocol on it; this is for tests and fixtures.
+`envelope FROMKEY TOKEY [FILE] [--id HEX] [--seq N] [--time T] [-o OUT]`: the binary chat envelope of
+the UTF-8 text in FILE from FROMKEY to TOKEY (by their lean-chat fingerprints). `--id` fixes the
+16-byte message id (random by default), `--seq` the sequence number (0 by default). Stage 14 builds the
+full chat protocol on it; this is for tests and fixtures.
 -/
 def envelopeCmd (args : List String) : IO UInt32 := do
+  match takeOption "--seq" args with
+  | .error e => IO.eprintln s!"lean-chat dev envelope: {e}"; return 2
+  | .ok (seqArg, args) =>
+  let some seq := (seqArg.getD "0").toNat?
+    | IO.eprintln s!"lean-chat dev envelope: --seq: not a number"; return 2
   match takeOption "--time" args with
   | .error e => IO.eprintln s!"lean-chat dev envelope: {e}"; return 2
   | .ok (time, args) =>
@@ -531,7 +537,7 @@ def envelopeCmd (args : List String) : IO UInt32 := do
     withArgs "envelope" 3 args fun a => do
       let (fromFile, toFile) ← match a.positional with
         | f :: t :: _ => pure (f, t)
-        | _ => throw (IO.userError "usage: envelope FROMKEY TOKEY [FILE] [--id HEX] [--time T] [-o OUT]")
+        | _ => throw (IO.userError "usage: envelope FROMKEY TOKEY [FILE] [--id HEX] [--seq N] [--time T] [-o OUT]")
       let sender ← readPublicKey fromFile
       let recipient ← readPublicKey toFile
       let msgId ← match id with
@@ -541,6 +547,7 @@ def envelopeCmd (args : List String) : IO UInt32 := do
         fromFpr := Bytes.toList sender.primary.chatFingerprint
         toFpr := Bytes.toList recipient.primary.chatFingerprint
         msgId := Bytes.toList msgId.val
+        seq
         timestamp := ← timeOrNow time
         body := Bytes.toList (← readInput a.positional[2]?) }
       if !decide e.Valid then throw (IO.userError "the body must be valid UTF-8, shorter than 4 GiB")
@@ -668,7 +675,7 @@ def spec : Cli.Spec where
       stage := 12, handler := some sealCmd },
     { name := "open", summary := "decrypt and verify:  open [--require-tag] SECRETKEY SENDERKEY [FILE] [-o OUT] (exit 0 good, 1 bad)",
       stage := 12, handler := some openCmd },
-    { name := "envelope", summary := "a chat envelope:  envelope FROMKEY TOKEY [FILE] [--id HEX] [--time T] [-o OUT]",
+    { name := "envelope", summary := "a chat envelope:  envelope FROMKEY TOKEY [FILE] [--id HEX] [--seq N] [--time T] [-o OUT]",
       stage := 13, handler := some envelopeCmd },
     { name := "pgp-encrypt", summary := "encrypt to a key:  pgp-encrypt KEY [FILE] [--time T] [-o OUT]",
       stage := 11, handler := some pgpEncrypt },

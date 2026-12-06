@@ -14,8 +14,8 @@ once:
   (`Commands.sealTo`, `Remote.post`), and shown as `[HH:MM UTC] you: …` once the server took it, or
   `! not sent: …`;
 * a polling task fetches the mailbox every `--interval` seconds (default 2) with `receiveHeld`, so
-  every message goes through `Client.accept` (checks 1–6 and the seen-set), and is saved before it is
-  shown, exactly as with `inbox`.
+  every message goes through `Client.receiveOne` (checks 1–6; early messages held, then released in
+  order), and is saved before it is shown, exactly as with `inbox`.
 
 What is shown:
 * a message that passed every check: `[HH:MM UTC] NAME: text` (the time the sender signed). A
@@ -121,9 +121,13 @@ def pollLoop (stop : IO.Ref Bool) (intervalMs : Nat) (poll : IO Unit) (onError :
     let wake := (← IO.monoMsNow) + intervalMs
     while !(← stop.get) && (← IO.monoMsNow) < wake do IO.sleep 20
 
-/-- Seal `text` to `c` and post it; its id on the server. -/
-def sendLine (srv : Remote.Server) (me : SecretKeyBlock) (c : Contact) (text : String) : IO Nat := do
-  let armored ← Commands.sealTo me c (Bytes.toList (Bytes.ofString text))
+/-- Seal `text` to `c`, with the next number for `c` (saved as used first; the session holds the
+    lock), and post it; its id on the server. -/
+def sendLine (p : Profile) (srv : Remote.Server) (me : SecretKeyBlock) (c : Contact) (text : String) :
+    IO Nat := do
+  Commands.checkKeys me c
+  let seq ← p.takeSeqLocked c.fingerprint
+  let armored ← Commands.sealTo me c seq (Bytes.toList (Bytes.ofString text))
   Remote.post srv (hexOf c.fingerprint) armored
 
 /-- A chat session with the contact `peer`, until `/quit` or the end of input. Holds the profile lock
@@ -142,6 +146,8 @@ def chatSession (p : Profile) (srv : Remote.Server) (peer : String) (io : ChatIO
          "Type a line and press Enter to send it; /help for commands, /quit to leave."]
     let report : Fetched → IO Unit
       | .delivered _ d => do say (chatLines peer (← KeyGen.now) d)
+      | .held _ sender expected got =>
+        warn s!"! message {got + 1} from {sender} held: message {expected + 1} has not arrived yet"
       | .rejected id r => warn s!"! message {id} from the server rejected, not shown: {r}"
     let stop ← IO.mkRef false
     let secs := (intervalMs + 999) / 1000
@@ -161,7 +167,7 @@ def chatSession (p : Profile) (srv : Remote.Server) (peer : String) (io : ChatIO
         | .unknown cmd =>
           warn s!"unknown command /{cmd}: /help lists the commands (start a line with // to send one that begins with /)"
         | .send text =>
-          match ← (sendLine srv me c text).toBaseIO with
+          match ← (sendLine p srv me c text).toBaseIO with
           | .ok _ =>
             let now ← KeyGen.now
             say (messageLines s!"[{Time.chatStamp now now}] you:" text)

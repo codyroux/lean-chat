@@ -96,18 +96,21 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
   keys, SEIPDv1 with MDC, encrypted messages (with decrypt-after-encrypt proofs).
 * `LeanChat.OpenPGP.Message` — the strict lean-chat message grammar `PKESK⁺ SEIPD{ OPS Literal Sig }`:
   parse, encode (injective), seal, open (with the seal/open theorem).
-* `LeanChat.Protocol.Envelope` — the chat envelope inside a message (with decode/encode proofs).
+* `LeanChat.Protocol.Envelope` — the chat envelope inside a message, version 2 with the sequence
+  number (with decode/encode proofs).
 * `LeanChat.Protocol.{Scheme,Core}` — the protocol, generic over its cryptography: `compose`, and
-  `receive` with the six checks (with what acceptance means, and that honest runs are accepted).
-* `LeanChat.Protocol.Concrete` — the protocol over OpenPGP, contacts and the seen-set (with the
+  `receive` with the six checks, as `authenticate` (1–5) then `inOrder` (6: the expected sequence
+  number) (with what acceptance and `early` mean, and that honest runs are accepted).
+* `LeanChat.Protocol.Concrete` — the protocol over OpenPGP, contacts and counters (with the
   correctness of the OpenPGP scheme).
 * `LeanChat.OpenPGP.{SecretKey,KeyGen}` — unprotected secret keys (with roundtrip proofs) and key
   generation; `LeanChat.Client.Keygen` — the `lean-chat keygen` command.
 * `LeanChat.OpenPGP.KeyCheck` — whether a key may be used for chat at a given time (self-signatures,
   expiration).
-* `LeanChat.Client.State` — the profile's state and `accept` (with the proofs that the seen-set
-  contains every delivered message and that nothing is delivered twice); `LeanChat.Client.Store` — the
-  profile directory: atomic writes, the lock; `LeanChat.Client.Commands` — `whoami`, `export-key`,
+* `LeanChat.Client.State` — the profile's state (inbox, held messages, sent counters), `accept`,
+  holding early messages and releasing them in order (with the proofs that the inbox holds each
+  sender's messages in order without gaps, and that nothing is delivered twice);
+  `LeanChat.Client.Store` — the profile directory: atomic writes, the lock; `LeanChat.Client.Commands` — `whoami`, `export-key`,
   `contact`, `seal`, `open`, and `keygen` for profiles.
 * `LeanChat.OpenPGP.KeyFile` — keys and fingerprints as files and text (shared by client and server).
 * `LeanChat.Server.Api` — the server's API as a pure function, its changes as events (with mailbox and

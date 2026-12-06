@@ -14,8 +14,9 @@ need.
 * `localSecrecy`: honest users' secret keys are not leaked (OS file permissions).
 * `rngFresh`: the ids honest clients generate do not repeat (16 bytes from the OS CSPRNG).
 * `signatureDomain`: an honest user's key never makes a chat-tagged signature outside lean-chat.
-* `localStateIntegrity`: an honest client's state records every message it delivered: the seen-set
-  is never rolled back or deleted, and a key is used from one profile only.
+* `localStateIntegrity`: an honest client's state records every message it delivered, so the
+  number it expects from each sender is the run's: the inbox is never rolled back or deleted, and
+  a key is used from one profile only.
 
 **About cryptography** (`DolevYao`):
 * `DolevYaoSound`: every run of the concrete code has a symbolic counterpart: a `Model.Trace`, with
@@ -51,10 +52,11 @@ def rngFresh (evs : List CEvent) : Prop :=
 def signatureDomain (evs : List CEvent) : Prop :=
   ∀ a sig, CEvent.outside a sig ∈ evs → sig.hasChatTag = false
 
-/-- **localStateIntegrity**: `b`'s client state records every message `b` delivered in the run: its
-    seen-set is never rolled back or deleted, and the key is used from one profile only. -/
+/-- **localStateIntegrity**: `b`'s client state records every message `b` delivered in the run, so
+    the number it expects from each sender is the run's: its inbox is never rolled back or deleted,
+    and the key is used from one profile only. -/
 def localStateIntegrity (evs : List CEvent) (b : Fpr) (st : Client.State) : Prop :=
-  ∀ a n, Delivered evs b a n → ∃ d ∈ st.inbox, d.env.fromFpr = a ∧ d.env.msgId = n
+  ∀ a, st.next a = nextOf evs b a
 
 end Environment
 

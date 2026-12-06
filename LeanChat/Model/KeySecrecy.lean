@@ -132,60 +132,60 @@ theorem oracle_not_chatSig {a a' : Agent} {j : Nat} {x y : Msg} :
     that agent composed, and the `sent` event records that envelope's fields. -/
 theorem chatSig_parts_spies (h : Run rcv bad evs) {A : Agent} (hA : A ∉ bad) {x : Msg}
     (hs : chatSig A x ∈ parts (spies bad evs)) :
-    ∃ B n time t, x = encodeEnv ⟨A, B, n, time, t⟩ ∧ Event.sent A B n time t ∈ evs := by
+    ∃ B n q time t, x = encodeEnv ⟨A, B, n, q, time, t⟩ ∧ Event.sent A B n q time t ∈ evs := by
   induction h with
   | nil =>
     simp only [spies_nil, parts_initSpies] at hs
     obtain ⟨_, e, _⟩ := mem_initSpies hs; cases e
   | fake hr hX ih =>
     rw [spies_says] at hs
-    obtain ⟨B, n, time, t, hx, hm⟩ :=
+    obtain ⟨B, n, q, time, t, hx, hm⟩ :=
       ih (fake_parts_sign hX (fun hk => hA ((priSK_analz_spies hr).mp hk)) hs)
-    exact ⟨B, n, time, t, hx, List.mem_cons_of_mem _ hm⟩
+    exact ⟨B, n, q, time, t, hx, List.mem_cons_of_mem _ hm⟩
   | gen _ hx _ ih =>
     rw [spies_gen, parts_insert_atom hx.atomic] at hs
     rcases hs with e | hs
     · have := hx.atomic; rw [← e] at this; exact this.elim
-    · obtain ⟨B, n, time, t, hx, hm⟩ := ih hs
-      exact ⟨B, n, time, t, hx, List.mem_cons_of_mem _ hm⟩
-  | @send evs A' B' n time k t X _ _ _ _ _ hX ih =>
+    · obtain ⟨B, n, q, time, t, hx, hm⟩ := ih hs
+      exact ⟨B, n, q, time, t, hx, List.mem_cons_of_mem _ hm⟩
+  | @send evs A' B' n q time k t X _ _ _ _ _ hX ih =>
     rw [compose_eq] at hX; cases hX
     simp only [spies_says, spies_sent] at hs
     simp [sealed, chatSig, encodeEnv] at hs
     rcases hs with ⟨rfl, rfl⟩ | hs
-    · exact ⟨B', n, time, t, rfl, List.mem_cons_of_mem _ (List.mem_cons_self ..)⟩
-    · obtain ⟨B, n, time, t, hx, hm⟩ := ih (by simpa [chatSig] using hs)
-      exact ⟨B, n, time, t, hx, List.mem_cons_of_mem _ (List.mem_cons_of_mem _ hm)⟩
+    · exact ⟨B', n, q, time, t, rfl, List.mem_cons_of_mem _ (List.mem_cons_self ..)⟩
+    · obtain ⟨B, n, q, time, t, hx, hm⟩ := ih (by simpa [chatSig] using hs)
+      exact ⟨B, n, q, time, t, hx, List.mem_cons_of_mem _ (List.mem_cons_of_mem _ hm)⟩
   | recv _ _ _ _ ih =>
-    obtain ⟨B, n, time, t, hx, hm⟩ := ih (by simpa using hs)
-    exact ⟨B, n, time, t, hx, List.mem_cons_of_mem _ hm⟩
+    obtain ⟨B, n, q, time, t, hx, hm⟩ := ih (by simpa using hs)
+    exact ⟨B, n, q, time, t, hx, List.mem_cons_of_mem _ hm⟩
   | oracle hr _ hX ih =>
     simp [chatSig] at hs
-    obtain ⟨B, n, time, t, hx, hm⟩ :=
+    obtain ⟨B, n, q, time, t, hx, hm⟩ :=
       ih (fake_parts_sign hX (fun hk => hA ((priSK_analz_spies hr).mp hk)) hs)
-    exact ⟨B, n, time, t, hx, List.mem_cons_of_mem _ hm⟩
+    exact ⟨B, n, q, time, t, hx, List.mem_cons_of_mem _ hm⟩
 
 /-- The same, for a signature on an envelope: the envelope names its signer as sender, and the
-    signer sent exactly that envelope's recipient, id, time and body. -/
+    signer sent exactly that envelope's recipient, id, sequence number, time and body. -/
 theorem chatSig_encodeEnv_parts_spies (h : Run rcv bad evs) {A : Agent} (hA : A ∉ bad) {e : Env}
     (hs : chatSig A (encodeEnv e) ∈ parts (spies bad evs)) :
-    e.fromFpr = A ∧ Event.sent A e.toFpr e.msgId e.timestamp e.body ∈ evs := by
-  obtain ⟨B, n, time, t, hx, hm⟩ := chatSig_parts_spies h hA hs
+    e.fromFpr = A ∧ Event.sent A e.toFpr e.msgId e.seq e.timestamp e.body ∈ evs := by
+  obtain ⟨B, n, q, time, t, hx, hm⟩ := chatSig_parts_spies h hA hs
   cases encodeEnv_injective hx
   exact ⟨rfl, hm⟩
 
 /-! ## Regularity of events -/
 
 /-- A `sent` event is next to the message it composed. -/
-theorem sent_says (h : Run rcv bad evs) {A B : Agent} {n time t : Nat}
-    (hs : Event.sent A B n time t ∈ evs) :
-    ∃ k, Event.says A B (sealed B k (chatSig A (encodeEnv ⟨A, B, n, time, t⟩))) ∈ evs := by
+theorem sent_says (h : Run rcv bad evs) {A B : Agent} {n q time t : Nat}
+    (hs : Event.sent A B n q time t ∈ evs) :
+    ∃ k, Event.says A B (sealed B k (chatSig A (encodeEnv ⟨A, B, n, q, time, t⟩))) ∈ evs := by
   induction h with
   | nil => cases hs
-  | @send evs A' B' n' time' k t' X _ _ _ _ _ hX ih =>
+  | @send evs A' B' n' q' time' k t' X _ _ _ _ _ hX ih =>
     rw [compose_eq] at hX; cases hX
     simp only [List.mem_cons, Event.sent.injEq, reduceCtorEq, false_or] at hs
-    rcases hs with ⟨rfl, rfl, rfl, rfl, rfl⟩ | hs
+    rcases hs with ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ | hs
     · exact ⟨k, List.mem_cons_self ..⟩
     · obtain ⟨k, hm⟩ := ih hs
       exact ⟨k, List.mem_cons_of_mem _ (List.mem_cons_of_mem _ hm)⟩
@@ -195,11 +195,11 @@ theorem sent_says (h : Run rcv bad evs) {A B : Agent} {n time t : Nat}
     exact ⟨k, List.mem_cons_of_mem _ hm⟩
 
 /-- Only honest agents send. -/
-theorem sent_honest (h : Run rcv bad evs) {A B : Agent} {n time t : Nat}
-    (hs : Event.sent A B n time t ∈ evs) : A ∉ bad := by
+theorem sent_honest (h : Run rcv bad evs) {A B : Agent} {n q time t : Nat}
+    (hs : Event.sent A B n q time t ∈ evs) : A ∉ bad := by
   induction h with
   | nil => cases hs
-  | @send evs A' B' n' time' k t' X _ hA _ _ _ _ ih =>
+  | @send evs A' B' n' q' time' k t' X _ hA _ _ _ _ ih =>
     simp only [List.mem_cons, Event.sent.injEq, reduceCtorEq, false_or] at hs
     rcases hs with ⟨rfl, _⟩ | hs
     · exact hA
@@ -209,8 +209,8 @@ theorem sent_honest (h : Run rcv bad evs) {A B : Agent} {n time t : Nat}
     exact ih hs
 
 /-- Only honest agents deliver. -/
-theorem delivered_honest (h : Run rcv bad evs) {B A : Agent} {n time t : Nat}
-    (hd : Event.delivered B A n time t ∈ evs) : B ∉ bad := by
+theorem delivered_honest (h : Run rcv bad evs) {B A : Agent} {n q time t : Nat}
+    (hd : Event.delivered B A n q time t ∈ evs) : B ∉ bad := by
   induction h with
   | nil => cases hd
   | recv _ hB _ _ ih =>
@@ -237,7 +237,7 @@ theorem used_of_says {a b : Agent} {x : Msg} (h : Event.says a b x ∈ evs) : pa
     · exact Subset.trans (ih h) (used_mono ev)
 
 /-- The id and the body of a `sent` event are used from then on. -/
-theorem used_of_sent {a b : Agent} {n time t : Nat} (h : Event.sent a b n time t ∈ evs) :
+theorem used_of_sent {a b : Agent} {n q time t : Nat} (h : Event.sent a b n q time t ∈ evs) :
     Msg.nonce n ∈ used evs ∧ Msg.text t ∈ used evs := by
   induction evs with
   | nil => cases h
@@ -248,7 +248,7 @@ theorem used_of_sent {a b : Agent} {n time t : Nat} (h : Event.sent a b n time t
       exact ⟨used_mono ev h1, used_mono ev h2⟩
 
 /-- The id and the body of a `delivered` event are used from then on. -/
-theorem used_of_delivered {b a : Agent} {n time t : Nat} (h : Event.delivered b a n time t ∈ evs) :
+theorem used_of_delivered {b a : Agent} {n q time t : Nat} (h : Event.delivered b a n q time t ∈ evs) :
     Msg.nonce n ∈ used evs ∧ Msg.text t ∈ used evs := by
   induction evs with
   | nil => cases h
@@ -259,15 +259,16 @@ theorem used_of_delivered {b a : Agent} {n time t : Nat} (h : Event.delivered b 
       exact ⟨used_mono ev h1, used_mono ev h2⟩
 
 /-- A message id belongs to at most one `sent` event. -/
-theorem sent_unique_nonce (h : Run rcv bad evs) {A A' B B' : Agent} {n time time' t t' : Nat}
-    (h1 : Event.sent A B n time t ∈ evs) (h2 : Event.sent A' B' n time' t' ∈ evs) :
-    A = A' ∧ B = B' ∧ time = time' ∧ t = t' := by
+theorem sent_unique_nonce (h : Run rcv bad evs) {A A' B B' : Agent} {n q q' time time' t t' : Nat}
+    (h1 : Event.sent A B n q time t ∈ evs) (h2 : Event.sent A' B' n q' time' t' ∈ evs) :
+    A = A' ∧ B = B' ∧ q = q' ∧ time = time' ∧ t = t' := by
   induction h with
   | nil => cases h1
-  | @send evs A₀ B₀ n₀ time₀ k t₀ X _ _ hn _ _ _ ih =>
+  | @send evs A₀ B₀ n₀ q₀ time₀ k t₀ X _ _ hn _ _ _ ih =>
     simp only [List.mem_cons, Event.sent.injEq, reduceCtorEq, false_or] at h1 h2
-    rcases h1 with ⟨rfl, rfl, rfl, rfl, rfl⟩ | h1 <;> rcases h2 with ⟨rfl, rfl, e, rfl, rfl⟩ | h2
-    · exact ⟨rfl, rfl, rfl, rfl⟩
+    rcases h1 with ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ | h1 <;>
+      rcases h2 with ⟨rfl, rfl, e, rfl, rfl, rfl⟩ | h2
+    · exact ⟨rfl, rfl, rfl, rfl, rfl⟩
     · exact absurd (used_of_sent h2).1 hn
     · subst e; exact absurd (used_of_sent h1).1 hn
     · exact ih h1 h2
@@ -276,15 +277,16 @@ theorem sent_unique_nonce (h : Run rcv bad evs) {A A' B B' : Agent} {n time time
     exact ih h1 h2
 
 /-- A body belongs to at most one `sent` event. -/
-theorem sent_unique_text (h : Run rcv bad evs) {A A' B B' : Agent} {n n' time time' t : Nat}
-    (h1 : Event.sent A B n time t ∈ evs) (h2 : Event.sent A' B' n' time' t ∈ evs) :
-    A = A' ∧ B = B' ∧ n = n' ∧ time = time' := by
+theorem sent_unique_text (h : Run rcv bad evs) {A A' B B' : Agent} {n n' q q' time time' t : Nat}
+    (h1 : Event.sent A B n q time t ∈ evs) (h2 : Event.sent A' B' n' q' time' t ∈ evs) :
+    A = A' ∧ B = B' ∧ n = n' ∧ q = q' ∧ time = time' := by
   induction h with
   | nil => cases h1
-  | @send evs A₀ B₀ n₀ time₀ k t₀ X _ _ _ _ ht _ ih =>
+  | @send evs A₀ B₀ n₀ q₀ time₀ k t₀ X _ _ _ _ ht _ ih =>
     simp only [List.mem_cons, Event.sent.injEq, reduceCtorEq, false_or] at h1 h2
-    rcases h1 with ⟨rfl, rfl, rfl, rfl, rfl⟩ | h1 <;> rcases h2 with ⟨rfl, rfl, rfl, rfl, e⟩ | h2
-    · exact ⟨rfl, rfl, rfl, rfl⟩
+    rcases h1 with ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ | h1 <;>
+      rcases h2 with ⟨rfl, rfl, rfl, rfl, rfl, e⟩ | h2
+    · exact ⟨rfl, rfl, rfl, rfl, rfl⟩
     · exact absurd (used_of_sent h2).2 ht
     · subst e; exact absurd (used_of_sent h1).2 ht
     · exact ih h1 h2

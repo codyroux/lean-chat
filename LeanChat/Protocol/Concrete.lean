@@ -19,16 +19,15 @@ import LeanChat.Util.Hex
 
 `compose` and `receive` are `Core.compose` and `Core.receive` at this scheme. What `receive` needs besides
 the message: the contacts, each pinned under the fingerprint the user checked (`Contacts`), and the
-seen-set (`SeenSet`), which `record` extends after every accepted message. The seen-set has a JSON form,
-for the client store (Stage 15).
+number expected next from each sender (`Counters`, D9; a sender keeps the same structure for the
+numbers it uses). Counters have a JSON form, for the client store. `authenticate` is checks 1–5 alone.
 
 Proved:
 * `correct`: under the primitive contracts, `scheme` is `Scheme.Correct` for keys as lean-chat makes them
   (a consistent Ed25519 primary key; one consistent ECDH subkey, the one the public key offers for
   encryption). With `Core.receive_compose`: `receive_compose`, the recipient accepts what the sender
   composed.
-* `SeenSet.contains_record`: after `record`, the message's id is in the seen-set, so by
-  `Core.receive_not_seen` it is never accepted again.
+* `Counters.get_set`: what setting a counter does.
 -/
 
 namespace LeanChat.Protocol.Concrete
@@ -94,7 +93,7 @@ def scheme : Scheme where
   sealFor := sealSigned
   unsealWith := unsealBytes
 
-/-! ## Contacts and the seen-set -/
+/-! ## Contacts and the counters -/
 
 /-- Contacts: each key pinned under the lean-chat fingerprint the user checked out of band. -/
 abbrev Contacts := List (List UInt8 × KeyBlock)
@@ -105,74 +104,78 @@ def pin (k : KeyBlock) : List UInt8 × KeyBlock := (fingerprint k, k)
 def Contacts.lookup (cs : Contacts) (f : List UInt8) : Option KeyBlock :=
   (cs.find? (·.1 == f)).map (·.2)
 
-/-- The `(sender fingerprint, message id)` pairs of every accepted message. Never pruned (§2.3). -/
-structure SeenSet where
-  entries : List (List UInt8 × List UInt8) := []
+/-- A sequence number per fingerprint (D8, D9): for a receiver, the next number it expects from
+    each sender; for a sender, the next number it uses for each recipient. Absent means 0. -/
+structure Counters where
+  entries : List (List UInt8 × Nat) := []
   deriving Repr, DecidableEq, Inhabited
 
-def SeenSet.contains (s : SeenSet) (f i : List UInt8) : Bool := s.entries.contains (f, i)
+def Counters.get (c : Counters) (f : List UInt8) : Nat :=
+  ((c.entries.find? (·.1 == f)).map (·.2)).getD 0
 
-/-- Add an accepted message's sender and id. -/
-def SeenSet.record (s : SeenSet) (e : ByteEnvelope) : SeenSet :=
-  if s.contains e.fromFpr e.msgId then s else ⟨(e.fromFpr, e.msgId) :: s.entries⟩
+/-- Set the number for `f`. -/
+def Counters.set (c : Counters) (f : List UInt8) (n : Nat) : Counters :=
+  ⟨(f, n) :: c.entries.filter (·.1 != f)⟩
 
-theorem SeenSet.contains_record (s : SeenSet) (e : ByteEnvelope) : (s.record e).contains e.fromFpr e.msgId := by
-  unfold record
+@[simp] theorem Counters.get_set_self (c : Counters) (f : List UInt8) (n : Nat) : (c.set f n).get f = n := by
+  simp [get, set]
+
+theorem Counters.get_set_ne (c : Counters) {f g : List UInt8} (n : Nat) (h : g ≠ f) :
+    (c.set f n).get g = c.get g := by
+  have hfg : (f == g) = false := by simpa using Ne.symm h
+  simp only [get, set, List.find?_cons, hfg]
+  congr 2
+  induction c.entries with
+  | nil => rfl
+  | cons x xs ih =>
+    by_cases hx : x.1 = f <;> by_cases hg : x.1 = g <;> simp_all
+
+theorem Counters.get_set (c : Counters) (f g : List UInt8) (n : Nat) :
+    (c.set f n).get g = if g = f then n else c.get g := by
   split
-  · assumption
-  · simp [contains]
-
-/-- Recording keeps what was there. -/
-theorem SeenSet.contains_of_record {s : SeenSet} {f i : List UInt8} (e : ByteEnvelope)
-    (h : s.contains f i) : (s.record e).contains f i := by
-  unfold record
-  split
-  · exact h
-  · simp_all [contains]
+  · subst_vars; simp
+  · exact c.get_set_ne n ‹_›
 
 def hexOf (l : List UInt8) : String := Hex.encode (Bytes.ofList l)
 
-/-- `{"version": 1, "seen": [[sender fingerprint, message id], ...]}`, in hex. -/
-def SeenSet.toJson (s : SeenSet) : Lean.Json :=
-  Lean.Json.mkObj [("version", 1),
-    ("seen", Lean.Json.arr (s.entries.map fun (f, i) => Lean.Json.arr #[hexOf f, hexOf i]).toArray)]
+/-- `[[fingerprint, number], ...]`, fingerprints in hex. -/
+def Counters.toJson (c : Counters) : Lean.Json :=
+  Lean.Json.arr ((c.entries.map fun (f, n) => Lean.Json.arr #[hexOf f, n]).toArray)
 
-def SeenSet.fromJson? (j : Lean.Json) : Except String SeenSet := do
-  let v ← j.getObjValAs? Nat "version"
-  if v ≠ 1 then throw s!"unsupported seen-set version {v}"
-  let items ← j.getObjValAs? (Array Lean.Json) "seen"
+def Counters.fromJson? (j : Lean.Json) : Except String Counters := do
+  let items ← j.getArr?
   let entries ← items.toList.mapM fun item => do
     let pair ← item.getArr?
-    let #[f, i] := pair | throw "a seen-set entry must be [sender fingerprint, message id]"
-    let some fb := Hex.decode (← f.getStr?) | throw "a seen-set fingerprint is not hex"
-    let some ib := Hex.decode (← i.getStr?) | throw "a seen-set message id is not hex"
-    pure (Bytes.toList fb, Bytes.toList ib)
+    let #[f, n] := pair | throw "a counter must be [fingerprint, number]"
+    let some fb := Hex.decode (← f.getStr?) | throw "a counter's fingerprint is not hex"
+    pure (Bytes.toList fb, ← n.getNat?)
   return ⟨entries⟩
-
-def SeenSet.parse (text : String) : Except String SeenSet :=
-  (Lean.Json.parse text).bind SeenSet.fromJson?
-
-def SeenSet.render (s : SeenSet) : String := s.toJson.pretty
 
 /-! ## Compose and receive -/
 
-/-- Compose a chat message (binary) from `me` to `to`. -/
-def compose (me : SecretKeyBlock) (to : KeyBlock) (id : List UInt8) (time : Nat)
+/-- Compose a chat message (binary) from `me` to `to`, with sequence number `seq`. -/
+def compose (me : SecretKeyBlock) (to : KeyBlock) (id : List UInt8) (seq : Nat) (time : Nat)
     (rnd : EncryptionRandomness) (body : List UInt8) : Except String (List UInt8) :=
-  Core.compose scheme me to id time rnd body
+  Core.compose scheme me to id seq time rnd body
 
-/-- Receive a chat message (binary): checks 1–6. -/
-def receive (me : SecretKeyBlock) (contacts : Contacts) (seen : SeenSet) (w : List UInt8) :
+/-- Checks 1–5 of a chat message (binary): who sent it, and what it says. -/
+def authenticate (me : SecretKeyBlock) (contacts : Contacts) (w : List UInt8) :
     Except Rejection ByteEnvelope :=
-  Core.receive scheme me contacts.lookup seen.contains w
+  Core.authenticate scheme me contacts.lookup w
+
+/-- Receive a chat message (binary): checks 1–6, `next` giving the number expected from each sender. -/
+def receive (me : SecretKeyBlock) (contacts : Contacts) (next : List UInt8 → Nat) (w : List UInt8) :
+    Except Rejection ByteEnvelope :=
+  Core.receive scheme me contacts.lookup next w
 
 /-- A fresh message id. -/
 def freshId : IO (List UInt8) := do
   return Bytes.toList (← IO.getRandomBytes 16)
 
 /-- Compose with a fresh id and randomness, at the current time. -/
-def composeIO (me : SecretKeyBlock) (to : KeyBlock) (body : List UInt8) : IO (Except String (List UInt8)) := do
-  return compose me to (← freshId) (← KeyGen.now) (← EncryptionRandomness.generate) body
+def composeIO (me : SecretKeyBlock) (to : KeyBlock) (seq : Nat) (body : List UInt8) :
+    IO (Except String (List UInt8)) := do
+  return compose me to (← freshId) seq (← KeyGen.now) (← EncryptionRandomness.generate) body
 
 /-! ## Proofs -/
 
@@ -271,13 +274,14 @@ theorem correct (h : Trust.Contracts.Primitives) {a b : SecretKeyBlock} {k : Sec
     · cases hcons
 
 /-- **Honest runs work, over OpenPGP.** Under the primitive contracts, a recipient that has pinned the
-    sender and not seen the id accepts what the sender composed, with exactly the envelope composed. -/
+    sender and expects the sequence number accepts what the sender composed, with exactly the envelope
+    composed. -/
 theorem receive_compose (h : Trust.Contracts.Primitives) {a b : SecretKeyBlock} {k : SecretKey}
-    (ha : SenderOk a) (hb : RecipientOk b k) {id : List UInt8} {time : Nat} {rnd : EncryptionRandomness}
-    {body w : List UInt8} (hw : compose a b.pub id time rnd body = .ok w) {contacts : Contacts}
-    (hcon : contacts.lookup (fingerprint a.pub) = some a.pub) {seen : SeenSet}
-    (hseen : seen.contains (fingerprint a.pub) id = false) :
-    receive b contacts seen w = .ok ⟨fingerprint a.pub, fingerprint b.pub, id, time, body⟩ :=
-  Core.receive_compose (correct h ha hb) hw hcon hseen
+    (ha : SenderOk a) (hb : RecipientOk b k) {id : List UInt8} {seq time : Nat}
+    {rnd : EncryptionRandomness} {body w : List UInt8} (hw : compose a b.pub id seq time rnd body = .ok w)
+    {contacts : Contacts} (hcon : contacts.lookup (fingerprint a.pub) = some a.pub)
+    {next : List UInt8 → Nat} (hnext : next (fingerprint a.pub) = seq) :
+    receive b contacts next w = .ok ⟨fingerprint a.pub, fingerprint b.pub, id, seq, time, body⟩ :=
+  Core.receive_compose (correct h ha hb) hw hcon hnext
 
 end LeanChat.Protocol.Concrete

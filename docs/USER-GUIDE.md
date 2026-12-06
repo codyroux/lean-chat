@@ -10,7 +10,8 @@ build them, see [BUILD.md](BUILD.md). The examples write `lean-chat`; from a sou
 Each message is signed with your key and encrypted to your contact's key (OpenPGP, compatible with
 GnuPG). The relay server only stores and forwards messages, and is **not trusted**: a server that
 lies, alters messages or replays old ones cannot make your client show a message your contact did not
-write to you, or show one twice. This is proved for the protocol's model (`docs/PLAN.md` §5), under
+write to you, or show one twice, or show your contact's messages in another order than they wrote
+them. This is proved for the protocol's model (`docs/PLAN.md` §5), under
 the assumptions listed in [ASSUMPTIONS.md](ASSUMPTIONS.md); [SECURITY_PROOF.md](SECURITY_PROOF.md)
 says in plain words what is proved and what is not.
 
@@ -26,7 +27,9 @@ That holds only if:
 What lean-chat does not hide or prevent:
 * **Metadata.** The server sees who sends to whom, when, and how long the messages are. HTTPS hides
   this from others on the network, not from the server.
-* **Dropped messages.** The server can delete or withhold messages; lean-chat cannot detect that.
+* **Dropped messages, entirely.** The server can delete or withhold messages. lean-chat notices a
+  missing message as soon as a later one from the same contact arrives (see "Held messages" below),
+  but it cannot notice that the most recent messages were dropped.
 * **Past messages after a key is stolen.** There is no forward secrecy: whoever gets your secret key
   can decrypt every message ever sent to it that they recorded.
 * There is no revocation: if a key is lost or stolen, tell your contacts by other means, make a new
@@ -62,8 +65,9 @@ Use one profile per identity. Its files:
 |---|---|
 | `secret.asc` | your secret key (keep it private; never share it) |
 | `contacts.json` | your contacts: name, pinned fingerprint and key |
-| `seen.json` | every message already received (the replay protection) |
-| `inbox.jsonl` | every message received |
+| `inbox.jsonl` | every message received, in order (it is also the replay protection) |
+| `held.jsonl` | messages that arrived before an earlier one from the same contact |
+| `sent.json` | how many messages you have written to each contact (each message is numbered) |
 | `server.json` | the server, your name there, how its TLS key is checked, how far you have read |
 | `lock` | locked while a lean-chat command uses the profile |
 
@@ -152,8 +156,22 @@ refused with "the profile is in use by another lean-chat process". Leave the cha
 ## Reading what lean-chat shows
 
 **A message is shown only after every check passed**: it decrypts with your key, it is signed by the
-key you pinned for the sender, it was signed for lean-chat, it is addressed to you, and it was never
-shown before. It is recorded on disk before it is shown, so a crash cannot make it appear twice.
+key you pinned for the sender, it was signed for lean-chat, it is addressed to you, and it is the next
+message you expect from that contact. Each message carries its number in the sender's conversation
+with you, so each contact's messages are shown in the order they were written, never twice. A
+message is recorded on disk before it is shown, so a crash cannot make it appear twice.
+
+**Held messages.** A message that arrives before an earlier one from the same contact (the server
+lost or delayed the earlier one, or delivered them out of order) is checked and kept, not shown:
+
+```
+message 5 from bob held: message 4 has not arrived yet
+```
+
+It is shown as soon as message 4 arrives, right after it. `inbox` ends with a summary of what is
+still held. If the missing message never arrives (a server can drop messages, or a full mailbox its
+oldest ones), the later ones stay held; a command to accept the gap and show them is planned
+(`docs/PLAN.md`, stage 32). Until then, ask the contact what message 4 said.
 
 Message text is shown as received, except that control characters (which could move the cursor or
 recolour the terminal) are shown as escapes like `\x1b`, and a message's lines are indented, so a
@@ -171,7 +189,8 @@ something; in `chat` the line begins with `!`.
 | `not signed for lean-chat: …` | a signature made for something else (for example a gpg-signed file) re-sent as a chat message |
 | `the key pinned for the sender does not have the fingerprint the message names` | the message claims a sender whose pinned key does not match |
 | `the message is addressed to someone else; it may have been forwarded` | a contact passed on a message someone wrote to them |
-| `this message was already received (replay)` | a copy of a message already shown |
+| `this message was already received (replay)` | a copy of a message already shown (or a message with a number already used) |
+| `out of order: this is message …, but message … has not arrived` | an early message that could not be held: 1000 messages from that contact are held already |
 
 One rejected message is usually the server, or someone using it, misbehaving, and needs no action.
 Repeated rejections from a contact you expect messages from: compare fingerprints with them again.
@@ -212,6 +231,8 @@ learn who talks to whom and when.
 | message | what to do |
 |---|---|
 | `profile 'default' has no key yet` | run `lean-chat keygen` (or `keygen --import`) |
+| `… was written by lean-chat before messages were numbered` | a profile from an older lean-chat: move `seen.json` and `inbox.jsonl` out of the profile (keep them to read the old messages). Your key and contacts are kept |
+| `not a lean-chat message: … not a lean-chat envelope of version 2 (wrong magic)` | the sender uses an older lean-chat; both sides need the current one |
 | `no server: give --server URL` | register first, or give `--server` |
 | `… is an https:// server: give the pin of its key …` | ask the operator for the pin; `--server-pin` or `--server-ca` |
 | `the server's key is not the pinned one` | the server's TLS key changed, or someone is in between. Ask the operator for the current pin before trusting a new one |

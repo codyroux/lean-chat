@@ -43,7 +43,7 @@ theorem mpair_mem_synth_analz {H : Set Msg} {x y : Msg} (h : ⦃x, y⦄ ∈ synt
 theorem body_mem_analz_of_synth {H : Set Msg} {e : Env} (h : encodeEnv e ∈ synth (analz H)) :
     Msg.text e.body ∈ analz H :=
   text_mem_synth.mp (mpair_mem_synth_analz (mpair_mem_synth_analz (mpair_mem_synth_analz
-    (mpair_mem_synth_analz h).2).2).2).2
+    (mpair_mem_synth_analz (mpair_mem_synth_analz h).2).2).2).2).2
 
 variable {rcv : Receiver} {bad : Set Agent} {evs : List Event}
 
@@ -66,8 +66,8 @@ theorem analz_send_text (h : Run rcv bad evs) {A B : Agent} {k : Nat} {e : Env}
 /-! ## Text secrecy -/
 
 /-- **The body of a message sent to an honest recipient is never learned.** -/
-theorem text_secret (h : Run rcv bad evs) {A B : Agent} {n time t : Nat}
-    (hs : Event.sent A B n time t ∈ evs) (hB : B ∉ bad) : Msg.text t ∉ analz (spies bad evs) := by
+theorem text_secret (h : Run rcv bad evs) {A B : Agent} {n q time t : Nat}
+    (hs : Event.sent A B n q time t ∈ evs) (hB : B ∉ bad) : Msg.text t ∉ analz (spies bad evs) := by
   induction h with
   | nil => cases hs
   | fake _ hX ih =>
@@ -79,11 +79,11 @@ theorem text_secret (h : Run rcv bad evs) {A B : Agent} {n time t : Nat}
     rintro (e | ht)
     · exact hu (e ▸ (used_of_sent hs).2)
     · exact ih hs ht
-  | @send evs A' B' n' time' k' t' X hr _ _ hk' ht' hX ih =>
+  | @send evs A' B' n' q' time' k' t' X hr _ _ hk' ht' hX ih =>
     rw [compose_eq] at hX; cases hX
     rw [spies_says, spies_sent, analz_send_text hr hk']
     simp only [List.mem_cons, Event.sent.injEq, reduceCtorEq, false_or] at hs
-    rcases hs with ⟨rfl, rfl, rfl, rfl, rfl⟩ | hs
+    rcases hs with ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ | hs
     · rintro (ht | ⟨-, hB'⟩)
       · exact not_mem_analz_spies_of_fresh ht' ht
       · exact hB hB'
@@ -101,14 +101,14 @@ theorem text_secret (h : Run rcv bad evs) {A B : Agent} {n time t : Nat}
     · exact ih hs ((fake_analz_text (synth.mpair (synth.tag _) hX)).mp ht)
 
 /-- Sharpness: the body of a message sent to a compromised agent is learned. -/
-theorem text_analz_of_bad (h : Run rcv bad evs) {A B : Agent} {n time t : Nat}
-    (hs : Event.sent A B n time t ∈ evs) (hB : B ∈ bad) : Msg.text t ∈ analz (spies bad evs) := by
+theorem text_analz_of_bad (h : Run rcv bad evs) {A B : Agent} {n q time t : Nat}
+    (hs : Event.sent A B n q time t ∈ evs) (hB : B ∈ bad) : Msg.text t ∈ analz (spies bad evs) := by
   obtain ⟨k, _, hsuf⟩ := sent_suffix h hs
   have hm := hsuf.subset (List.mem_cons_self ..)
-  have hc : Msg.crypt (.sess k) (chatSig A (encodeEnv ⟨A, B, n, time, t⟩)) ∈ analz (spies bad evs) :=
+  have hc : Msg.crypt (.sess k) (chatSig A (encodeEnv ⟨A, B, n, q, time, t⟩)) ∈ analz (spies bad evs) :=
     analz.snd (analz.inj (mem_spies_of_says hm))
   have hsig := analz.signed (analz.decrypt hc (sessKey_analz_of_bad h hB hm))
-  exact analz.snd (analz.snd (analz.snd (analz.snd (analz.snd hsig))))
+  exact analz.snd (analz.snd (analz.snd (analz.snd (analz.snd (analz.snd hsig)))))
 
 /-! ## Where a chat signature comes from, for any signer -/
 
@@ -123,18 +123,18 @@ theorem chatSig_parts_insert_fake {H : Set Msg} {X x : Msg} {a : Agent} (hX : X 
   · exact Or.inl hs
 
 private theorem origin_mono {a : Agent} {x : Msg} (ev : Event) :
-    ((∃ B n time t, x = encodeEnv ⟨a, B, n, time, t⟩ ∧ Event.sent a B n time t ∈ evs) ∨
+    ((∃ B n q time t, x = encodeEnv ⟨a, B, n, q, time, t⟩ ∧ Event.sent a B n q time t ∈ evs) ∨
         x ∈ synth (analz (spies bad evs))) →
-      ((∃ B n time t, x = encodeEnv ⟨a, B, n, time, t⟩ ∧ Event.sent a B n time t ∈ ev :: evs) ∨
+      ((∃ B n q time t, x = encodeEnv ⟨a, B, n, q, time, t⟩ ∧ Event.sent a B n q time t ∈ ev :: evs) ∨
         x ∈ synth (analz (spies bad (ev :: evs))))
-  | .inl ⟨B, n, time, t, hx, hm⟩ => .inl ⟨B, n, time, t, hx, List.mem_cons_of_mem _ hm⟩
+  | .inl ⟨B, n, q, time, t, hx, hm⟩ => .inl ⟨B, n, q, time, t, hx, List.mem_cons_of_mem _ hm⟩
   | .inr hx => .inr (synth_analz_mono (spies_mono ev) hx)
 
 /-- **Every chat signature in the traffic** is on an envelope its signer sent, or on something the
     attacker can build (it signed it with a compromised key). -/
 theorem chatSig_parts_spies_origin (h : Run rcv bad evs) {a : Agent} {x : Msg}
     (hs : chatSig a x ∈ parts (spies bad evs)) :
-    (∃ B n time t, x = encodeEnv ⟨a, B, n, time, t⟩ ∧ Event.sent a B n time t ∈ evs) ∨
+    (∃ B n q time t, x = encodeEnv ⟨a, B, n, q, time, t⟩ ∧ Event.sent a B n q time t ∈ evs) ∨
       x ∈ synth (analz (spies bad evs)) := by
   induction h with
   | nil =>
@@ -150,12 +150,12 @@ theorem chatSig_parts_spies_origin (h : Run rcv bad evs) {a : Agent} {x : Msg}
     rcases hs with e | hs
     · have := hx.atomic; rw [← e] at this; exact this.elim
     · exact origin_mono _ (ih hs)
-  | @send evs A' B' n time k t X _ _ _ _ _ hX ih =>
+  | @send evs A' B' n q time k t X _ _ _ _ _ hX ih =>
     rw [compose_eq] at hX; cases hX
     simp only [spies_says, spies_sent] at hs
     simp [sealed, chatSig, encodeEnv] at hs
     rcases hs with ⟨rfl, rfl⟩ | hs
-    · exact Or.inl ⟨B', n, time, t, rfl, List.mem_cons_of_mem _ (List.mem_cons_self ..)⟩
+    · exact Or.inl ⟨B', n, q, time, t, rfl, List.mem_cons_of_mem _ (List.mem_cons_self ..)⟩
     · exact origin_mono _ (origin_mono _ (ih (by simpa [chatSig] using hs)))
   | recv _ _ _ _ ih => exact origin_mono _ (ih (by simpa using hs))
   | oracle _ _ hX ih =>
@@ -169,22 +169,22 @@ theorem chatSig_parts_spies_origin (h : Run rcv bad evs) {a : Agent} {x : Msg}
 /-- **Only the recipient delivers a message**: a client that delivers body `t`, sent to honest `B`,
     is `B`'s. -/
 theorem delivered_only_to {bad : Set Agent} {evs : List Event} (h : Trace bad evs)
-    {A B C a : Agent} {n m time time' t : Nat}
-    (hs : Event.sent A B n time t ∈ evs) (hB : B ∉ bad) (hd : Event.delivered C a m time' t ∈ evs) :
+    {A B C a : Agent} {n q m r time time' t : Nat}
+    (hs : Event.sent A B n q time t ∈ evs) (hB : B ∉ bad) (hd : Event.delivered C a m r time' t ∈ evs) :
     C = B := by
   induction h with
   | nil => cases hs
   | @recv evs C' contacts X e hr _ hX hrcv ih =>
     simp only [List.mem_cons, reduceCtorEq, false_or] at hs
     simp only [List.mem_cons, Event.delivered.injEq] at hd
-    rcases hd with ⟨rfl, -, -, -, rfl⟩ | hd
+    rcases hd with ⟨rfl, -, -, -, -, rfl⟩ | hd
     · obtain ⟨⟨k, rfl⟩, hto, -, -⟩ := receive_eq_ok.mp hrcv
       have hp : chatSig e.fromFpr (encodeEnv e) ∈ parts (insert (sealed C k
           (chatSig e.fromFpr (encodeEnv e))) (spies bad evs)) :=
         parts.body (parts.snd (parts.inj (mem_insert _ _)))
       have hsecret := text_secret hr hs hB
       rcases chatSig_parts_insert_fake hX hp with hp | hx
-      · rcases chatSig_parts_spies_origin hr hp with ⟨B', n', time'', t', he, hm⟩ | hx
+      · rcases chatSig_parts_spies_origin hr hp with ⟨B', n', q', time'', t', he, hm⟩ | hx
         · have he' := encodeEnv_injective he
           have hb : e.body = t' := congrArg Envelope.body he'
           rw [hb] at hs
@@ -192,10 +192,10 @@ theorem delivered_only_to {bad : Set Agent} {evs : List Event} (h : Trace bad ev
         · exact absurd (body_mem_analz_of_synth hx) hsecret
       · exact absurd (body_mem_analz_of_synth hx) hsecret
     · exact ih hs hd
-  | @send evs A' B' n' time'' k t' X _ _ _ _ ht' _ ih =>
+  | @send evs A' B' n' q' time'' k t' X _ _ _ _ ht' _ ih =>
     simp only [List.mem_cons, reduceCtorEq, false_or] at hd
     simp only [List.mem_cons, Event.sent.injEq, reduceCtorEq, false_or] at hs
-    rcases hs with ⟨-, -, -, -, rfl⟩ | hs
+    rcases hs with ⟨-, -, -, -, -, rfl⟩ | hs
     · exact absurd (used_of_delivered hd).2 ht'
     · exact ih hs hd
   | fake _ _ ih | gen _ _ _ ih | oracle _ _ _ ih =>
@@ -207,9 +207,9 @@ theorem delivered_only_to {bad : Set Agent} {evs : List Event} (h : Trace bad ev
 /-- **Confidentiality** (§6.3): when an agent sends body `t` to an honest `B`, the attacker never
     learns `t`, and no client but `B`'s delivers it. -/
 theorem confidentiality {bad : Set Agent} {evs : List Event} (h : Trace bad evs)
-    {A B : Agent} {n time t : Nat} (hs : Event.sent A B n time t ∈ evs) (hB : B ∉ bad) :
+    {A B : Agent} {n q time t : Nat} (hs : Event.sent A B n q time t ∈ evs) (hB : B ∉ bad) :
     Msg.text t ∉ analz (spies bad evs) ∧
-      ∀ C a m time', Event.delivered C a m time' t ∈ evs → C = B :=
-  ⟨text_secret h hs hB, fun _ _ _ _ hd => delivered_only_to h hs hB hd⟩
+      ∀ C a m r time', Event.delivered C a m r time' t ∈ evs → C = B :=
+  ⟨text_secret h hs hB, fun _ _ _ _ _ hd => delivered_only_to h hs hB hd⟩
 
 end LeanChat.Model

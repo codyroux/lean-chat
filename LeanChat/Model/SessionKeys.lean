@@ -173,21 +173,21 @@ theorem analz_send_key (h : Run rcv bad evs) {A B : Agent} {k : Nat} {e : Env}
 /-! ## Where a `send` is in the trace -/
 
 /-- A run never starts with a `sent` event: its `send` covers it with the message. -/
-theorem head_ne_sent (h : Run rcv bad evs) {A B : Agent} {n time t : Nat} {evs₀ : List Event} :
-    evs ≠ Event.sent A B n time t :: evs₀ := by
+theorem head_ne_sent (h : Run rcv bad evs) {A B : Agent} {n q time t : Nat} {evs₀ : List Event} :
+    evs ≠ Event.sent A B n q time t :: evs₀ := by
   cases h <;> simp
 
 /-- **Each `sent` event lies just below the message its `send` put on the wire.** -/
-theorem sent_suffix (h : Run rcv bad evs) {A B : Agent} {n time t : Nat}
-    (hs : Event.sent A B n time t ∈ evs) :
-    ∃ k evs₀, Event.says A B (sealed B k (chatSig A (encodeEnv ⟨A, B, n, time, t⟩))) ::
-      Event.sent A B n time t :: evs₀ <:+ evs := by
+theorem sent_suffix (h : Run rcv bad evs) {A B : Agent} {n q time t : Nat}
+    (hs : Event.sent A B n q time t ∈ evs) :
+    ∃ k evs₀, Event.says A B (sealed B k (chatSig A (encodeEnv ⟨A, B, n, q, time, t⟩))) ::
+      Event.sent A B n q time t :: evs₀ <:+ evs := by
   induction h with
   | nil => cases hs
-  | @send evs A' B' n' time' k t' X _ _ _ _ _ hX ih =>
+  | @send evs A' B' n' q' time' k t' X _ _ _ _ _ hX ih =>
     rw [compose_eq] at hX; cases hX
     simp only [List.mem_cons, Event.sent.injEq, reduceCtorEq, false_or] at hs
-    rcases hs with ⟨rfl, rfl, rfl, rfl, rfl⟩ | hs
+    rcases hs with ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ | hs
     · exact ⟨k, evs, List.suffix_refl _⟩
     · obtain ⟨k, evs₀, hsuf⟩ := ih hs
       exact ⟨k, evs₀, hsuf.trans ((List.suffix_cons _ _).trans (List.suffix_cons _ _))⟩
@@ -205,9 +205,9 @@ theorem sess_used_of_says {a b B : Agent} {k : Nat} {s : Msg}
 
 /-- **Session-key secrecy**: the session key of a message sent to an honest recipient is never
     learned. The send is named by the trace's shape (`sent_suffix`). -/
-theorem sessKey_secret (h : Run rcv bad evs) {A B : Agent} {n time t k : Nat} {s : Msg}
+theorem sessKey_secret (h : Run rcv bad evs) {A B : Agent} {n q time t k : Nat} {s : Msg}
     {evs₀ : List Event} (hB : B ∉ bad)
-    (hs : Event.says A B (sealed B k s) :: Event.sent A B n time t :: evs₀ <:+ evs) :
+    (hs : Event.says A B (sealed B k s) :: Event.sent A B n q time t :: evs₀ <:+ evs) :
     Msg.key (.sess k) ∉ analz (spies bad evs) := by
   induction h with
   | nil => exact absurd hs.length_le (by simp)
@@ -222,7 +222,7 @@ theorem sessKey_secret (h : Run rcv bad evs) {A B : Agent} {n time t k : Nat} {s
       rintro (e | hk)
       · exact hu (e ▸ sess_used_of_says (hs.subset (List.mem_cons_self ..)))
       · exact ih hs hk
-  | @send evs A' B' n' time' k' t' X hr _ _ hk' _ hX ih =>
+  | @send evs A' B' n' q' time' k' t' X hr _ _ hk' _ hX ih =>
     rw [compose_eq] at hX; cases hX
     rw [spies_says, spies_sent, analz_send_key hr hk']
     rcases List.suffix_cons_iff.mp hs with e | hs
@@ -250,9 +250,9 @@ theorem sessKey_secret (h : Run rcv bad evs) {A B : Agent} {n time t k : Nat} {s
       · exact ih hs ((fake_analz_key (synth.mpair (synth.tag _) hX)).mp hk)
 
 /-- **The session key of every message an agent sends to an honest recipient stays secret.** -/
-theorem sent_sessKey_secret (h : Run rcv bad evs) {A B : Agent} {n time t : Nat}
-    (hs : Event.sent A B n time t ∈ evs) (hB : B ∉ bad) :
-    ∃ k, Event.says A B (sealed B k (chatSig A (encodeEnv ⟨A, B, n, time, t⟩))) ∈ evs ∧
+theorem sent_sessKey_secret (h : Run rcv bad evs) {A B : Agent} {n q time t : Nat}
+    (hs : Event.sent A B n q time t ∈ evs) (hB : B ∉ bad) :
+    ∃ k, Event.says A B (sealed B k (chatSig A (encodeEnv ⟨A, B, n, q, time, t⟩))) ∈ evs ∧
       Msg.key (.sess k) ∉ analz (spies bad evs) :=
   let ⟨k, _, hsuf⟩ := sent_suffix h hs
   ⟨k, hsuf.subset (List.mem_cons_self ..), sessKey_secret h hB hsuf⟩

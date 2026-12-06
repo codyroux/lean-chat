@@ -27,15 +27,15 @@ def accepted : Except Rejection Env → Option Env
   | .error _ => none
 
 def suite : Suite := .mk "model-symbolic" do
-  let env : Env := ⟨alice, bob, 1, 0, 1⟩
+  let env : Env := ⟨alice, bob, 1, 0, 0, 1⟩
   let sig := chatSig alice (encodeEnv env)
   let msg := sealed bob 1 sig
-  let none' : Agent → Nat → Bool := fun _ _ => false
-  let recv (me : Agent) (contacts : Agent → Option Agent) (seen : Agent → Nat → Bool) (x : Msg) :=
-    Core.receive Symbolic me contacts seen x
+  let none' : Agent → Nat := fun _ => 0
+  let recv (me : Agent) (contacts : Agent → Option Agent) (next : Agent → Nat) (x : Msg) :=
+    Core.receive Symbolic me contacts next x
   -- Honest run.
   checkEq "compose gives the sealed chat signature"
-    (match Core.compose Symbolic alice bob 1 0 1 1 with | .ok x => some x | .error _ => none) (some msg)
+    (match Core.compose Symbolic alice bob 1 0 0 1 1 with | .ok x => some x | .error _ => none) (some msg)
   checkEq "honest: accepted as composed" (accepted (recv bob some none' msg)) (some env)
   -- Attacks, each refused by its check.
   checkEq "tampered (another session key on the body): check 1"
@@ -57,13 +57,16 @@ def suite : Suite := .mk "model-symbolic" do
   checkEq "signed outside chat (tag other 0): check 3"
     (refusedBy (recv bob some none' (sealed bob 1 (.sign alice ⦃.tag (.other 0), encodeEnv env⦄))))
     (some 3)
-  checkEq "replay: check 6"
-    (refusedBy (recv bob some (fun a n => a == alice && n == 1) msg)) (some 6)
-  checkEq "replay, seen-set read from a trace: check 6"
-    (refusedBy (recv bob some (seenIn honestTrace bob) msg)) (some 6)
-  checkEq "another id from the same sender is new"
-    (accepted (recv bob some (seenIn honestTrace bob) (sealed bob 2 (chatSig alice
-      (encodeEnv ⟨alice, bob, 2, 0, 3⟩))))) (some ⟨alice, bob, 2, 0, 3⟩)
+  checkEq "replay (number 0 already delivered from Alice): check 6"
+    (refusedBy (recv bob some (fun a => if a = alice then 1 else 0) msg)) (some 6)
+  checkEq "replay, counters read from a trace: check 6"
+    (refusedBy (recv bob some (nextIn honestTrace bob) msg)) (some 6)
+  checkEq "early (number 1 before number 0): check 6, reported as early"
+    (match recv bob some none' (sealed bob 2 (chatSig alice (encodeEnv ⟨alice, bob, 2, 1, 0, 3⟩))) with
+     | .error (.early 0 1) => true | _ => false) true
+  checkEq "Alice's next number after the honest trace is accepted"
+    (accepted (recv bob some (nextIn honestTrace bob) (sealed bob 2 (chatSig alice
+      (encodeEnv ⟨alice, bob, 2, 1, 0, 3⟩))))) (some ⟨alice, bob, 2, 1, 0, 3⟩)
   -- The weakened receivers accept what the real one refuses.
   checkEq "without check 5, the forwarded message is accepted"
     (match Attacks.receiveNoCheck5 Symbolic carol some none' Attacks.fwdMsg with
@@ -71,7 +74,7 @@ def suite : Suite := .mk "model-symbolic" do
   checkEq "without check 3, the signature made outside chat is accepted"
     (match Attacks.receiveNoCheck3 Symbolic bob some none' Attacks.ccMsg with
      | .ok e => some e | .error _ => none) (some Attacks.ccEnv)
-  let seen1 := seenIn [.delivered bob alice 1 0 1] bob
+  let seen1 := nextIn [.delivered bob alice 1 0 0 1] bob
   checkEq "without check 6, a delivered message is accepted again"
     (accepted (Attacks.receiveNoCheck6 bob some seen1 Attacks.rpMsg)) (some env)
   checkEq "the real receive refuses it: check 6"

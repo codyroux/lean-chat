@@ -47,6 +47,10 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S28 Confidentiality theorem | ✅ done | `Model.Confidentiality`: `confidentiality` — when an agent sends body `t` to an honest `B`, the attacker never learns `text t` (`text_secret`, for runs with any receive function) and no client but `B`'s delivers it (`delivered_only_to`, for `Trace`: check 5 plus `chatSig_parts_spies_origin`, every chat signature in the traffic is on an envelope its signer sent or on something the attacker can build). Sharpness: `text_analz_of_bad`. Standard axioms only; the `Assumptions` hypothesis of §6.3 comes with S30's concrete statements. |
 | S29 Authenticity & no-replay | ✅ done | `Model.Authenticity`, for `Trace`, with the `oracle` rule: `authenticity` (a message delivered as from honest `A` was sent by `A` to that recipient with the same id, time and body), `no_replay` (§6.3's form) from the stronger `deliveries_le_one` (an id from a sender is delivered at most once, by check 6), and `injective_agreement`. `seenIn` is now built from `isDeliveryOf`, the predicate the count uses. `Model.Attacks.replay_attack`: without check 6 a message is delivered twice. Standard axioms only. |
 | S30 Assumption consolidation, concrete corollaries, release | ✅ done | **M5.** `Security.Execution`: deployments (`World`) and runs of the concrete code on bytes (`Exec`), no assumption. `Trust.Assumptions`: `Environment.{keyBinding, localSecrecy, rngFresh, signatureDomain, localStateIntegrity}`, `DolevYao.DolevYaoSound` (every concrete run has a `Model.Trace` with the same `sent`/`delivered` events), bundled as `Assumptions`. `Security`: the symbolic theorems restated; concrete `authenticity`, `delivered_only_to`, `confidentiality` under `Assumptions`; concrete `no_replay`/`deliveries_le_one` with no assumption; `accept_exec` (`Client.accept` is `Exec`'s `recv` step, under `localStateIntegrity`). `trust-report` lists every Prop-valued assumption and, for each theorem of `LeanChat.Security`, the assumptions it takes and its axioms; a test checks `ASSUMPTIONS.md` names them all. `docs/SECURITY_PROOF.md`. |
+| S31 Sequence numbers in the protocol and the client | ✅ done | Stretch goal: ordered delivery (§10.1). Envelope v2 with `seq`; check 6 compares it with the number expected (`replay` below, `early` above); `receive` = `authenticate` (1–5) then `inOrder` (6). The client counts what it received from its inbox (no seen-set), holds early messages and releases them in order, and saves its sent counters before a message leaves. Proved: the inbox holds each sender's messages 0, 1, …, k−1 in order; every S25–S30 theorem re-proved with numbered events, no-replay now from the counter (`delivered_seq_lt`). `open` holds and releases offline; an evil server that reorders a page: shown as written |
+| S32 Skips and the outbox | ⏳ next | §10.1 |
+| S33 The ordering theorem (symbolic) | planned | §10.1 |
+| S34 Ordering on bytes, and release | planned | §10.1 |
 
 ---
 
@@ -179,12 +183,19 @@ The receiver accepts a message only if **all** of these hold:
 4. `fromFpr` equals the signer's lean-chat fingerprint.
 5. `toFpr` is **our** lean-chat fingerprint. This blocks *surreptitious forwarding*, where Bob re-encrypts Alice's
    signed message to Carol.
-6. `(fromFpr, msgId)` is not in the seen-set. This blocks replay (§2.3).
+6. `(fromFpr, msgId)` is not in the seen-set. This blocks replay (§2.3). **Since S31** (§10.1): the
+   envelope's sequence number `seq` is the next one expected from `fromFpr`. Below it is a replay;
+   above it, the message is early and the client holds it.
 
 The proof treats checks 3–6 as load-bearing. Stage 25 includes two Lean demonstrations, each an explicit
 attack trace: removing check 5, or removing check 3, makes the authenticity theorem false.
 
 ### 2.3 Replay protection
+
+> Since S31 (§10.1), check 6 compares sequence numbers, and the number expected from each sender is
+> read from the inbox (the count of messages delivered from it). The principles below still hold,
+> with the inbox in the role of the seen-set. It is bounded by one number per contact, so the
+> "don't prune" point no longer applies.
 
 Check 6 is only as strong as the seen-set behind it. The model's seen-set is the full trace history, so it
 never forgets anything. The client must match that:
@@ -206,7 +217,8 @@ never forgets anything. The client must match that:
   backup or reinstalling), and each key has exactly one client state (one device).
 
 Replay protection does **not** detect messages that are dropped or reordered (§1 non-goals). Per-
-conversation sequence numbers or a hash chain could do that later (§10).
+conversation sequence numbers or a hash chain could do that later (§10). S31–S34 do it with sequence
+numbers (§10.1): reordering is undone, and a dropped message is noticed once a later one arrives.
 
 ---
 
@@ -1186,10 +1198,126 @@ lake exe lean-chat --profile bob   chat alice          # interactive
 - Authenticated mailbox access (signed requests) and server-side deletion.
 - Group messages (multi-recipient PKESK) with a corresponding multi-party theorem.
 - Detecting dropped or reordered messages: per-conversation sequence numbers or a hash chain, with a
-  theorem that the delivered sequence is a prefix of the sent one.
+  theorem that the delivered sequence is a prefix of the sent one. **Planned as S31–S34 (§10.1).**
 - Bounded seen-set: reject messages whose signed timestamp is older than a cutoff, and prune ids older
-  than that cutoff. Needs a clock-monotonicity assumption and time in the model.
+  than that cutoff. Needs a clock-monotonicity assumption and time in the model. (S31's counters
+  replace the seen-set with one number per contact, which bounds the state without using time.)
 - Multi-device support: a seen-set synchronized between devices, or per-device subkeys.
 - Key rotation and revocation, and a theorem about accepting only non-revoked keys.
 - Proving more of `DolevYaoSound`'s simulation half for the concrete Scheme (functional correctness
   of `open ∘ seal` from the primitive contracts).
+
+### 10.1 Ordered delivery (S31–S34)
+
+**Goal.** Bob's client shows Alice's messages in the order Alice wrote them, without gaps. A message
+the server drops or delays is detected: the later ones are held, and Bob is told which message is
+missing. The theorem: what Bob's client delivered from Alice is a prefix of what Alice sent to Bob,
+except for gaps Bob explicitly accepted.
+
+**Decisions.**
+
+| # | Decision | Alternative | Why |
+|---|---|---|---|
+| D8 | **Sequence numbers per direction.** The envelope (v2, magic `LCv2`) gains `seq`, 8 bytes big-endian, after `msgId`. Alice's n-th message to Bob has `seq = n`, counting from 0. | A hash chain (each message carries the hash of the previous one) | With authenticity, a signed counter gives the same guarantee: the signature binds `seq`, and authenticity says the message with that `seq` is exactly the one Alice sent. A counter is one number of state per contact. It is a public `number` in the model, and it tells the size of a gap. |
+| D9 | **Strict order: check 6 becomes the counter check.** The receiver keeps, per contact, the next expected `seq`. Below it: `replay`. Above it: `early` (the message is held). Equal: accepted, and the counter moves on. **The seen-set is retired.** | Keep the seen-set and add a seventh check; or accept any unseen `seq` and only report gaps | Strictness is what makes the delivered sequence a *prefix*. Counters subsume the seen-set: nothing is delivered twice, and the state is bounded. `msgId` stays, as the message's identifier. |
+| D10 | **Held messages and explicit skips.** An early message that passes checks 1–5 is kept in the profile and retried after each delivery from that contact. A gap that never fills (a message dropped by the server, or by its mailbox cap) is reported, and `lean-chat skip NAME` (`/skip` in `chat`) accepts it: the counter jumps to the lowest held `seq`, and the inbox records the skip. | Block forever; or skip automatically after a timeout | Blocking forever would let one lost message silence a contact. An automatic skip would turn drops back into something the user does not see. A skip is an event in the model, so the theorem accounts for it. |
+| D11 | **The sender's counter is written before the message leaves**, together with the composed message in an outbox, which is re-posted until the server acknowledges it. | Increment after a successful post | A counter written after posting could repeat a `seq` after a crash, and the second message would be refused as a replay. Writing the counter first, without an outbox, could lose a message after a crash, and Bob would have to skip it. With the outbox, neither happens. |
+
+Retrying a held message runs `Client.accept` again on its stored bytes. In the model this is an
+ordinary `recv` step: the attacker could have delivered those bytes at that moment. So holding needs
+no new rule, and the client theorems already cover it.
+
+**S31 · Sequence numbers in the protocol and the client**
+- Envelope v2: magic `LCv2` and `seq` (u64 BE). Codec proofs updated (decode ∘ encode, canonical
+  re-encoding, injectivity).
+- `Envelope` gains `seq : Nat`. `Core.compose` takes it. `Core.receive` takes `next : Fpr → Nat`
+  instead of the seen-set; check 6 compares `seq` with `next fromFpr` (`replay` below, new
+  `early expected` above). `receive_eq_ok`, `receive_compose` and the one-check lemmas restated.
+- `Concrete.Counters` (with a JSON form) replaces `SeenSet`.
+- `Client.State`: per-contact received counters, per-contact sent counters, the inbox, and held
+  messages. `accept` advances the counter and holds early messages (bounded per contact); after a
+  delivery, held messages from that sender are retried. Proved: from each sender, the inbox has
+  `seq` 0, 1, …, k−1 in order and the counter is k (so nothing is delivered twice).
+- Store: `counters.json` (written before the inbox) replaces `seen.json`; `held.jsonl`. `seal`,
+  `send` and `chat` take `seq` from the sent counter and save it before the message is output.
+  `open`, `inbox` and `chat` report held messages and the missing `seq`.
+- The model is kept building with the new shapes: the symbolic envelope carries `number seq`;
+  `sent`/`delivered` events carry `seq`; `send` takes `seq` from the trace (the number of earlier
+  `sent A B` events) and `recv` its counters (`nextIn`). Every theorem of S26–S30 re-proved;
+  `no_replay`/`deliveries_le_one` now come from the counter check, and `replay_attack` runs
+  against a receiver without it. `Exec` and `accept_exec` likewise; `localStateIntegrity` restated
+  over counters.
+- *Demo:* seal three messages, open the third (held: "message 1 is missing"), then the first
+  (delivered, and the held messages that follow it); an evil server that reorders a mailbox.
+
+- *As built:*
+  - **Envelope v2** (`Protocol.Envelope`): `"LCv2"`, then `seq` (u64 BE) after `msgId`; 104 bytes
+    plus the body. Version 1 is refused as malformed. The decode/encode proofs carry over.
+  - **The core** (`Protocol.Core`): `receive` is `authenticate` (checks 1–5) followed by `inOrder`
+    (check 6), so a client that gets `early` can ask `authenticate` who sent the message and what it
+    says, in order to hold it. `Rejection.early expected got`. Proved: `receive_eq_ok` (with
+    `e.seq = next e.fromFpr`), `receive_eq_early`, `receive_in_order`, `receive_compose` (the
+    recipient accepts what the sender composed if it expects that number).
+  - **One change to the plan: there is no received-counter file.** The number expected from each
+    sender is *read from the inbox* (`State.next`: how many messages from that sender it holds).
+    With a separate `counters.json`, a crash between writing it and writing the inbox leaves them
+    disagreeing: either the profile is refused, or a message is counted but never shown. Delivering
+    now writes one file, the inbox, which is the commit point. `sent.json` holds only the numbers this
+    profile uses for its own messages, and `takeSeq` writes it before a message leaves (D11; the
+    outbox is S32). Receiving never writes `sent.json` and sending never writes the inbox, so
+    `chat`'s sender and poller cannot overwrite each other.
+  - **Held messages** (`Client.State`): an `early` message that passes checks 1–5 is held
+    (`held.jsonl`), once per sender and number, at most 1000 per sender. `receiveOne` is `accept`
+    then `release`, which retries held messages whose turn has come, with `accept`, so they pass
+    the same checks again (in the model this is an ordinary `recv` step). Stale held messages are
+    dropped on load. `open`, `inbox` and `chat` report what was held and which number is missing.
+  - **The client's invariant** is now "each inbox message carries the number of earlier messages
+    from its sender" (`State.Inv`, decidable, checked on load). `inbox_in_order`: from each sender,
+    0, 1, …, k−1 in order. `Inv.nodup` gives no replay. `accept_inv`, `release_inv`,
+    `receiveOne_inv`, `acceptAll_inv` and `acceptAll_nodup` hold for any sequence of messages.
+  - **The model** follows: the symbolic envelope has `number seq`; `sent`/`delivered` events carry
+    `seq`; `recv` reads its counters from the trace (`nextIn`: deliveries from each sender). The
+    `send` rule leaves `seq` free (S33 constrains it). Every theorem of S26–S30 is re-proved, mostly
+    by adding the field. No-replay is now `delivered_seq_lt` (each delivery's number is below the
+    count), which gives `deliveries_le_one`, now counted by number rather than id. The weakened
+    receivers of `Model.Attacks` reuse `inOrder`, and "without check 6" is `authenticate` alone.
+  - **On bytes** (`Security`): `Exec.send` takes any `seq` (S34 constrains it); `Exec.recv` takes
+    counters equal to the run's (`nextOf`). `accept_exec` needs only `localStateIntegrity`, now
+    "the state's counters are the run's", and no longer `State.Inv`.
+  - **Tests:** the envelope fixture and gpg's untagged copy regenerated (the other fixtures
+    unchanged); held and released messages offline and in process; crash injection on the inbox and
+    held files; `e2e-evil` with a new `reorder` mode (a page served last message first is shown as
+    written). A message destroyed by the evil server now holds the later ones, and its genuine copy
+    releases them.
+
+**S32 · Skips and the outbox**
+- `lean-chat skip NAME` and `/skip`: accept a reported gap. The inbox records it, and held messages
+  are retried.
+- The outbox (D11): composed messages saved with the counter, re-posted by `send`, `inbox` and
+  `chat` until the server acknowledges them.
+- The model gains a `skip` event (honest receiver, counter moves forward), and `Exec` a `skip`
+  rule. `Client.skip` is proved to be that step.
+- *Demo:* an evil server drops message 1 of 3; `inbox` shows "message 1 is missing, 1 held";
+  `skip` delivers message 2 with the gap shown. A crash between composing and posting loses nothing.
+
+**S33 · The ordering theorem (symbolic)**
+- `Model.Ordering`. `sentSeq evs A B`: what `A` sent to `B`, oldest first. `deliveredSeq evs B A`:
+  what `B` delivered as from `A`, oldest first.
+  - `delivered_in_order`: the delivered `seq`s from a sender increase, and each is the counter at
+    the time (for any sender, honest or not).
+  - `delivered_prefix`: for honest `A` and no skips, `deliveredSeq evs B A` is a prefix of
+    `sentSeq evs A B`.
+  - `delivered_except_skips`: in general, every `seq` below `B`'s counter for `A` is either
+    delivered (exactly as sent) or covered by a skip.
+- Attacks: without the counter check (a receiver with a seen-set only), a reordering trace and a
+  drop that goes unnoticed.
+- *Demo:* the new symbolic attack checks in `lake test`.
+
+**S34 · Ordering on bytes, and release**
+- `Exec.send` requires `seq` = the number of earlier `sent A B` events. `send_exec`: the client's
+  send is that step, under a sender-side `localStateIntegrity`.
+- `Security.delivered_prefix` and `delivered_except_skips` on bytes under `Assumptions`;
+  `delivered_in_order` with no assumption. `DolevYaoSound` restated with `seq` and skips.
+- Docs: `SECURITY_PROOF.md`, `PROTOCOL_MODEL.md` (new diagrams: held message, skip, reordering
+  attack), `ASSUMPTIONS.md`, `USER-GUIDE.md`.
+- *Demo:* `lake exe trust-report` lists the new theorems with their assumptions.

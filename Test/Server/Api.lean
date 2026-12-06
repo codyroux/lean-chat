@@ -33,7 +33,7 @@ def runAll (st : State) (reqs : List Server.Request) : State × List Response :=
   reqs.foldl (fun (st, acc) req => let (st', r) := route now st req; (st', acc ++ [r])) (st, [])
 
 def armoredMessage (from_ : SecretKeyBlock) (to : KeyBlock) (n : Nat) (body : String) : IO String := do
-  let w ← orThrow "compose" (compose from_ to (idOf n) t0 (← EncryptionRandomness.generate) (text body))
+  let w ← orThrow "compose" (compose from_ to (idOf n) 0 t0 (← EncryptionRandomness.generate) (text body))
   return Armor.encode { kind := .message, data := Bytes.ofList w }
 
 def apiSuite : Suite := .mk "server-api" do
@@ -104,7 +104,7 @@ def apiSuite : Suite := .mk "server-api" do
   | .ok #[m] =>
     let text := (m.getObjValAs? String "message").toOption.getD ""
     check "a fetched message is the posted one" ((Armor.decode text).toOption.map (·.data.toList) == (Armor.decode m1).toOption.map (·.data.toList))
-    check "and Bob opens it" (receive b [pin a.pub] {} ((Armor.decode text).toOption.map (Bytes.toList ·.data) |>.getD []) matches .ok _)
+    check "and Bob opens it" (receive b [pin a.pub] (fun _ => 0) ((Armor.decode text).toOption.map (Bytes.toList ·.data) |>.getD []) matches .ok _)
   | _ => check "fetch one" false
   -- Size limit.
   let small : State := { st with limits := { maxMessageBytes := 100 } }

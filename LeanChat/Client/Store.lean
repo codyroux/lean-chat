@@ -13,22 +13,31 @@ Each profile lives in `<home>/<profile>/`, where `<home>` is `--home`, else `$LE
 |-----------------|----------------------------------------------------------------------------|
 | `secret.asc`    | the profile's secret key, armored; readable only by its owner              |
 | `contacts.json` | name → pinned lean-chat fingerprint and public key (armored)               |
-| `seen.json`     | the seen-set: sender fingerprint and id of every accepted message          |
-| `inbox.jsonl`   | every delivered message, one JSON object per line                          |
+| `inbox.jsonl`   | every delivered message, one JSON object per line, in order                |
+| `held.jsonl`    | messages that arrived early, waiting for an earlier one (D10)              |
+| `sent.json`     | for each contact, the number the next message to it carries (D8)           |
 | `server.json`   | the server, the name registered there, how far each mailbox has been read  |
 | `lock`          | locked exclusively while a command reads and writes the profile            |
 
 **Accepting a message** (`acceptMessage`) holds the lock, loads the state, computes the new state with
-the pure `Client.accept`, and writes it: the seen-set first, then the inbox, each to a temporary file
-that is flushed and then renamed over the old one. Only then is the message shown. So:
-* a crash before the seen-set is renamed leaves the old state: the message was never shown, and can be
+the pure `Client.receiveOne`, and writes it: the inbox, then the held messages, each to a temporary
+file that is flushed and then renamed over the old one. Only then is anything shown. The number
+expected from each sender is read from the inbox (`State.next`), so:
+* a crash before the inbox is renamed leaves the old state: the message was never shown, and can be
   opened again;
-* after that, the id is in the seen-set: the message is never accepted again, even if it was not yet
-  shown (at most once);
-* a file is always either the old or the new version, never partly written.
+* after that, the message is in the inbox and its number is used: it is never accepted again, even
+  if it was not yet shown (at most once);
+* a file is always either the old or the new version, never partly written; held messages that a
+  crash left behind after their delivery are dropped when the profile is loaded.
 
-Loading checks the invariant of `Client.State` (every inbox message is in the seen-set) and refuses an
-inconsistent profile, and checks that each contact's key has the fingerprint it is pinned under.
+**Sending** takes the next number for the contact and writes `sent.json` before the message leaves
+(`takeSeq`), so a number is never used twice (D11). Receiving never writes `sent.json` and sending
+never writes the inbox, so a `chat` session's sender and poller do not overwrite each other.
+
+Loading checks the invariant of `Client.State` (the inbox is in order: from each sender, 0, 1, 2, …)
+and refuses an inconsistent profile, and checks that each contact's key has the fingerprint it is
+pinned under. A profile from before Stage 31 (an inbox without sequence numbers, and a `seen.json`)
+is refused with an explanation.
 
 `flush` hands the data to the operating system; Lean exposes no `fsync`, so after a power failure (not
 a process crash) a write may be lost. That, rolling a profile back from a backup, and using one key
@@ -67,7 +76,7 @@ def parseContacts (text : String) : Except String (List Contact) := do
 
 def Delivered.toJson (d : Delivered) : Lean.Json :=
   Lean.Json.mkObj [("from", d.sender), ("fromFpr", hexOf d.env.fromFpr), ("toFpr", hexOf d.env.toFpr),
-    ("id", hexOf d.env.msgId), ("time", d.env.timestamp), ("text", d.env.text)]
+    ("id", hexOf d.env.msgId), ("seq", d.env.seq), ("time", d.env.timestamp), ("text", d.env.text)]
 
 def Delivered.fromJson? (j : Lean.Json) : Except String Delivered := do
   let hexField (name : String) : Except String (List UInt8) := do
@@ -76,16 +85,43 @@ def Delivered.fromJson? (j : Lean.Json) : Except String Delivered := do
   let fromFpr ← hexField "fromFpr"
   let toFpr ← hexField "toFpr"
   let msgId ← hexField "id"
+  let seq ← (j.getObjValAs? Nat "seq").mapError fun _ =>
+    "inbox: a message has no sequence number (written by lean-chat before Stage 31)"
   let timestamp ← j.getObjValAs? Nat "time"
   let text ← j.getObjValAs? String "text"
   let sender ← j.getObjValAs? String "from"
-  return { sender, env := { fromFpr, toFpr, msgId, timestamp, body := Bytes.toList text.toUTF8 } }
+  return { sender, env := { fromFpr, toFpr, msgId, seq, timestamp, body := Bytes.toList text.toUTF8 } }
 
 def renderInbox (inbox : List Delivered) : String :=
   String.join (inbox.map fun d => d.toJson.compress ++ "\n")
 
 def parseInbox (text : String) : Except String (List Delivered) :=
   ((text.splitOn "\n").filter (· ≠ "")).mapM fun line => (Lean.Json.parse line).bind Delivered.fromJson?
+
+def Held.toJson (h : Held) : Lean.Json :=
+  Lean.Json.mkObj [("fromFpr", hexOf h.fromFpr), ("seq", h.seq), ("message", hexOf h.wire)]
+
+def Held.fromJson? (j : Lean.Json) : Except String Held := do
+  let hexField (name : String) : Except String (List UInt8) := do
+    let some b := Hex.decode (← j.getObjValAs? String name) | throw s!"held: {name} is not hex"
+    pure (Bytes.toList b)
+  return { fromFpr := ← hexField "fromFpr", seq := ← j.getObjValAs? Nat "seq", wire := ← hexField "message" }
+
+def renderHeld (held : List Held) : String :=
+  String.join (held.map fun h => h.toJson.compress ++ "\n")
+
+def parseHeld (text : String) : Except String (List Held) :=
+  ((text.splitOn "\n").filter (· ≠ "")).mapM fun line => (Lean.Json.parse line).bind Held.fromJson?
+
+/-- `{"version": 1, "sent": [[fingerprint, next number], ...]}`. -/
+def renderSent (c : Counters) : String :=
+  (Lean.Json.mkObj [("version", 1), ("sent", c.toJson)]).pretty ++ "\n"
+
+def parseSent (text : String) : Except String Counters := do
+  let j ← Lean.Json.parse text
+  let v ← j.getObjValAs? Nat "version"
+  if v ≠ 1 then throw s!"unsupported sent-counters version {v}"
+  Counters.fromJson? (← j.getObjVal? "sent")
 
 /-! ## The profile directory -/
 
@@ -95,8 +131,11 @@ structure Profile where
 
 def Profile.secretPath (p : Profile) : System.FilePath := p.dir / "secret.asc"
 def Profile.contactsPath (p : Profile) : System.FilePath := p.dir / "contacts.json"
-def Profile.seenPath (p : Profile) : System.FilePath := p.dir / "seen.json"
+/-- Where profiles before Stage 31 kept their seen-set. -/
+def Profile.oldSeenPath (p : Profile) : System.FilePath := p.dir / "seen.json"
 def Profile.inboxPath (p : Profile) : System.FilePath := p.dir / "inbox.jsonl"
+def Profile.heldPath (p : Profile) : System.FilePath := p.dir / "held.jsonl"
+def Profile.sentPath (p : Profile) : System.FilePath := p.dir / "sent.json"
 def Profile.lockPath (p : Profile) : System.FilePath := p.dir / "lock"
 def Profile.serverPath (p : Profile) : System.FilePath := p.dir / "server.json"
 
@@ -190,39 +229,65 @@ def Profile.loadContacts (p : Profile) : IO (List Contact) := do
 def Profile.saveContacts (p : Profile) (cs : List Contact) : IO Unit :=
   writeAtomic p.contactsPath (renderContacts cs)
 
-/-- Load the seen-set and the inbox; refuse a state in which a delivered message is not in the
-    seen-set. -/
+/-- Load the inbox, the held messages and the sent counters; refuse an inbox that is not in order
+    (`State.Inv`), and a profile from before Stage 31. Held messages already delivered are dropped. -/
 def Profile.loadState (p : Profile) : IO State := do
-  let seen ← match ← readTextIfExists p.seenPath with
-    | some text => orThrowAt p.seenPath (SeenSet.parse text)
-    | none => pure {}
+  if ← p.oldSeenPath.pathExists then
+    throw (IO.userError s!"{p.dir} was written by lean-chat before messages were numbered (Stage 31): move seen.json and inbox.jsonl out of the profile to start a new inbox")
   let inbox ← match ← readTextIfExists p.inboxPath with
     | some text => orThrowAt p.inboxPath (parseInbox text)
     | none => pure []
-  let st : State := { seen, inbox }
+  let held ← match ← readTextIfExists p.heldPath with
+    | some text => orThrowAt p.heldPath (parseHeld text)
+    | none => pure []
+  let sent ← match ← readTextIfExists p.sentPath with
+    | some text => orThrowAt p.sentPath (parseSent text)
+    | none => pure {}
+  let st : State := { inbox, held, sent }
   unless decide st.Inv do
-    throw (IO.userError s!"{p.dir}: inconsistent profile: a message in the inbox is not in the seen-set")
-  return st
+    throw (IO.userError s!"{p.dir}: inconsistent profile: the inbox is not in order")
+  return st.dropStale
 
-/-- Where a fault-injection test crashes `saveState`. -/
+/-- Where a fault-injection test crashes `saveReceived`. -/
 structure Crash where
-  seen : Option CrashPoint := none
   inbox : Option CrashPoint := none
+  held : Option CrashPoint := none
 
-/-- Write the seen-set, then the inbox. -/
-def Profile.saveState (p : Profile) (st : State) (crash : Crash := {}) : IO Unit := do
-  writeAtomic p.seenPath (st.seen.render ++ "\n") crash.seen
+/-- Write what receiving changes: the inbox, then the held messages. -/
+def Profile.saveReceived (p : Profile) (st : State) (crash : Crash := {}) : IO Unit := do
   writeAtomic p.inboxPath (renderInbox st.inbox) crash.inbox
+  writeAtomic p.heldPath (renderHeld st.held) crash.held
 
-/-- Accept a message into the profile: lock, load, `accept`, save. The caller shows a delivered
-    message only after this returns. -/
-def Profile.acceptMessage (p : Profile) (w : List UInt8) (crash : Crash := {}) : IO Decision :=
+/-- Receive a message into the profile, the caller holding the lock: load, `receiveOne`, save. What
+    happened to the message, and the held messages delivered after it. The caller shows them only
+    after this returns. -/
+def Profile.receiveLocked (p : Profile) (me : SecretKeyBlock) (contacts : List Contact) (w : List UInt8)
+    (crash : Crash := {}) : IO (Decision × List Delivered) := do
+  let st ← p.loadState
+  let (st', d, released) := receiveOne me contacts st w
+  if st' != st then p.saveReceived st' crash
+  return (d, released)
+
+/-- `receiveLocked`, holding the profile lock. -/
+def Profile.acceptMessage (p : Profile) (w : List UInt8) (crash : Crash := {}) :
+    IO (Decision × List Delivered) :=
   p.withLock do
-    let me ← p.loadSecret
-    let contacts ← p.loadContacts
-    let st ← p.loadState
-    let (st', d) := accept me contacts st w
-    if d matches .delivered _ then p.saveState st' crash
-    return d
+    p.receiveLocked (← p.loadSecret) (← p.loadContacts) w crash
+
+/-- The number for the next message to `to`, saved as used before it is returned (D11). The caller
+    holds the lock. -/
+def Profile.takeSeqLocked (p : Profile) (to : List UInt8) : IO Nat := do
+  let st ← p.loadState
+  writeAtomic p.sentPath (renderSent (st.recordSent to).sent)
+  return st.nextSent to
+
+/-- `takeSeqLocked`, holding the profile lock. -/
+def Profile.takeSeq (p : Profile) (to : List UInt8) : IO Nat :=
+  p.withLock (p.takeSeqLocked to)
+
+/-- Senders with held messages, by name: the number expected (counting from 1) and how many are held. -/
+def heldReport (contacts : List Contact) (st : State) : List String :=
+  st.heldSummary.map fun (f, next, n) =>
+    s!"{n} message(s) from {senderName contacts f} held: message {next + 1} has not arrived"
 
 end LeanChat.Client

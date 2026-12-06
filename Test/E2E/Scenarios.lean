@@ -238,9 +238,10 @@ def evilSuite : Suite := .mk "e2e-evil" do
     let m ← mallory
     let now ← KeyGen.now
     evil.inject boxB "this is not a message"
-    let fromMallory ← orThrow "compose" (compose m bobPub (idOf 70) now (← EncryptionRandomness.generate) (text "hi, mallory here"))
+    let fromMallory ← orThrow "compose" (compose m bobPub (idOf 70) 0 now (← EncryptionRandomness.generate) (text "hi, mallory here"))
     evil.inject boxB (armored fromMallory)
-    let asAlice : ByteEnvelope := { fromFpr := fa, toFpr := fb, msgId := idOf 71, timestamp := now, body := text "send money" }
+    let asAlice : ByteEnvelope := { fromFpr := fa, toFpr := fb, msgId := idOf 71, seq := 1, timestamp := now,
+                                    body := text "send money" }
     let signed ← orThrow "mallory signs" (m.primary.signMessage now (← orThrow "encode" (encodeEnvelope asAlice)))
     evil.inject boxB (armored (← orThrow "seal" (sealSigned bobPub (← EncryptionRandomness.generate) signed)))
     expect "alice sends carol a message" (← run home "alice" ["send", "carol", "for carol only"])
@@ -252,20 +253,24 @@ def evilSuite : Suite := .mk "e2e-evil" do
     for (what, reason) in [("not a message", "not an armored message"), ("from mallory", "not one of your contacts"),
                            ("mallory signing as alice", "not the sender's"), ("alice's message to carol", "cannot decrypt")] do
       check s!"injected ({what}): rejected, \"{reason}\"" (contains o.stderr reason) o.stderr
-    -- Replay within a session.
+    -- The tampered message (Alice's message 2) never arrived intact: her next one is held.
     expect "alice sends" (← run home "alice" ["send", "bob", "genuine 2"])
     evil.mode.set .duplicate
     let o ← run home "bob" ["inbox"]
-    check "each message twice in a page: shown once, the copy rejected as a replay"
-      (o.exitCode == 1 && count o.stdout "genuine 2" == 1 && contains o.stderr "replay") (o.stdout ++ o.stderr)
+    check "after a destroyed message, the next is held (twice in the page: held once), not shown"
+      (o.exitCode == 0 && !contains o.stdout "genuine 2" && contains o.stderr "held" &&
+       contains o.stderr "1 message(s) from alice held: message 2 has not arrived") (o.stdout ++ o.stderr)
     -- Replay after the client restarts: the whole mailbox again, to a new process.
     evil.mode.set .ignoreCursor
     let o ← run home "bob" ["inbox"]
     -- The message tampered with earlier is in the mailbox intact. Its tampered copy was rejected, so
-    -- it is not in the seen-set: this genuine copy is accepted, once. Everything else is rejected.
-    check "the whole mailbox again: the genuine copy of the tampered message is shown, nothing else"
-      (o.exitCode == 1 && count o.stdout "From" == 1 && contains o.stdout "tampered in transit" &&
-       contains o.stderr "replay") (o.stdout ++ o.stderr)
+    -- this genuine copy is message 2, the one expected: shown, and then the held message 3. Everything
+    -- else is rejected.
+    check "the whole mailbox again: the genuine copy of the tampered message, then the held one"
+      (o.exitCode == 1 && count o.stdout "From" == 2 && contains o.stdout "tampered in transit" &&
+       contains o.stdout "genuine 2" && contains o.stderr "replay" &&
+       (o.stdout.splitOn "tampered in transit").head!.length < (o.stdout.splitOn "genuine 2").head!.length)
+      (o.stdout ++ o.stderr)
     let o ← run home "bob" ["inbox"]
     check "and again: nothing is shown, everything is rejected"
       (o.exitCode == 1 && !contains o.stdout "From" && contains o.stderr "replay") (o.stdout ++ o.stderr)
@@ -273,6 +278,15 @@ def evilSuite : Suite := .mk "e2e-evil" do
     let o ← run home "bob" ["inbox"]
     check "a new message among the old ones: only it is shown, once"
       (count o.stdout "From" == 1 && count o.stdout "genuine 3" == 1) (o.stdout ++ o.stderr)
+    -- A server that reorders: shown in the order Alice wrote them.
+    evil.mode.set .honest
+    for i in [1:4] do expect s!"alice sends r{i}" (← run home "alice" ["send", "bob", s!"in order r{i}"])
+    evil.mode.set .reorder
+    let o ← run home "bob" ["inbox"]
+    let pos (s : String) := (o.stdout.splitOn s).head!.length
+    check "a reordered page: shown as written (r1, r2, r3), two of them after being held"
+      (o.exitCode == 0 && count o.stdout "From" == 3 && pos "in order r1" < pos "in order r2" &&
+       pos "in order r2" < pos "in order r3" && count o.stderr "held" == 2) (o.stdout ++ o.stderr)
     -- A server that never advances.
     evil.mode.set .stuck
     let o ← run home "bob" ["inbox"] (ms := 30000)
@@ -280,7 +294,7 @@ def evilSuite : Suite := .mk "e2e-evil" do
       (o.exitCode != 124 && !contains o.stdout "From") (o.stdout ++ o.stderr)
     evil.mode.set .honest
     checkEq "bob's inbox on disk: the genuine messages, once each" (← inboxTexts home "bob")
-      ["genuine 1", "genuine 2", "tampered in transit", "genuine 3"]
+      ["genuine 1", "tampered in transit", "genuine 2", "genuine 3", "in order r1", "in order r2", "in order r3"]
   finally
     IO.FS.removeDirAll home
     Std.Async.Async.block server.shutdown

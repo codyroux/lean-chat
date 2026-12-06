@@ -24,12 +24,13 @@ The server is untrusted (D3), so nothing it says is believed without a check:
   fingerprint matches the one the user got from the contact out of band: given with `--fingerprint`,
   or confirmed by typing `yes` at a terminal after seeing it. Otherwise nothing is pinned. This is the
   key-binding step of `Environment.keyBinding`.
-* **Messages** (`inbox`): each goes through `Client.accept` (checks 1–6 of `Protocol.Core.receive`,
-  and the seen-set), exactly as `open` does. A message is shown only after the seen-set and the inbox
-  are saved; a rejected message is reported (with the reason) and not shown.
+* **Messages** (`inbox`): each goes through `Client.receiveOne` (checks 1–6 of
+  `Protocol.Core.receive`; early messages held and released in order), exactly as `open` does. A
+  message is shown only after the inbox is saved; a rejected message is reported (with the reason)
+  and not shown; what is still held is summarized at the end.
 * **The cursor**: `server.json` records, per server and mailbox, the last message id read, so `inbox`
   asks only for newer messages. It is saved after the messages of a page are processed, so a crash
-  makes the next `inbox` fetch them again, and the seen-set rejects them as replays. A server that
+  makes the next `inbox` fetch them again, and check 6 rejects them as replays. A server that
   skips messages can only drop them, which it can always do.
 
 `inbox` holds the profile lock from the first fetch to the last save, so two `inbox` processes on
@@ -133,17 +134,23 @@ def decodeWire (text : String) : Except String (List UInt8) := do
 /-- What happened to a message fetched from the server. -/
 inductive Fetched where
   | delivered (id : Nat) (d : Delivered)
+  /-- Early, so held (D10): from `sender`, message `got` (counting from 0) before message `expected`. -/
+  | held (id : Nat) (sender : String) (expected got : Nat)
   | rejected (id : Nat) (reason : String)
 
 structure InboxResult where
   delivered : Nat := 0
+  held : Nat := 0
   rejected : Nat := 0
+  /-- After the last page: for each sender with held messages, what is missing (`heldReport`). -/
+  waiting : List String := []
   deriving Repr, DecidableEq
 
 /-- Fetch the profile's mailbox from its cursor, page by page (at most `pageSize` messages each), and
-    accept each message (`Client.accept`). A delivered message is saved (seen-set, then inbox) before
-    `report` is called with it; the cursor is saved after each page. The caller holds the profile
-    lock (`receiveNew`, or `chat` for its whole session). -/
+    receive each message (`Client.receiveOne`: checks 1–6, early messages held, held messages
+    released in order). What a message changes is saved (inbox, then held messages) before `report`
+    is called; the cursor is saved after each page. At the end, `waiting` says what is still held. The
+    caller holds the profile lock (`receiveNew`, or `chat` for its whole session). -/
 def receiveHeld (p : Profile) (srv : Remote.Server) (report : Fetched → IO Unit) (pageSize : Nat := 50) :
     IO InboxResult := do
     let me ← p.loadSecret
@@ -161,13 +168,18 @@ def receiveHeld (p : Profile) (srv : Remote.Server) (report : Fetched → IO Uni
           res := { res with rejected := res.rejected + 1 }
           report (.rejected m.id e)
         | .ok w =>
-          match accept me contacts st w with
-          | (st', .delivered d) =>
-            p.saveState st'
-            st := st'
-            res := { res with delivered := res.delivered + 1 }
+          let (st', dec, released) := receiveOne me contacts st w
+          if st' != st then p.saveReceived st'
+          st := st'
+          match dec with
+          | .delivered d =>
+            res := { res with delivered := res.delivered + 1 + released.length }
             report (.delivered m.id d)
-          | (_, .rejected r) =>
+            for d' in released do report (.delivered m.id d')
+          | .held sender expected got =>
+            res := { res with held := res.held + 1 }
+            report (.held m.id sender expected got)
+          | .rejected r =>
             res := { res with rejected := res.rejected + 1 }
             report (.rejected m.id (toString r))
       -- No progress: an empty page (or a server that does not advance).
@@ -175,7 +187,7 @@ def receiveHeld (p : Profile) (srv : Remote.Server) (report : Fetched → IO Uni
       after := page.next
       p.saveServerConfig ((← p.loadServerConfig).setCursor url mailbox after)
       if page.messages.length < pageSize then break
-    return res
+    return { res with waiting := heldReport contacts st }
 
 /-- `receiveHeld`, holding the profile lock. -/
 def receiveNew (p : Profile) (srv : Remote.Server) (report : Fetched → IO Unit) (pageSize : Nat := 50) :
@@ -315,6 +327,8 @@ def inboxUsage : String := "usage: lean-chat inbox [--server URL]"
 
 def showFetched : Fetched → IO Unit
   | .delivered _ d => showDelivered d
+  | .held id sender expected got =>
+    IO.eprintln s!"message {id} from the server held: message {got + 1} from {sender}, before message {expected + 1}"
   | .rejected id r => IO.eprintln s!"message {id} from the server rejected (not shown): {r}"
 
 def inbox (args : List String) : IO UInt32 :=
@@ -322,7 +336,8 @@ def inbox (args : List String) : IO UInt32 :=
     unless o.positional.isEmpty do return ← usageError inboxUsage
     let srv ← resolveServer o p
     let r ← receiveNew p srv showFetched
-    if r.delivered == 0 && r.rejected == 0 then IO.println "no new messages"
+    if r.delivered == 0 && r.rejected == 0 && r.held == 0 then IO.println "no new messages"
+    for l in r.waiting do IO.eprintln l
     if r.rejected > 0 then
       IO.eprintln s!"{r.rejected} message(s) rejected; the server, or someone using it, sent messages that fail the checks"
       return 1

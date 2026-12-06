@@ -32,7 +32,7 @@ def fixtureEnvelope : IO ByteEnvelope := do
   let b ← bob
   return { fromFpr := Bytes.toList d.pub.primary.chatFingerprint,
            toFpr := Bytes.toList b.pub.primary.chatFingerprint,
-           msgId := (List.range 16).map UInt8.ofNat, timestamp := created, body := ← hello }
+           msgId := (List.range 16).map UInt8.ofNat, seq := 0, timestamp := created, body := ← hello }
 
 def envelopeSuite : Suite := .mk "envelope" do
   let e ← fixtureEnvelope
@@ -41,22 +41,23 @@ def envelopeSuite : Suite := .mk "envelope" do
   checkEq "fixture envelope decodes" (Envelope.decode file |>.toOption) (some e)
   check "valid" (decide e.Valid)
   checkEq "text" e.text "hello, lean-chat\n"
-  checkEq "length: 4 + 32 + 32 + 16 + 8 + 4 + body" file.length (96 + e.body.length)
+  checkEq "length: 4 + 32 + 32 + 16 + 8 + 8 + 4 + body" file.length (104 + e.body.length)
   let bad (name : String) (l : List UInt8) (want : String) :=
     check name (match Envelope.decode l with
       | .ok _ => false
       | .error err => contains err.msg want) (match Envelope.decode l with
       | .ok _ => "accepted" | .error err => toString err)
-  bad "wrong magic" (file.set 3 0x32) "magic"
+  bad "wrong magic (version 1)" (file.set 3 0x31) "magic"
   bad "trailing byte" (file ++ [0]) "trailing"
   bad "truncated body" file.dropLast "end of input"
   bad "truncated header" (file.take 50) "end of input"
-  bad "body length larger than the body" (file.set 95 (file.getD 95 0 + 1)) "end of input"
+  bad "body length larger than the body" (file.set 103 (file.getD 103 0 + 1)) "end of input"
   bad "body not UTF-8" (({ e with body := [0xC3, 0x28] } : ByteEnvelope).encode) "UTF-8"
   bad "empty" [] "end of input"
   -- Roundtrips, including multi-byte UTF-8 and an empty body.
   for body in ["", "x", "héllo wörld ✓", String.ofList (List.replicate 300 'z')] do
-    let e' := { e with body := Bytes.toList (Bytes.ofString body), timestamp := 2 ^ 63 + 5 }
+    let e' := { e with body := Bytes.toList (Bytes.ofString body), timestamp := 2 ^ 63 + 5,
+                       seq := 2 ^ 64 - 1 }
     checkEq s!"roundtrip ({body.length} characters)" (Envelope.decode e'.encode |>.toOption) (some e')
 
 def replaySuite : Suite := .mk "replay-cross-context" do
