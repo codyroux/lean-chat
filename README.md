@@ -5,8 +5,8 @@ messages over HTTP/HTTPS, and comes with a machine-checked Dolev–Yao proof of 
 
 Status: all 30 stages of [docs/PLAN.md](docs/PLAN.md) are done. In progress: ordered delivery, a stretch
 goal (stages 31–34, PLAN §10.1), and the bounded cutoff (stages 35–36, §10.2). Done: 31 (numbered
-messages shown in order), 32 (`skip`, the outbox), 35 (archiving the inbox) and 36 (messages
-older than 30 days refused).
+messages shown in order), 32 (`skip`, the outbox), 33 (the ordering theorem, in the model), 35
+(archiving the inbox) and 36 (messages older than 30 days refused).
 
 - **OpenPGP in Lean.** Keys, signatures, encryption and the strict lean-chat message format,
   interoperating with gpg in every direction. C is used only for the primitives (Monocypher, BearSSL),

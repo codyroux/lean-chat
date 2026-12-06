@@ -23,7 +23,8 @@ Rules (`Run`):
 * `fake`: the attacker sends anything it can build from what it has extracted.
 * `gen`: the attacker invents a fresh value; nonces and texts are unguessable (`Model.Closure`), so
   this is how its own messages get ids and bodies.
-* `send`: honest `A` runs **`Core.compose`** for `B` with a fresh id, session key and body.
+* `send`: honest `A` runs **`Core.compose`** for `B` with a fresh id, session key and body, and its
+  next number for `B`: how many messages it sent `B` before (Stage 33, D8).
 * `recv`: honest `B` runs **`Core.receive`** on anything the attacker can build, with any contact
   list, at any clock reading `now` (its window `window now`, Stage 36), and the numbers it expects
   read from the trace (`nextIn`: how many messages `B` has delivered from each sender, D9).
@@ -116,6 +117,24 @@ def nextIn : List Event → Agent → Agent → Nat
   | [], _, _ => 0
   | ev :: evs, b, a => nextStep b a (nextIn evs b a) ev
 
+/-- The `sent` event `ev` if it is from `A` to `B`: its id, number, time and text. -/
+def sentBy (A B : Agent) : Event → Option (Nat × Nat × Nat × Nat)
+  | .sent a b n q time t => if a = A ∧ b = B then some (n, q, time, t) else none
+  | _ => none
+
+/-- The `delivered` event `ev` if it is `B`'s delivery from `A`: its id, number, time and text. -/
+def deliveredFrom (B A : Agent) : Event → Option (Nat × Nat × Nat × Nat)
+  | .delivered b a n q time t _ => if b = B ∧ a = A then some (n, q, time, t) else none
+  | _ => none
+
+/-- What `A` sent to `B`, oldest first: id, number, time and text of each message. -/
+def sentSeq (evs : List Event) (A B : Agent) : List (Nat × Nat × Nat × Nat) :=
+  evs.reverse.filterMap (sentBy A B)
+
+/-- What `B` delivered as from `A`, oldest first, in the same form. -/
+def deliveredSeq (evs : List Event) (B A : Agent) : List (Nat × Nat × Nat × Nat) :=
+  evs.reverse.filterMap (deliveredFrom B A)
+
 /-- A receive function, as `Core.receive Symbolic` is: our key, contacts, clock window, counters,
     message. -/
 abbrev Receiver :=
@@ -131,6 +150,7 @@ inductive Run (rcv : Receiver) (bad : Set Agent) : List Event → Prop
   | send {evs : List Event} {A B : Agent} {n q time k t : Nat} {X : Msg} :
       Run rcv bad evs → A ∉ bad →
       Msg.nonce n ∉ used evs → Msg.key (.sess k) ∉ used evs → Msg.text t ∉ used evs →
+      q = (sentSeq evs A B).length →
       Core.compose Symbolic A B n q time k t = .ok X →
       Run rcv bad (.says A B X :: .sent A B n q time t :: evs)
   | recv {evs : List Event} {B : Agent} {contacts : Agent → Option Agent} {X : Msg} {e : Env}
@@ -217,10 +237,10 @@ theorem nextIn_cons (ev : Event) (b a : Agent) :
 /-! ## Non-vacuity -/
 
 /-- The message honest `A` sends to `B`. -/
-theorem trace_send {A B : Agent} (hA : A ∉ bad) (n q time k t : Nat) :
-    Trace bad [.says A B (sealed B k (chatSig A (encodeEnv ⟨A, B, n, q, time, t⟩))), .sent A B n q time t] :=
+theorem trace_send {A B : Agent} (hA : A ∉ bad) (n time k t : Nat) :
+    Trace bad [.says A B (sealed B k (chatSig A (encodeEnv ⟨A, B, n, 0, time, t⟩))), .sent A B n 0 time t] :=
   Run.send Run.nil hA (by rintro ⟨_, h, _⟩; cases h) (by rintro ⟨_, h, hl⟩; cases h; exact hl)
-    (by rintro ⟨_, h, _⟩; cases h) (compose_eq A B n q time k t)
+    (by rintro ⟨_, h, _⟩; cases h) rfl (compose_eq A B n 0 time k t)
 
 /-- **The model allows an honest run**: `B` delivers what `A` sent, so the theorems about traces
     are not true for lack of traces. The delivery is `Core.receive_compose`, at the symbolic
@@ -232,7 +252,7 @@ theorem honest_run_possible {A B : Agent} (hA : A ∉ bad) (hB : B ∉ bad) (n t
     (clock := window time) (window_eq_timely.mpr ⟨by omega, by omega⟩)
     (next := nextIn [.says A B (sealed B 0 (chatSig A (encodeEnv ⟨A, B, n, 0, time, t⟩))),
       .sent A B n 0 time t] B) rfl
-  exact ⟨_, Run.recv (trace_send hA n 0 time 0 t) hB (synth.inj (analz.inj (mem_insert _ _))) hr,
+  exact ⟨_, Run.recv (trace_send hA n time 0 t) hB (synth.inj (analz.inj (mem_insert _ _))) hr,
     List.mem_cons_self ..⟩
 
 /-- An honest run, to look at: `#eval LeanChat.Model.honestTrace`. Alice (`user 1`) sends text 1,
@@ -243,7 +263,7 @@ def honestTrace : List Event :=
    .sent (.user 1) (.user 2) 1 0 0 1]
 
 theorem honestTrace_trace : Trace {.spy} honestTrace :=
-  Run.recv (trace_send (fun h => by cases h) 1 0 0 1 1) (fun h => by cases h)
+  Run.recv (trace_send (fun h => by cases h) 1 0 1 1) (fun h => by cases h)
     (synth.inj (analz.inj (mem_insert _ _)))
     (Core.receive_compose (correct _ _) (compose_eq _ _ 1 0 0 1 1) (contacts := some) rfl
       (clock := window 0) rfl rfl)

@@ -86,7 +86,7 @@ theorem longTerm_parts_spies (h : Run rcv bad evs) {k : Key} (hk : k.LongTerm)
     rcases hs with e | hs
     · exact absurd hk (hx.not_longTerm e.symm)
     · exact ih hs
-  | send _ _ _ _ _ hX ih =>
+  | send _ _ _ _ _ _ hX ih =>
     rw [compose_eq] at hX; cases hX
     simp [sealed, chatSig, encodeEnv] at hs
     rcases hs with rfl | hs
@@ -148,7 +148,7 @@ theorem chatSig_parts_spies (h : Run rcv bad evs) {A : Agent} (hA : A ∉ bad) {
     · have := hx.atomic; rw [← e] at this; exact this.elim
     · obtain ⟨B, n, q, time, t, hx, hm⟩ := ih hs
       exact ⟨B, n, q, time, t, hx, List.mem_cons_of_mem _ hm⟩
-  | @send evs A' B' n q time k t X _ _ _ _ _ hX ih =>
+  | @send evs A' B' n q time k t X _ _ _ _ _ _ hX ih =>
     rw [compose_eq] at hX; cases hX
     simp only [spies_says, spies_sent] at hs
     simp [sealed, chatSig, encodeEnv] at hs
@@ -182,7 +182,7 @@ theorem sent_says (h : Run rcv bad evs) {A B : Agent} {n q time t : Nat}
     ∃ k, Event.says A B (sealed B k (chatSig A (encodeEnv ⟨A, B, n, q, time, t⟩))) ∈ evs := by
   induction h with
   | nil => cases hs
-  | @send evs A' B' n' q' time' k t' X _ _ _ _ _ hX ih =>
+  | @send evs A' B' n' q' time' k t' X _ _ _ _ _ _ hX ih =>
     rw [compose_eq] at hX; cases hX
     simp only [List.mem_cons, Event.sent.injEq, reduceCtorEq, false_or] at hs
     rcases hs with ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ | hs
@@ -199,7 +199,7 @@ theorem sent_honest (h : Run rcv bad evs) {A B : Agent} {n q time t : Nat}
     (hs : Event.sent A B n q time t ∈ evs) : A ∉ bad := by
   induction h with
   | nil => cases hs
-  | @send evs A' B' n' q' time' k t' X _ hA _ _ _ _ ih =>
+  | @send evs A' B' n' q' time' k t' X _ hA _ _ _ _ _ ih =>
     simp only [List.mem_cons, Event.sent.injEq, reduceCtorEq, false_or] at hs
     rcases hs with ⟨rfl, _⟩ | hs
     · exact hA
@@ -218,7 +218,7 @@ theorem delivered_honest (h : Run rcv bad evs) {B A : Agent} {n q time t now : N
     rcases hd with ⟨rfl, _⟩ | hd
     · exact hB
     · exact ih hd
-  | send _ _ _ _ _ _ ih =>
+  | send _ _ _ _ _ _ _ ih =>
     simp only [List.mem_cons, reduceCtorEq, false_or] at hd
     exact ih hd
   | fake _ _ ih | gen _ _ _ ih | oracle _ _ _ ih | skip _ _ _ ih =>
@@ -264,7 +264,7 @@ theorem sent_unique_nonce (h : Run rcv bad evs) {A A' B B' : Agent} {n q q' time
     A = A' ∧ B = B' ∧ q = q' ∧ time = time' ∧ t = t' := by
   induction h with
   | nil => cases h1
-  | @send evs A₀ B₀ n₀ q₀ time₀ k t₀ X _ _ hn _ _ _ ih =>
+  | @send evs A₀ B₀ n₀ q₀ time₀ k t₀ X _ _ hn _ _ _ _ ih =>
     simp only [List.mem_cons, Event.sent.injEq, reduceCtorEq, false_or] at h1 h2
     rcases h1 with ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ | h1 <;>
       rcases h2 with ⟨rfl, rfl, e, rfl, rfl, rfl⟩ | h2
@@ -282,7 +282,7 @@ theorem sent_unique_text (h : Run rcv bad evs) {A A' B B' : Agent} {n n' q q' ti
     A = A' ∧ B = B' ∧ n = n' ∧ q = q' ∧ time = time' := by
   induction h with
   | nil => cases h1
-  | @send evs A₀ B₀ n₀ q₀ time₀ k t₀ X _ _ _ _ ht _ ih =>
+  | @send evs A₀ B₀ n₀ q₀ time₀ k t₀ X _ _ _ _ ht _ _ ih =>
     simp only [List.mem_cons, Event.sent.injEq, reduceCtorEq, false_or] at h1 h2
     rcases h1 with ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ | h1 <;>
       rcases h2 with ⟨rfl, rfl, rfl, rfl, rfl, e⟩ | h2

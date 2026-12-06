@@ -64,6 +64,7 @@ import LeanChat.Model.KeySecrecy
 import LeanChat.Model.SessionKeys
 import LeanChat.Model.Confidentiality
 import LeanChat.Model.Authenticity
+import LeanChat.Model.Ordering
 import LeanChat.Security.Execution
 import LeanChat.Trust.Assumptions
 import LeanChat.Security
@@ -143,7 +144,9 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
   session key of a message to an honest recipient is never learned (Stage 27).
 * `LeanChat.Model.Confidentiality` — `confidentiality`: a message to an honest recipient is read by
   no one else, and delivered by no other client (Stage 28); `LeanChat.Model.Authenticity` —
-  `authenticity`, `no_replay`, `injective_agreement` (Stage 29).
+  `authenticity`, `no_replay`, `injective_agreement` (Stage 29), and freshness (Stage 36);
+  `LeanChat.Model.Ordering` — `delivered_prefix`, `delivered_except_skips`: what a client delivers
+  from an honest sender is what it sent, in order, without gaps except those skipped (Stage 33).
 * `LeanChat.Security.Execution` — deployments and runs of the concrete code on bytes (no assumption);
   `LeanChat.Trust.Assumptions` — the environment assumptions and `DolevYaoSound`, bundled as
   `Assumptions`; `LeanChat.Security` — **the security theorems** (read first): the symbolic ones, and

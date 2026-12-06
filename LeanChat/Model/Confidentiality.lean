@@ -79,7 +79,7 @@ theorem text_secret (h : Run rcv bad evs) {A B : Agent} {n q time t : Nat}
     rintro (e | ht)
     · exact hu (e ▸ (used_of_sent hs).2)
     · exact ih hs ht
-  | @send evs A' B' n' q' time' k' t' X hr _ _ hk' ht' hX ih =>
+  | @send evs A' B' n' q' time' k' t' X hr _ _ hk' ht' _ hX ih =>
     rw [compose_eq] at hX; cases hX
     rw [spies_says, spies_sent, analz_send_text hr hk']
     simp only [List.mem_cons, Event.sent.injEq, reduceCtorEq, false_or] at hs
@@ -150,7 +150,7 @@ theorem chatSig_parts_spies_origin (h : Run rcv bad evs) {a : Agent} {x : Msg}
     rcases hs with e | hs
     · have := hx.atomic; rw [← e] at this; exact this.elim
     · exact origin_mono _ (ih hs)
-  | @send evs A' B' n q time k t X _ _ _ _ _ hX ih =>
+  | @send evs A' B' n q time k t X _ _ _ _ _ _ hX ih =>
     rw [compose_eq] at hX; cases hX
     simp only [spies_says, spies_sent] at hs
     simp [sealed, chatSig, encodeEnv] at hs
@@ -192,7 +192,7 @@ theorem delivered_only_to {bad : Set Agent} {evs : List Event} (h : Trace bad ev
         · exact absurd (body_mem_analz_of_synth hx) hsecret
       · exact absurd (body_mem_analz_of_synth hx) hsecret
     · exact ih hs hd
-  | @send evs A' B' n' q' time'' k t' X _ _ _ _ ht' _ ih =>
+  | @send evs A' B' n' q' time'' k t' X _ _ _ _ ht' _ _ ih =>
     simp only [List.mem_cons, reduceCtorEq, false_or] at hd
     simp only [List.mem_cons, Event.sent.injEq, reduceCtorEq, false_or] at hs
     rcases hs with ⟨-, -, -, -, -, rfl⟩ | hs

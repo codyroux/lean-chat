@@ -49,8 +49,8 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S30 Assumption consolidation, concrete corollaries, release | ✅ done | **M5.** `Security.Execution`: deployments (`World`) and runs of the concrete code on bytes (`Exec`), no assumption. `Trust.Assumptions`: `Environment.{keyBinding, localSecrecy, rngFresh, signatureDomain, localStateIntegrity}`, `DolevYao.DolevYaoSound` (every concrete run has a `Model.Trace` with the same `sent`/`delivered` events), bundled as `Assumptions`. `Security`: the symbolic theorems restated; concrete `authenticity`, `delivered_only_to`, `confidentiality` under `Assumptions`; concrete `no_replay`/`deliveries_le_one` with no assumption; `accept_exec` (`Client.accept` is `Exec`'s `recv` step, under `localStateIntegrity`). `trust-report` lists every Prop-valued assumption and, for each theorem of `LeanChat.Security`, the assumptions it takes and its axioms; a test checks `ASSUMPTIONS.md` names them all. `docs/SECURITY_PROOF.md`. |
 | S31 Sequence numbers in the protocol and the client | ✅ done | Stretch goal: ordered delivery (§10.1). Envelope v2 with `seq`; check 6 compares it with the number expected (`replay` below, `early` above); `receive` = `authenticate` (1–5) then `inOrder` (6). The client counts what it received from its inbox (no seen-set), holds early messages and releases them in order, and saves its sent counters before a message leaves. Proved: the inbox holds each sender's messages 0, 1, …, k−1 in order; every S25–S30 theorem re-proved with numbered events, no-replay now from the counter (`delivered_seq_lt`). `open` holds and releases offline; an evil server that reorders a page: shown as written |
 | S32 Skips and the outbox | ✅ done | §10.1. `lean-chat skip NAME` and `/skip`: the gap before a contact's lowest held message is recorded in the inbox (an entry of its own) and the held messages shown. The outbox: a message is composed and saved with its number (one write, `sent.json`) before it is posted; `send`, `inbox` and `chat` post what it holds first; a message the server refuses (4xx) is dropped and reported. The model and `Exec` gain a `skip` rule; `skip_exec`: `Client.State.skipGap` is that step. Proved: the inbox's entries from each sender cover 0, 1, …, k−1, each once, in order. Evil-server `dropFirst` mode |
-| S33 The ordering theorem (symbolic) | ⏳ next | §10.1 |
-| S34 Ordering on bytes, and release | planned | §10.1 |
+| S33 The ordering theorem (symbolic) | ✅ done | §10.1. `Model.Ordering`: `sentSeq`/`deliveredSeq` (oldest first); `sent_numbered` (the `send` rule now numbers each sender's messages to a recipient 0, 1, 2, …), `delivered_increasing`, `delivered_mem_sent`, **`delivered_prefix`** (honest sender, no skip: delivered is a prefix of sent), **`delivered_except_skips`** (every number below the counter delivered exactly as sent, or inside a skip). `reorder_attack` and `drop_attack` without check 6. `Exec.send` numbers likewise, so `DolevYaoSound` stays satisfiable |
+| S34 Ordering on bytes, and release | ⏳ next | §10.1 |
 | S35 Bounding the inbox | ✅ done | §10.2. `State.archived` (per sender, the number archived entries reached) is the base of the counters; `State.archive n` drops the first `n` entries. Proved: `archive_next` (no counter changes), `archive_inv`, `Security.archive_integrity`; `inbox_in_order` now covers `archived f` to `next f`. `lean-chat archive [--keep N \| --days D]`, and automatic archiving above 2000 entries (down to 1000); archived entries go to `archive.jsonl` first |
 | S36 Freshness cutoff | ✅ done | §10.2. Check 7: `Core.receive` takes a window (`window now`: at most `maxAge` = 30 days before the receiver's clock, at most `maxSkew` = 5 minutes after it), checked after 1–5 and before 6, so a message refused for its time is never held (`stale`, `fromTheFuture`). Delivery events record the receiver's clock. Proved: `delivered_fresh` (model and bytes, no assumption) and `delivered_within` (with authenticity: sent as is, at most 30 days before delivery). A held message stale by its turn is dropped. Evil-server demo: a month-old message refused, the next held, shown by `skip` |
 
@@ -1345,6 +1345,22 @@ no new rule, and the client theorems already cover it.
 - Attacks: without the counter check (a receiver with a seen-set only), a reordering trace and a
   drop that goes unnoticed.
 - *Demo:* the new symbolic attack checks in `lake test`.
+
+- *As built:*
+  - **The `send` rule** requires `q = (sentSeq evs A B).length`: honest `A` numbers its messages to
+    `B` in the order it sends them. `Exec.send` got the matching premise
+    (`seq = sentCount evs A B`) in this stage rather than in S34. A concrete run with an honest sender
+    numbering freely would have no symbolic counterpart, which would make `DolevYaoSound` false.
+  - **`delivered_prefix`** combines three facts. Without skips, deliveries are numbered 0, 1, 2, …
+    (`delivered_numbered`, through `nextIn_eq_length`), and so are sends (`sent_numbered`). Each
+    delivery from an honest sender is one of its sends (`authenticity`). A pure lemma
+    (`prefix_of_numbered`) turns those into the prefix. **`delivered_except_skips`** is
+    `delivered_or_skipped` (an induction over the run, which holds for any sender) plus
+    authenticity. It names the skip by where it sits in the trace and what it covered.
+  - **Attacks**: against `receiveNoCheck6`, so checks 1–5 and 7 but no counter, rather than a
+    seen-set receiver. A `Receiver` gets counters, not the trace. Freshness of the second message's
+    id, key and text is shown with `occurs`, a decidable subterm test that bounds `parts`
+    (`parts_occurs`). The real `Core.receive` finds the second message `early`.
 
 **S34 · Ordering on bytes, and release**
 - `Exec.send` requires `seq` = the number of earlier `sent A B` events. `send_exec`: the client's

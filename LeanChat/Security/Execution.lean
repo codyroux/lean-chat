@@ -14,8 +14,8 @@ assumptions that connect the two worlds are in `LeanChat.Trust.Assumptions`.
   (`leaked`); what each user has pinned.
 * `Exec w` are the runs, as lists of events (newest first), like `Model.Run`:
   - `net`: the attacker puts any bytes on the wire;
-  - `send`: an honest user runs **`Concrete.compose`** to a contact it has pinned, with any sequence
-    number (Stage 34 constrains it);
+  - `send`: an honest user runs **`Concrete.compose`** to a contact it has pinned, numbering it with
+    how many messages it sent that contact before (`sentCount`, D8);
   - `recv`: an honest user runs **`Concrete.receive`** on any bytes, at any clock reading, with its
     pinned contacts and
     counters giving, for each sender, the number of messages it has delivered from it (`nextOf`:
@@ -74,6 +74,14 @@ def nextOf : List CEvent → Fpr → Fpr → Nat
   | [], _, _ => 0
   | ev :: evs, b, a => ev.nextStep b a (nextOf evs b a)
 
+/-- Whether an event is a message `a` sent to `b`. -/
+def CEvent.isSentTo (a b : Fpr) : CEvent → Bool
+  | .sent a' b' _ _ _ _ => decide (a' = a ∧ b' = b)
+  | _ => false
+
+/-- How many messages `a` has sent to `b` in the run: the number its next one carries (D8). -/
+def sentCount (evs : List CEvent) (a b : Fpr) : Nat := evs.countP (CEvent.isSentTo a b)
+
 /-- The runs of a deployment. -/
 inductive Exec (w : World) : List CEvent → Prop
   | nil : Exec w []
@@ -81,6 +89,7 @@ inductive Exec (w : World) : List CEvent → Prop
   | send {evs : List CEvent} {A B : Fpr} {skA : SecretKeyBlock} {pkB : KeyBlock} {id : List UInt8}
       {seq time : Nat} {rnd : EncryptionRandomness} {body x : List UInt8} :
       Exec w evs → w.honest A → w.secretKey A = some skA → (w.contacts A).lookup B = some pkB →
+      seq = sentCount evs A B →
       Concrete.compose skA pkB id seq time rnd body = .ok x →
       Exec w (.wire x :: .sent A B id seq time body :: evs)
   | recv {evs : List CEvent} {B : Fpr} {skB : SecretKeyBlock} {next : Fpr → Nat} {x : List UInt8}

@@ -49,7 +49,7 @@ theorem authenticity (h : Trace bad evs) {A B : Agent} {n q time t now : Nat}
       rw [hto] at hm
       exact List.mem_cons_of_mem _ hm
     · exact List.mem_cons_of_mem _ (ih hd)
-  | send _ _ _ _ _ _ ih =>
+  | send _ _ _ _ _ _ _ ih =>
     simp only [List.mem_cons, reduceCtorEq, false_or] at hd
     exact List.mem_cons_of_mem _ (List.mem_cons_of_mem _ (ih hd))
   | fake _ _ ih | gen _ _ _ ih | oracle _ _ _ ih | skip _ _ _ ih =>
@@ -79,7 +79,7 @@ theorem delivered_seq_lt (h : Trace bad evs) {B A : Agent} {n q time t now : Nat
     split
     · rename_i hb; obtain ⟨rfl, rfl⟩ := hb; omega
     · omega
-  | send _ _ _ _ _ _ ih | fake _ _ ih | gen _ _ _ ih | oracle _ _ _ ih =>
+  | send _ _ _ _ _ _ _ ih | fake _ _ ih | gen _ _ _ ih | oracle _ _ _ ih =>
     simp only [List.mem_cons, reduceCtorEq, false_or] at hd
     simpa [nextIn, nextStep] using ih hd
 
@@ -109,7 +109,7 @@ theorem deliveries_le_one (h : Trace bad evs) (B A : Agent) (q : Nat) :
         | _ => simp [isDeliveryOf] at hev
       simp [h0, isDeliveryOf]
     · simpa [hp] using ih
-  | send _ _ _ _ _ _ ih | fake _ _ ih | gen _ _ _ ih | oracle _ _ _ ih | skip _ _ _ ih =>
+  | send _ _ _ _ _ _ _ ih | fake _ _ ih | gen _ _ _ ih | oracle _ _ _ ih | skip _ _ _ ih =>
     simpa [List.countP_cons, isDeliveryOf] using ih
 
 /-- **No replay** (§6.3): no delivery event occurs twice. -/
@@ -146,7 +146,7 @@ theorem delivered_fresh (h : Trace bad evs) {B A : Agent} {n q time t now : Nat}
     rcases hd with ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ | hd
     · exact window_eq_timely.mp hclock
     · exact ih hd
-  | send _ _ _ _ _ _ ih =>
+  | send _ _ _ _ _ _ _ ih =>
     simp only [List.mem_cons, reduceCtorEq, false_or] at hd; exact ih hd
   | fake _ _ ih | gen _ _ _ ih | oracle _ _ _ ih | skip _ _ _ ih =>
     simp only [List.mem_cons, reduceCtorEq, false_or] at hd; exact ih hd

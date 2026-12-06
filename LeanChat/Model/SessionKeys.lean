@@ -124,7 +124,7 @@ theorem key_used_of_crypt (h : Run rcv bad evs) {K : Key} {x : Msg}
     rcases hc with e | hc
     · have := hx.atomic; rw [← e] at this; exact this.elim
     · exact used_mono _ (ih hc)
-  | send _ _ _ _ _ hX ih =>
+  | send _ _ _ _ _ _ hX ih =>
     rw [compose_eq] at hX; cases hX
     simp only [spies_says, spies_sent] at hc
     simp [sealed, chatSig, encodeEnv] at hc
@@ -184,7 +184,7 @@ theorem sent_suffix (h : Run rcv bad evs) {A B : Agent} {n q time t : Nat}
       Event.sent A B n q time t :: evs₀ <:+ evs := by
   induction h with
   | nil => cases hs
-  | @send evs A' B' n' q' time' k t' X _ _ _ _ _ hX ih =>
+  | @send evs A' B' n' q' time' k t' X _ _ _ _ _ _ hX ih =>
     rw [compose_eq] at hX; cases hX
     simp only [List.mem_cons, Event.sent.injEq, reduceCtorEq, false_or] at hs
     rcases hs with ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ | hs
@@ -222,7 +222,7 @@ theorem sessKey_secret (h : Run rcv bad evs) {A B : Agent} {n q time t k : Nat} 
       rintro (e | hk)
       · exact hu (e ▸ sess_used_of_says (hs.subset (List.mem_cons_self ..)))
       · exact ih hs hk
-  | @send evs A' B' n' q' time' k' t' X hr _ _ hk' _ hX ih =>
+  | @send evs A' B' n' q' time' k' t' X hr _ _ hk' _ _ hX ih =>
     rw [compose_eq] at hX; cases hX
     rw [spies_says, spies_sent, analz_send_key hr hk']
     rcases List.suffix_cons_iff.mp hs with e | hs

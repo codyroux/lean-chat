@@ -1,5 +1,5 @@
 import LeanChat.Trust.Assumptions
-import LeanChat.Model.Authenticity
+import LeanChat.Model.Ordering
 
 /-!
 # The security theorems of lean-chat (`docs/PLAN.md` §6.3; read this first)
@@ -54,6 +54,20 @@ theorem authenticity (h : Trace bad evs) {A B : Agent} {n q time t now : Nat}
     (hd : Event.delivered B A n q time t now ∈ evs) (hA : A ∉ bad) : Event.sent A B n q time t ∈ evs :=
   Model.authenticity h hd hA
 
+/-- **Ordered delivery** (symbolic): from an honest sender, with no gap skipped, what `B` delivered
+    from `A` is a prefix of what `A` sent to `B`. -/
+theorem delivered_prefix (h : Trace bad evs) {A B : Agent} (hA : A ∉ bad)
+    (hs : ∀ j, Event.skipped B A j ∉ evs) : deliveredSeq evs B A <+: sentSeq evs A B :=
+  Model.delivered_prefix h hA hs
+
+/-- **Ordered delivery with skips** (symbolic): from an honest sender, every number below the one
+    `B` expects is a message delivered exactly as sent, or inside a gap `B`'s user skipped. -/
+theorem delivered_except_skips (h : Trace bad evs) {B A : Agent} (hA : A ∉ bad) {i : Nat}
+    (hi : i < nextIn evs B A) :
+    (∃ x ∈ deliveredSeq evs B A, x.2.1 = i ∧ x ∈ sentSeq evs A B) ∨
+      ∃ j evs₁ evs₀, evs = evs₁ ++ Event.skipped B A j :: evs₀ ∧ nextIn evs₀ B A ≤ i ∧ i < j :=
+  Model.delivered_except_skips h hA hi
+
 /-- **No replay** (symbolic). -/
 theorem no_replay (h : Trace bad evs) {B A : Agent} {n q time t now : Nat} :
     (evs.filter (· = Event.delivered B A n q time t now)).length ≤ 1 :=
@@ -91,7 +105,7 @@ theorem Exec.sent_honest (h : Exec w evs) {A B : Fpr} {n : List UInt8} {q time :
     {t : List UInt8} (hs : CEvent.sent A B n q time t ∈ evs) : w.honest A := by
   induction h with
   | nil => cases hs
-  | send _ hA _ _ _ ih =>
+  | send _ hA _ _ _ _ ih =>
     simp only [List.mem_cons, CEvent.sent.injEq, reduceCtorEq, false_or] at hs
     rcases hs with ⟨rfl, -⟩ | hs
     · exact hA
@@ -204,7 +218,7 @@ theorem Exec.delivered_seq_lt (h : Exec w evs) {B A : Fpr} {n : List UInt8} {q t
     split
     · rename_i hb; obtain ⟨rfl, rfl⟩ := hb; omega
     · omega
-  | send _ _ _ _ _ ih =>
+  | send _ _ _ _ _ _ ih =>
     simp only [List.mem_cons, reduceCtorEq, false_or] at hd
     simpa [nextOf, CEvent.nextStep] using ih hd
   | net _ ih | outside _ _ _ _ _ ih =>
@@ -237,7 +251,7 @@ theorem deliveries_le_one (h : Exec w evs) (B A : Fpr) (q : Nat) :
         | _ => simp [CEvent.isDeliveryOf] at hev
       simp [h0, CEvent.isDeliveryOf]
     · simpa [hp] using ih
-  | send _ _ _ _ _ ih | net _ ih | outside _ _ _ _ _ ih | skip _ _ _ ih =>
+  | send _ _ _ _ _ _ ih | net _ ih | outside _ _ _ _ _ ih | skip _ _ _ ih =>
     simpa [List.countP_cons, CEvent.isDeliveryOf] using ih
 
 /-- **No replay** (concrete): no delivery event occurs twice. -/
@@ -262,7 +276,7 @@ theorem Exec.delivered_fresh (h : Exec w evs) {B A : Fpr} {n : List UInt8} {q ti
     rcases hd with ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ | hd
     · exact window_eq_timely.mp hclock
     · exact ih hd
-  | send _ _ _ _ _ ih =>
+  | send _ _ _ _ _ _ ih =>
     simp only [List.mem_cons, reduceCtorEq, false_or] at hd; exact ih hd
   | net _ ih | outside _ _ _ _ _ ih | skip _ _ _ ih =>
     simp only [List.mem_cons, reduceCtorEq, false_or] at hd; exact ih hd

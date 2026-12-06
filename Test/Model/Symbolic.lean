@@ -85,6 +85,16 @@ def suite : Suite := .mk "model-symbolic" do
     (accepted (recv bob some afterSkip (sealed bob 3 (chatSig alice (encodeEnv ⟨alice, bob, 3, 1, 0, 4⟩)))))
     (some ⟨alice, bob, 3, 1, 0, 4⟩)
   checkEq "and number 0, arriving late, is refused: check 6" (refusedBy (recv bob some afterSkip msg)) (some 6)
+  -- Ordering (Stage 33): without check 6, Alice's second message is accepted before her first; the
+  -- real receive finds it early.
+  checkEq "without check 6, Alice's second message is accepted first"
+    (accepted (Attacks.receiveNoCheck6 bob some (window 0) (nextIn Attacks.ordSent bob) Attacks.ordMsg1))
+    (some ⟨alice, bob, 2, 1, 0, 2⟩)
+  checkEq "the real receive: early (6)"
+    (refusedBy (recv bob some (nextIn Attacks.ordSent bob) Attacks.ordMsg1)) (some 6)
+  checkEq "what Alice sent Bob, in order" (sentSeq Attacks.ordSent alice bob) [(1, 0, 0, 1), (2, 1, 0, 2)]
+  checkEq "the reordering: delivered in the wrong order"
+    (deliveredSeq Attacks.reorderTrace bob alice) [(2, 1, 0, 2), (1, 0, 0, 1)]
   -- The weakened receivers accept what the real one refuses.
   checkEq "without check 5, the forwarded message is accepted"
     (match Attacks.receiveNoCheck5 Symbolic carol some (window 0) none' Attacks.fwdMsg with

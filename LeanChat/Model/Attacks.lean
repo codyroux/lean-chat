@@ -17,7 +17,9 @@ reason of the missing check.
 * **Replay** (without check 6, the sequence number; Stages 29 and 31): the attacker sends Bob
   Alice's message again, and Bob delivers it twice.
 
-The first two break `authenticity` (`Model.Authenticity`), the third `no_replay`.
+The first two break `authenticity` (`Model.Authenticity`), the third `no_replay`. Without check 6,
+a reordered or a dropped message also goes unnoticed (`reorder_attack`, `drop_attack`, Stage 33):
+what Bob delivered is not a prefix of what Alice sent (`Model.Ordering`).
 -/
 
 namespace LeanChat.Model.Attacks
@@ -103,7 +105,7 @@ theorem forwarding_attack :
   have hC : carol ∉ fwdBad := by rintro (h | h) <;> cases h
   have h1 := Run.send (rcv := receiveNoCheck5 Symbolic) Run.nil hA
     (by rintro ⟨_, h, _⟩; cases h) (by rintro ⟨_, h, hl⟩; cases h; exact hl)
-    (by rintro ⟨_, h, _⟩; cases h) (compose_eq alice bob 1 0 0 1 1)
+    (by rintro ⟨_, h, _⟩; cases h) rfl (compose_eq alice bob 1 0 0 1 1)
   -- The attacker opens the session key with Bob's private key, then the signed content.
   have hk : Msg.key (.sess 1) ∈ analz (spies fwdBad [.says alice bob (sealed bob 1
       (chatSig alice (encodeEnv fwdEnv))), .sent alice bob 1 0 0 1]) :=
@@ -196,7 +198,7 @@ theorem replay_attack :
   have hB : bob ∉ ({.spy} : Set Agent) := fun h => by cases h
   have h1 : Run receiveNoCheck6 {.spy} [.says alice bob rpMsg, .sent alice bob 1 0 0 1] :=
     Run.send Run.nil hA (by rintro ⟨_, h, _⟩; cases h) (by rintro ⟨_, h, hl⟩; cases h; exact hl)
-      (by rintro ⟨_, h, _⟩; cases h) (compose_eq alice bob 1 0 0 1 1)
+      (by rintro ⟨_, h, _⟩; cases h) rfl (compose_eq alice bob 1 0 0 1 1)
   have h2 : Run receiveNoCheck6 {.spy}
       [.delivered bob alice 1 0 0 1 0, .says alice bob rpMsg, .sent alice bob 1 0 0 1] :=
     Run.recv (contacts := some) (e := ⟨alice, bob, 1, 0, 0, 1⟩) h1 hB
@@ -207,5 +209,118 @@ theorem replay_attack :
 /-- The real `Core.receive` refuses the second copy at check 6. -/
 example : Core.receive Symbolic bob some (window 0) (nextIn [.delivered bob alice 1 0 0 1 0] bob) rpMsg =
     .error .replay := rfl
+
+/-! ## Reordering and dropping (Stage 33) -/
+
+/-- Whether `x` occurs in `X` (as a subterm). -/
+def occurs (x : Msg) : Msg → Bool
+  | .mpair a b => x == .mpair a b || occurs x a || occurs x b
+  | .crypt k a => x == .crypt k a || occurs x a
+  | .sign g a => x == .sign g a || occurs x a
+  | X => x == X
+
+theorem occurs_refl (x : Msg) : occurs x x = true := by
+  cases x <;> simp [occurs]
+
+theorem occurs_trans {x y : Msg} : ∀ {X : Msg}, occurs y X = true → occurs x y = true → occurs x X = true
+  | .mpair a b, h, hx => by
+    simp only [occurs, Bool.or_eq_true, beq_iff_eq] at h ⊢
+    rcases h with (rfl | h) | h
+    · simpa [occurs] using hx
+    · exact .inl (.inr (occurs_trans h hx))
+    · exact .inr (occurs_trans h hx)
+  | .crypt k a, h, hx => by
+    simp only [occurs, Bool.or_eq_true, beq_iff_eq] at h ⊢
+    rcases h with rfl | h
+    · simpa [occurs] using hx
+    · exact .inr (occurs_trans h hx)
+  | .sign g a, h, hx => by
+    simp only [occurs, Bool.or_eq_true, beq_iff_eq] at h ⊢
+    rcases h with rfl | h
+    · simpa [occurs] using hx
+    · exact .inr (occurs_trans h hx)
+  | .agent _, h, hx | .nonce _, h, hx | .text _, h, hx | .number _, h, hx | .key _, h, hx
+  | .tag _, h, hx => by
+    simp only [occurs, beq_iff_eq] at h; subst h; exact hx
+
+/-- Whatever is a part of `H` occurs in a member of `H`. -/
+theorem parts_occurs {H : Set Msg} {x : Msg} (h : x ∈ parts H) : ∃ X ∈ H, occurs x X = true := by
+  induction h with
+  | inj h => exact ⟨_, h, occurs_refl _⟩
+  | fst _ ih => obtain ⟨X, hX, ho⟩ := ih; exact ⟨X, hX, occurs_trans ho (by simp [occurs, occurs_refl])⟩
+  | snd _ ih => obtain ⟨X, hX, ho⟩ := ih; exact ⟨X, hX, occurs_trans ho (by simp [occurs, occurs_refl])⟩
+  | body _ ih => obtain ⟨X, hX, ho⟩ := ih; exact ⟨X, hX, occurs_trans ho (by simp [occurs, occurs_refl])⟩
+  | signed _ ih => obtain ⟨X, hX, ho⟩ := ih; exact ⟨X, hX, occurs_trans ho (by simp [occurs, occurs_refl])⟩
+
+/-- Alice's first two messages to Bob: numbers 0 and 1. -/
+def ordMsg0 : Msg := sealed bob 1 (chatSig alice (encodeEnv ⟨alice, bob, 1, 0, 0, 1⟩))
+def ordMsg1 : Msg := sealed bob 2 (chatSig alice (encodeEnv ⟨alice, bob, 2, 1, 0, 2⟩))
+
+/-- Alice sends both. -/
+def ordSent : List Event :=
+  [.says alice bob ordMsg1, .sent alice bob 2 1 0 2, .says alice bob ordMsg0, .sent alice bob 1 0 0 1]
+
+theorem ordSent_run {rcv : Receiver} : Run rcv {.spy} ordSent := by
+  have hA : alice ∉ ({.spy} : Set Agent) := fun h => by cases h
+  have h1 : Run rcv {.spy} [.says alice bob ordMsg0, .sent alice bob 1 0 0 1] :=
+    Run.send Run.nil hA (by rintro ⟨_, h, _⟩; cases h) (by rintro ⟨_, h, hl⟩; cases h; exact hl)
+      (by rintro ⟨_, h, _⟩; cases h) rfl (compose_eq alice bob 1 0 0 1 1)
+  -- The second message's id, session key and body occur nowhere in the first.
+  have fresh : ∀ x, x ∈ [Msg.nonce 2, .key (.sess 2), .text 2] →
+      x ∉ used [.says alice bob ordMsg0, .sent alice bob 1 0 0 1] := by
+    intro x hx hu
+    simp only [used_says, used_sent] at hu
+    rcases hu with hp | hu
+    · obtain ⟨X, hX, ho⟩ := parts_occurs hp
+      rw [mem_singleton_iff] at hX; subst hX
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at hx
+      rcases hx with rfl | rfl | rfl <;> revert ho <;> decide
+    · simp only [mem_insert_iff] at hu
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at hx
+      rcases hx with rfl | rfl | rfl <;> rcases hu with h | h | ⟨_, h, hl⟩ <;> cases h <;> exact hl
+  exact Run.send h1 hA (fresh _ (by simp)) (fresh _ (by simp)) (fresh _ (by simp)) rfl
+    (compose_eq alice bob 2 1 0 2 2)
+
+/-- The attacker delivers Bob the second message, then the first. -/
+def reorderTrace : List Event :=
+  .delivered bob alice 1 0 0 1 0 :: .delivered bob alice 2 1 0 2 0 :: ordSent
+
+/-- **Without check 6, messages can be shown out of order**: Bob delivers Alice's second message
+    before her first, so what he delivered is not a prefix of what she sent. -/
+theorem reorder_attack :
+    Run receiveNoCheck6 {.spy} reorderTrace ∧
+      sentSeq reorderTrace alice bob = [(1, 0, 0, 1), (2, 1, 0, 2)] ∧
+      deliveredSeq reorderTrace bob alice = [(2, 1, 0, 2), (1, 0, 0, 1)] ∧
+      ¬ deliveredSeq reorderTrace bob alice <+: sentSeq reorderTrace alice bob := by
+  have hB : bob ∉ ({.spy} : Set Agent) := fun h => by cases h
+  have h3 : Run receiveNoCheck6 {.spy} (.delivered bob alice 2 1 0 2 0 :: ordSent) :=
+    Run.recv (contacts := some) (now := 0) (X := ordMsg1) (e := ⟨alice, bob, 2, 1, 0, 2⟩) ordSent_run hB
+      (synth.inj (analz.inj (by simp [ordSent]))) rfl
+  refine ⟨Run.recv (contacts := some) (now := 0) (X := ordMsg0) (e := ⟨alice, bob, 1, 0, 0, 1⟩) h3 hB
+    (synth.inj (analz.inj (by simp [ordSent]))) rfl, rfl, rfl, ?_⟩
+  rw [show deliveredSeq reorderTrace bob alice = [(2, 1, 0, 2), (1, 0, 0, 1)] from rfl,
+    show sentSeq reorderTrace alice bob = [(1, 0, 0, 1), (2, 1, 0, 2)] from rfl]
+  decide
+
+/-- The attacker delivers Bob only the second message. -/
+def dropTrace : List Event := .delivered bob alice 2 1 0 2 0 :: ordSent
+
+/-- **Without check 6, a lost message goes unnoticed**: Bob delivers Alice's second message
+    though her first never arrived. -/
+theorem drop_attack :
+    Run receiveNoCheck6 {.spy} dropTrace ∧
+      deliveredSeq dropTrace bob alice = [(2, 1, 0, 2)] ∧
+      ¬ deliveredSeq dropTrace bob alice <+: sentSeq dropTrace alice bob := by
+  have hB : bob ∉ ({.spy} : Set Agent) := fun h => by cases h
+  refine ⟨Run.recv (contacts := some) (now := 0) (X := ordMsg1) (e := ⟨alice, bob, 2, 1, 0, 2⟩) ordSent_run hB
+    (synth.inj (analz.inj (by simp [ordSent]))) rfl, rfl, ?_⟩
+  rw [show deliveredSeq dropTrace bob alice = [(2, 1, 0, 2)] from rfl,
+    show sentSeq dropTrace alice bob = [(1, 0, 0, 1), (2, 1, 0, 2)] from rfl]
+  decide
+
+/-- The real `Core.receive` refuses Alice's second message first: it is early (check 6), and the
+    client holds it until the first arrives. -/
+example : Core.receive Symbolic bob some (window 0) (nextIn ordSent bob) ordMsg1 = .error (.early 0 1) :=
+  rfl
 
 end LeanChat.Model.Attacks
