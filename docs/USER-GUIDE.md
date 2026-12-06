@@ -67,7 +67,7 @@ Use one profile per identity. Its files:
 | `contacts.json` | your contacts: name, pinned fingerprint and key |
 | `inbox.jsonl` | every message received, in order (it is also the replay protection) |
 | `held.jsonl` | messages that arrived before an earlier one from the same contact |
-| `sent.json` | how many messages you have written to each contact (each message is numbered) |
+| `sent.json` | how many messages you have written to each contact (each message is numbered), and the outbox: messages not yet accepted by the server |
 | `server.json` | the server, your name there, how its TLS key is checked, how far you have read |
 | `lock` | locked while a lean-chat command uses the profile |
 
@@ -128,6 +128,7 @@ SECONDS` to change it). The times are when the sender signed the message, in UTC
 | command | does |
 |---|---|
 | `/who` | show the fingerprints of you and your contact |
+| `/skip` | show the contact's held messages, accepting that the missing ones are lost |
 | `/help` | list the commands |
 | `/quit` | leave (also `/exit`, or end of input: Ctrl-D; on Windows Ctrl-Z then Enter) |
 | `//TEXT` | send a line beginning with `/` |
@@ -170,8 +171,21 @@ message 5 from bob held: message 4 has not arrived yet
 
 It is shown as soon as message 4 arrives, right after it. `inbox` ends with a summary of what is
 still held. If the missing message never arrives (a server can drop messages, or a full mailbox its
-oldest ones), the later ones stay held; a command to accept the gap and show them is planned
-(`docs/PLAN.md`, stage 32). Until then, ask the contact what message 4 said.
+oldest ones), accept the gap:
+
+```bash
+lean-chat skip bob          # in a chat: /skip
+#   skipped message 4 from bob: it never arrived
+#   (then message 5, and any later ones held)
+```
+
+The skip is recorded in your inbox. If message 4 turns up later, it is refused as a replay; ask Bob
+what it said. You can only skip a gap that a later message has shown to exist.
+
+**The outbox.** A message you send is saved, with its number, before it goes to the server, and
+stays in the outbox until the server has it. If the server cannot be reached, `send` says the
+message is kept; the next `send`, `inbox` or `chat` sends it first. A message the server refuses
+outright is dropped from the outbox, with the reason.
 
 Message text is shown as received, except that control characters (which could move the cursor or
 recolour the terminal) are shown as escapes like `\x1b`, and a message's lines are indented, so a
@@ -259,6 +273,7 @@ Exit codes: 0 success; 1 failure, or a rejected message; 2 wrong usage (the usag
 | `send NAME [TEXT…]` | send one message (TEXT, or standard input) |
 | `inbox` | fetch, check and show new messages |
 | `seal NAME [TEXT…] [-o FILE]` · `open FILE` | a message as a file, without a server |
+| `skip NAME` | show NAME's held messages, accepting that the earlier missing ones are lost |
 
 Every command takes `--profile NAME` (`-p`) and `--home DIR`; the online commands take `--server URL`,
 `--server-pin`, `--server-ca` (otherwise those saved by `register`). `lean-chat dev` has developer

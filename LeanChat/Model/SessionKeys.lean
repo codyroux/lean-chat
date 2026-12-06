@@ -132,7 +132,7 @@ theorem key_used_of_crypt (h : Run rcv bad evs) {K : Key} {x : Msg}
     · exact longTerm_used trivial
     · simp [sealed]
     · exact used_mono _ (used_mono _ (ih hc))
-  | recv _ _ _ _ ih => exact used_mono _ (ih (by simpa using hc))
+  | recv _ _ _ _ ih | skip _ _ _ ih => exact used_mono _ (ih (by simpa using hc))
   | oracle _ _ hX ih =>
     rw [spies_says, parts_insert_sign] at hc
     rcases hc with e | hc
@@ -191,7 +191,7 @@ theorem sent_suffix (h : Run rcv bad evs) {A B : Agent} {n q time t : Nat}
     · exact ⟨k, evs, List.suffix_refl _⟩
     · obtain ⟨k, evs₀, hsuf⟩ := ih hs
       exact ⟨k, evs₀, hsuf.trans ((List.suffix_cons _ _).trans (List.suffix_cons _ _))⟩
-  | fake _ _ ih | gen _ _ _ ih | recv _ _ _ _ ih | oracle _ _ _ ih =>
+  | fake _ _ ih | gen _ _ _ ih | recv _ _ _ _ ih | oracle _ _ _ ih | skip _ _ _ ih =>
     simp only [List.mem_cons, reduceCtorEq, false_or] at hs
     obtain ⟨k, evs₀, hsuf⟩ := ih hs
     exact ⟨k, evs₀, hsuf.trans (List.suffix_cons _ _)⟩
@@ -237,10 +237,10 @@ theorem sessKey_secret (h : Run rcv bad evs) {A B : Agent} {n q time t k : Nat} 
     · rintro (hk | ⟨e, -⟩)
       · exact ih hs₂ hk
       · cases e; exact hk' (sess_used_of_says (hs₂.subset (List.mem_cons_self ..)))
-  | recv _ _ _ _ ih =>
+  | recv _ _ _ _ ih | skip _ _ _ ih =>
     rcases List.suffix_cons_iff.mp hs with e | hs
     · cases e
-    · rw [spies_delivered]; exact ih hs
+    · simp only [spies_delivered, spies_skipped]; exact ih hs
   | oracle hr _ hX ih =>
     rcases List.suffix_cons_iff.mp hs with e | hs
     · cases e

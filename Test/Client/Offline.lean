@@ -141,7 +141,7 @@ def stateSuite : Suite := .mk "client-state" do
   checkEq "the same message again: rejected as a replay" d2 (.rejected .replay)
   checkEq "a rejection leaves the state unchanged" st2 st1
   let st := acceptAll b cs {} [w1, w1, w2, w1, w2, text "junk"]
-  checkEq "acceptAll: two deliveries out of six" (st.inbox.map (·.env.text)) ["one", "two"]
+  checkEq "acceptAll: two deliveries out of six" (st.messages.map (·.env.text)) ["one", "two"]
   check "acceptAll: the invariant holds" (decide st.Inv)
   checkEq "the number expected next from Alice" (st.next (fingerprint a.pub)) 2
   -- Out of order: three, then two, then one. Three and two are held; one releases both, in order.
@@ -156,21 +156,46 @@ def stateSuite : Suite := .mk "client-state" do
   let (s3, dC, released) := receiveOne b cs s2 w1
   checkEq "message 1: delivered" (match dC with | .delivered d => d.env.text | _ => "") "one"
   checkEq "then the held messages, in order" (released.map (·.env.text)) ["two", "three"]
-  checkEq "the inbox is in order, nothing held" (s3.inbox.map (·.env.seq), s3.held.length) ([0, 1, 2], 0)
+  checkEq "the inbox is in order, nothing held" (s3.messages.map (·.env.seq), s3.held.length) ([0, 1, 2], 0)
   check "the invariant holds" (decide s3.Inv)
   checkEq "acceptAll, any order: the same inbox"
-    ((acceptAll b cs {} [w3, w2, w3, w1, w1]).inbox.map (·.env.text)) ["one", "two", "three"]
-  -- The sent counters.
+    ((acceptAll b cs {} [w3, w2, w3, w1, w1]).messages.map (·.env.text)) ["one", "two", "three"]
+  -- Skipping (Stage 32): message 1 never arrives; 2 and 3 are held; the skip shows them.
+  let fa := fingerprint a.pub
+  checkEq "nothing held: no gap to skip" ((skip b cs {} fa).map (·.2.1)) none
+  checkEq "a held message but no gap (it is next): no skip" ((State.skipGap s1 cs (fingerprint b.pub)).map (·.2)) none
+  match skip b cs s2 fa with
+  | some (s4, gap, released) =>
+    checkEq "skip: the gap is message 1 (number 0)" gap (0, 1)
+    checkEq "skip: then 2 and 3, in order" (released.map (·.env.text)) ["two", "three"]
+    checkEq "the inbox: the skip, then the messages" (s4.inbox.map (·.covers), s4.next fa) ([[0], [1], [2]], 3)
+    check "the invariant holds after a skip" (decide s4.Inv)
+    checkEq "message 1 arriving now: a replay" (accept b cs s4 w1).2 (.rejected .replay)
+    checkEq "inbox with a skip: JSON-lines roundtrip" (parseInbox (renderInbox s4.inbox) |>.toOption) (some s4.inbox)
+  | none => check "skip with messages held" false
+  -- A gap of several: message 3 alone held, 1 and 2 skipped at once.
+  match skip b cs s1 fa with
+  | some (s5, gap, released) =>
+    checkEq "skip of two: the gap is messages 1 and 2" gap (0, 2)
+    checkEq "skip of two: message 3 shown" (released.map (·.env.text)) ["three"]
+    check "the invariant holds" (decide s5.Inv)
+  | none => check "skip of two" false
+  check "an inbox whose skip does not start at the number expected is refused"
+    (!decide ({ inbox := [.skip "alice" fa 1 3] } : State).Inv)
+  check "an empty skip is refused" (!decide ({ inbox := [.skip "alice" fa 0 0] } : State).Inv)
+  -- The sent counters and the outbox.
   let sst := (({} : State).recordSent (fingerprint b.pub)).recordSent (fingerprint b.pub)
   checkEq "two messages sent to Bob: the next is number 2" (sst.nextSent (fingerprint b.pub)) 2
   checkEq "none sent to Alice" (sst.nextSent (fingerprint a.pub)) 0
+  let ob : List Outgoing := [{ to := fingerprint b.pub, name := "bob", seq := 1, message := "-----BEGIN PGP MESSAGE-----" }]
   -- File formats.
-  checkEq "sent counters: JSON roundtrip" (parseSent (renderSent sst.sent) |>.toOption) (some sst.sent)
+  checkEq "sent counters and outbox: JSON roundtrip" (parseSent (renderSent sst.sent ob) |>.toOption)
+    (some (sst.sent, ob))
   checkEq "held messages: JSON-lines roundtrip" (parseHeld (renderHeld s2.held) |>.toOption) (some s2.held)
   checkEq "inbox: JSON-lines roundtrip" (parseInbox (renderInbox st.inbox) |>.toOption) (some st.inbox)
   checkEq "inbox: multi-byte text roundtrip"
-    (parseInbox (renderInbox [{ sender := "x", env := { (st.inbox.head?.map (·.env)).get! with body := text "héllo ✓ \"q\"\n2" } }])
-      |>.toOption |>.map (·.map (·.env.text))) (some ["héllo ✓ \"q\"\n2"])
+    ((parseInbox (renderInbox [.message { sender := "x", env := { (st.messages.head?.map (·.env)).get! with body := text "héllo ✓ \"q\"\n2" } }])
+      |>.toOption).map fun es => (({ inbox := es } : State).messages.map (·.env.text))) (some ["héllo ✓ \"q\"\n2"])
   let contacts := [contactOf "alice" a, contactOf "bob" b]
   match parseContacts (renderContacts contacts) with
   | .ok cs' =>
@@ -272,6 +297,21 @@ def offlineSuite : Suite := .mk "offline-chat" do
         (out.splitOn "number two").head!.length < (out.splitOn "number three").head!.length) out
     let (c, _, err) ← lc home "bob" Commands.«open» [file "mB.asc"]
     check "message 3 again: a replay" (c == 1 && contains err "replay") err
+    -- Message 4 is lost: Bob opens message 5 (held), then skips message 4 (Stage 32).
+    let (c, _, err) ← lc home "bob" Commands.«skip» ["alice"]
+    check "skip with nothing held: refused" (c == 1 && contains err "no gap to skip") err
+    discard <| lc home "alice" Commands.«seal» ["bob", "number four, lost", "-o", file "mC.asc"]
+    discard <| lc home "alice" Commands.«seal» ["bob", "number five", "-o", file "mD.asc"]
+    let (c, _, err) ← lc home "bob" Commands.«open» [file "mD.asc"]
+    check "message 5: held (message 4 missing)" (c == 0 && contains err "message 4 has not arrived") err
+    let (c, out, err) ← lc home "bob" Commands.«skip» ["alice"]
+    check "skip alice: message 4 skipped, message 5 shown"
+      (c == 0 && contains out "skipped message 4 from alice: it never arrived" && contains out "number five") (out ++ err)
+    let (c, out, err) ← lc home "bob" Commands.«open» [file "mC.asc"]
+    check "the skipped message arriving late: a replay, not shown"
+      (c == 1 && contains err "replay" && !contains out "number four") (out ++ err)
+    let (c, _, err) ← lc home "bob" Commands.«skip» ["nobody"]
+    check "skip an unknown contact: refused" (c == 1 && contains err "no contact named") err
     -- Bob removes Alice: her next message is from an unknown sender.
     discard <| lc home "alice" Commands.«seal» ["bob", "second", "-o", file "m2.asc"]
     let (c, _, _) ← lc home "bob" Commands.contact ["remove", "alice"]
@@ -281,11 +321,12 @@ def offlineSuite : Suite := .mk "offline-chat" do
     -- The profile on disk.
     let p ← Profile.resolve (some home.toString) (some "bob")
     let st ← p.loadState
-    checkEq "bob's inbox on disk" (st.inbox.map (·.env.text)) ["hello Bob", "number two", "number three"]
-    check "bob's inbox is in order, and he expects message 4 from alice"
-      (decide st.Inv && st.next (fingerprint aliceKey) == 3 && st.held.isEmpty)
+    checkEq "bob's inbox on disk" (st.messages.map (·.env.text))
+      ["hello Bob", "number two", "number three", "number five"]
+    check "bob's inbox is in order with the skip, and he expects message 6 from alice"
+      (decide st.Inv && st.next (fingerprint aliceKey) == 5 && st.held.isEmpty && st.inbox.length == 5)
     let pa ← Profile.resolve (some home.toString) (some "alice")
-    checkEq "alice's next number for bob (four sealed)" ((← pa.loadState).nextSent (fingerprint (← bob).pub)) 4
+    checkEq "alice's next number for bob (six sealed)" ((← pa.loadState).nextSent (fingerprint (← bob).pub)) 6
   finally
     IO.FS.removeDirAll home
 
@@ -319,10 +360,10 @@ def faultSuite : Suite := .mk "fault-injection" do
       let st ← p.loadState
       check s!"crash {where_}: the profile loads, consistent" (decide st.Inv)
       let key := (fingerprint a.pub, 1)
-      let inInbox := st.inbox.any (·.key == key)
+      let inInbox := st.messages.any (·.key == key)
       check s!"crash {where_}: the counter is the inbox's"
         (st.next (fingerprint a.pub) == if inInbox then 2 else 1)
-      check s!"crash {where_}: the earlier message is still there" (st.inbox.any (·.env.text == "earlier"))
+      check s!"crash {where_}: the earlier message is still there" (st.messages.any (·.env.text == "earlier"))
       -- Opening it again.
       let again ← p.acceptMessage w
       if inInbox then
@@ -332,7 +373,7 @@ def faultSuite : Suite := .mk "fault-injection" do
           (again.1 matches .delivered _)
       let st' ← p.loadState
       check s!"crash {where_}: in the end the message is in the inbox exactly once"
-        ((st'.inbox.filter (·.key == key)).length == 1)
+        ((st'.messages.filter (·.key == key)).length == 1)
       check s!"crash {where_}: and it is never accepted a third time"
         ((← p.acceptMessage w).1 == .rejected .replay)
       IO.println s!"    crash {where_}: {if inInbox then "in the inbox, its number used" else "nothing saved; delivered when opened again"}"

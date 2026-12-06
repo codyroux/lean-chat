@@ -13,9 +13,9 @@ Each profile lives in `<home>/<profile>/`, where `<home>` is `--home`, else `$LE
 |-----------------|----------------------------------------------------------------------------|
 | `secret.asc`    | the profile's secret key, armored; readable only by its owner              |
 | `contacts.json` | name → pinned lean-chat fingerprint and public key (armored)               |
-| `inbox.jsonl`   | every delivered message, one JSON object per line, in order                |
+| `inbox.jsonl`   | every delivered message, and every gap skipped, one JSON object per line   |
 | `held.jsonl`    | messages that arrived early, waiting for an earlier one (D10)              |
-| `sent.json`     | for each contact, the number the next message to it carries (D8)           |
+| `sent.json`     | the number of the next message to each contact (D8), and the outbox (D11)  |
 | `server.json`   | the server, the name registered there, how far each mailbox has been read  |
 | `lock`          | locked exclusively while a command reads and writes the profile            |
 
@@ -30,8 +30,10 @@ expected from each sender is read from the inbox (`State.next`), so:
 * a file is always either the old or the new version, never partly written; held messages that a
   crash left behind after their delivery are dropped when the profile is loaded.
 
-**Sending** takes the next number for the contact and writes `sent.json` before the message leaves
-(`takeSeq`), so a number is never used twice (D11). Receiving never writes `sent.json` and sending
+**Sending** composes the message with the next number for the contact and writes the number and the
+message (in the outbox) to `sent.json` in one write before it is posted (`queueLocked`); it leaves
+the outbox once the server has it (`unqueueLocked`). So a number is never used twice, and a crash
+between composing and posting loses nothing (D11). `seal` takes its number alone (`takeSeq`). Receiving never writes `sent.json` and sending
 never writes the inbox, so a `chat` session's sender and poller do not overwrite each other.
 
 Loading checks the invariant of `Client.State` (the inbox is in order: from each sender, 0, 1, 2, …)
@@ -92,11 +94,25 @@ def Delivered.fromJson? (j : Lean.Json) : Except String Delivered := do
   let sender ← j.getObjValAs? String "from"
   return { sender, env := { fromFpr, toFpr, msgId, seq, timestamp, body := Bytes.toList text.toUTF8 } }
 
-def renderInbox (inbox : List Delivered) : String :=
-  String.join (inbox.map fun d => d.toJson.compress ++ "\n")
+/-- A message as `Delivered.toJson`; a skip as `{"skip": true, "from", "fromFpr", "first", "upto"}`. -/
+def Entry.toJson : Entry → Lean.Json
+  | .message d => d.toJson
+  | .skip sender f a j => Lean.Json.mkObj [("skip", true), ("from", sender), ("fromFpr", hexOf f),
+      ("first", a), ("upto", j)]
 
-def parseInbox (text : String) : Except String (List Delivered) :=
-  ((text.splitOn "\n").filter (· ≠ "")).mapM fun line => (Lean.Json.parse line).bind Delivered.fromJson?
+def Entry.fromJson? (j : Lean.Json) : Except String Entry := do
+  match j.getObjValAs? Bool "skip" with
+  | .ok true =>
+    let some f := Hex.decode (← j.getObjValAs? String "fromFpr") | throw "inbox: fromFpr is not hex"
+    return .skip (← j.getObjValAs? String "from") (Bytes.toList f) (← j.getObjValAs? Nat "first")
+      (← j.getObjValAs? Nat "upto")
+  | _ => return .message (← Delivered.fromJson? j)
+
+def renderInbox (inbox : List Entry) : String :=
+  String.join (inbox.map fun e => e.toJson.compress ++ "\n")
+
+def parseInbox (text : String) : Except String (List Entry) :=
+  ((text.splitOn "\n").filter (· ≠ "")).mapM fun line => (Lean.Json.parse line).bind Entry.fromJson?
 
 def Held.toJson (h : Held) : Lean.Json :=
   Lean.Json.mkObj [("fromFpr", hexOf h.fromFpr), ("seq", h.seq), ("message", hexOf h.wire)]
@@ -113,15 +129,29 @@ def renderHeld (held : List Held) : String :=
 def parseHeld (text : String) : Except String (List Held) :=
   ((text.splitOn "\n").filter (· ≠ "")).mapM fun line => (Lean.Json.parse line).bind Held.fromJson?
 
-/-- `{"version": 1, "sent": [[fingerprint, next number], ...]}`. -/
-def renderSent (c : Counters) : String :=
-  (Lean.Json.mkObj [("version", 1), ("sent", c.toJson)]).pretty ++ "\n"
+def Outgoing.toJson (o : Outgoing) : Lean.Json :=
+  Lean.Json.mkObj [("to", hexOf o.to), ("name", o.name), ("seq", o.seq), ("message", o.message)]
 
-def parseSent (text : String) : Except String Counters := do
+def Outgoing.fromJson? (j : Lean.Json) : Except String Outgoing := do
+  let some to := Hex.decode (← j.getObjValAs? String "to") | throw "outbox: to is not hex"
+  return { to := Bytes.toList to, name := ← j.getObjValAs? String "name", seq := ← j.getObjValAs? Nat "seq",
+           message := ← j.getObjValAs? String "message" }
+
+/-- `{"version": 1, "sent": [[fingerprint, next number], ...], "outbox": [...]}`: the numbers and the
+    messages not yet accepted by the server, in one file, so that taking a number and keeping the
+    message it went into are one write (D11). -/
+def renderSent (c : Counters) (outbox : List Outgoing) : String :=
+  (Lean.Json.mkObj [("version", 1), ("sent", c.toJson),
+    ("outbox", Lean.Json.arr (outbox.map Outgoing.toJson).toArray)]).pretty ++ "\n"
+
+def parseSent (text : String) : Except String (Counters × List Outgoing) := do
   let j ← Lean.Json.parse text
   let v ← j.getObjValAs? Nat "version"
   if v ≠ 1 then throw s!"unsupported sent-counters version {v}"
-  Counters.fromJson? (← j.getObjVal? "sent")
+  let outbox ← match j.getObjValAs? (Array Lean.Json) "outbox" with
+    | .ok items => items.toList.mapM Outgoing.fromJson?
+    | .error _ => pure []
+  return (← Counters.fromJson? (← j.getObjVal? "sent"), outbox)
 
 /-! ## The profile directory -/
 
@@ -240,10 +270,10 @@ def Profile.loadState (p : Profile) : IO State := do
   let held ← match ← readTextIfExists p.heldPath with
     | some text => orThrowAt p.heldPath (parseHeld text)
     | none => pure []
-  let sent ← match ← readTextIfExists p.sentPath with
+  let (sent, outbox) ← match ← readTextIfExists p.sentPath with
     | some text => orThrowAt p.sentPath (parseSent text)
-    | none => pure {}
-  let st : State := { inbox, held, sent }
+    | none => pure ({}, [])
+  let st : State := { inbox, held, sent, outbox }
   unless decide st.Inv do
     throw (IO.userError s!"{p.dir}: inconsistent profile: the inbox is not in order")
   return st.dropStale
@@ -274,16 +304,51 @@ def Profile.acceptMessage (p : Profile) (w : List UInt8) (crash : Crash := {}) :
   p.withLock do
     p.receiveLocked (← p.loadSecret) (← p.loadContacts) w crash
 
-/-- The number for the next message to `to`, saved as used before it is returned (D11). The caller
-    holds the lock. -/
+/-- Write what sending changes: the counters and the outbox, in one file. -/
+def Profile.saveSent (p : Profile) (st : State) : IO Unit :=
+  writeAtomic p.sentPath (renderSent st.sent st.outbox)
+
+/-- The number for the next message to `to`, saved as used before it is returned (D11). For `seal`,
+    whose message leaves as a file. The caller holds the lock. -/
 def Profile.takeSeqLocked (p : Profile) (to : List UInt8) : IO Nat := do
   let st ← p.loadState
-  writeAtomic p.sentPath (renderSent (st.recordSent to).sent)
+  p.saveSent (st.recordSent to)
   return st.nextSent to
 
 /-- `takeSeqLocked`, holding the profile lock. -/
 def Profile.takeSeq (p : Profile) (to : List UInt8) : IO Nat :=
   p.withLock (p.takeSeqLocked to)
+
+/-- Compose a message to `c` with the next number for it, and save the number as used together with
+    the message, in the outbox (D11), before it is posted. The caller holds the lock. -/
+def Profile.queueLocked (p : Profile) (me : SecretKeyBlock) (c : Contact) (body : List UInt8) :
+    IO Outgoing := do
+  let st ← p.loadState
+  let seq := st.nextSent c.fingerprint
+  let wire ← match ← composeIO me c.key seq body with
+    | .ok w => pure w
+    | .error e => throw (IO.userError s!"cannot seal the message: {e}")
+  let o : Outgoing := { to := c.fingerprint, name := c.name, seq,
+                        message := Armor.encode { kind := .message, data := Bytes.ofList wire } }
+  p.saveSent { st.recordSent c.fingerprint with outbox := st.outbox ++ [o] }
+  return o
+
+/-- Take a message out of the outbox, once the server has it. The caller holds the lock. -/
+def Profile.unqueueLocked (p : Profile) (o : Outgoing) : IO Unit := do
+  let st ← p.loadState
+  p.saveSent { st with outbox := st.outbox.filter (· != o) }
+
+/-- Accept the gap before the lowest held message from `f`, and release what follows it (`Client.skip`),
+    the caller holding the lock: the gap `[first, upto)` and the messages delivered after it, or
+    nothing if no message from `f` is held. -/
+def Profile.skipLocked (p : Profile) (me : SecretKeyBlock) (contacts : List Contact) (f : List UInt8) :
+    IO (Option ((Nat × Nat) × List Delivered)) := do
+  let st ← p.loadState
+  match skip me contacts st f with
+  | some (st', gap, released) =>
+    p.saveReceived st'
+    return some (gap, released)
+  | none => return none
 
 /-- Senders with held messages, by name: the number expected (counting from 1) and how many are held. -/
 def heldReport (contacts : List Contact) (st : State) : List String :=

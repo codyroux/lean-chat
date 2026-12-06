@@ -25,12 +25,17 @@ What is shown:
 Message text goes through `displayLines` (`Client.Display`): no control characters, and every line
 of a message after the first is indented, so a contact cannot forge a line of the session.
 
-Lines beginning with `/` are commands: `/help`, `/who` (the two fingerprints), `/quit` (also `/exit`,
-or the end of input). `//TEXT` sends `/TEXT`.
+Lines beginning with `/` are commands: `/help`, `/who` (the two fingerprints), `/skip` (show the
+contact's held messages, accepting that the missing ones are lost, D10), `/quit` (also `/exit`, or
+the end of input). `//TEXT` sends `/TEXT`.
 
-**The profile lock is held for the whole session.** The polling task is the only writer of the
-profile; the input side reads the keys and contacts only. `inbox` or a second `chat` on the same
-profile is refused while the session runs. Leaving stops the polling task and waits for it to finish
+Sending goes through the outbox (D11): a line is composed and saved, with its number, before it is
+posted, and what the outbox holds from before is posted first (also when the session starts). A line
+the server cannot be reached for stays in the outbox.
+
+**The profile lock is held for the whole session.** Only the input side writes `sent.json`; the
+polling task and `/skip` write the inbox, one at a time (a mutex). `inbox` or a second `chat` on the
+same profile is refused while the session runs. Leaving stops the polling task and waits for it to finish
 its current fetch (saving included) before the lock is released.
 
 The session reads and writes through `ChatIO`, so the tests drive it in process.
@@ -48,6 +53,8 @@ inductive ChatInput where
   | quit
   | help
   | who
+  /-- `/skip`: accept the gap before the contact's held messages. -/
+  | skipGap
   /-- An empty (or blank) line: nothing. -/
   | skip
   | unknown (command : String)
@@ -69,6 +76,7 @@ def parseChatLine (line : String) : ChatInput :=
       | "quit" | "exit" | "q" => .quit
       | "help" | "?" => .help
       | "who" => .who
+      | "skip" => .skipGap
       | cmd => .unknown cmd
     | _ => .send (String.ofList l)
 
@@ -89,11 +97,13 @@ def chatLines (peer : String) (now : Nat) (d : Delivered) : List String :=
 def chatHelp : List String := [
   "Type a line and press Enter to send it.",
   "  /who     the lean-chat fingerprints in this chat",
+  "  /skip    show the contact's held messages, accepting that the missing ones are lost",
   "  /quit    leave (also /exit, or end of input: Ctrl-D; on Windows Ctrl-Z then Enter)",
   "  /help    this help",
   "  //TEXT   send a line that begins with /",
   "Messages are shown only after every check passed: signed by the contact's pinned key,",
-  "encrypted to you, never shown before. A message that fails is reported with '!' and not shown."]
+  "encrypted to you, in the order the contact wrote them. A message that fails is reported with '!'",
+  "and not shown; one that arrives before an earlier one is held until that one arrives."]
 
 /-! ## The session -/
 
@@ -121,14 +131,12 @@ def pollLoop (stop : IO.Ref Bool) (intervalMs : Nat) (poll : IO Unit) (onError :
     let wake := (← IO.monoMsNow) + intervalMs
     while !(← stop.get) && (← IO.monoMsNow) < wake do IO.sleep 20
 
-/-- Seal `text` to `c`, with the next number for `c` (saved as used first; the session holds the
-    lock), and post it; its id on the server. -/
-def sendLine (p : Profile) (srv : Remote.Server) (me : SecretKeyBlock) (c : Contact) (text : String) :
-    IO Nat := do
+/-- Seal `text` to `c` and post it through the outbox (`sendQueued`; the session holds the lock); its
+    id on the server. -/
+def sendLine (p : Profile) (srv : Remote.Server) (me : SecretKeyBlock) (c : Contact) (text : String)
+    (report : Posted → IO Unit) : IO Nat := do
   Commands.checkKeys me c
-  let seq ← p.takeSeqLocked c.fingerprint
-  let armored ← Commands.sealTo me c seq (Bytes.toList (Bytes.ofString text))
-  Remote.post srv (hexOf c.fingerprint) armored
+  sendQueued p srv me c (Bytes.toList (Bytes.ofString text)) report
 
 /-- A chat session with the contact `peer`, until `/quit` or the end of input. Holds the profile lock
     throughout. -/
@@ -144,6 +152,12 @@ def chatSession (p : Profile) (srv : Remote.Server) (peer : String) (io : ChatIO
     let warn (l : String) : IO Unit := printing.atomically (io.err l)
     say [s!"Chat with {peer} ({showFingerprint c.fingerprint}) through {srv.url}.",
          "Type a line and press Enter to send it; /help for commands, /quit to leave."]
+    let posted : Posted → IO Unit
+      | .sent o _ => say [s!"(message {o.seq + 1} to {o.name}, kept from before, sent)"]
+      | .dropped o reason => warn s!"! message {o.seq + 1} to {o.name} dropped from the outbox: {reason}"
+    let stateLock ← Std.Mutex.new ()
+    try flushOutbox p srv posted
+    catch e => warn s!"! messages kept from before not sent yet: {e}"
     let report : Fetched → IO Unit
       | .delivered _ d => do say (chatLines peer (← KeyGen.now) d)
       | .held _ sender expected got =>
@@ -152,7 +166,7 @@ def chatSession (p : Profile) (srv : Remote.Server) (peer : String) (io : ChatIO
     let stop ← IO.mkRef false
     let secs := (intervalMs + 999) / 1000
     let poller ← IO.asTask (prio := .dedicated) <|
-      pollLoop stop intervalMs (discard (receiveHeld p srv report))
+      pollLoop stop intervalMs (stateLock.atomically (discard (receiveHeld p srv report)))
         (fun e => warn s!"! cannot fetch messages: {e} (trying again every {secs} s)")
         (say ["(the server answers again)"])
     try
@@ -166,8 +180,16 @@ def chatSession (p : Profile) (srv : Remote.Server) (peer : String) (io : ChatIO
           say [s!"{peer}: {showFingerprint c.fingerprint}", s!"you: {showFingerprint (fingerprint me.pub)}"]
         | .unknown cmd =>
           warn s!"unknown command /{cmd}: /help lists the commands (start a line with // to send one that begins with /)"
+        | .skipGap =>
+          stateLock.atomically do
+            match ← p.skipLocked me (← p.loadContacts) c.fingerprint with
+            | some ((first, upto), released) =>
+              say [Commands.skipLine peer first upto]
+              let now ← KeyGen.now
+              for d in released do say (chatLines peer now d)
+            | none => warn s!"nothing from {peer} is held, so there is no gap to skip"
         | .send text =>
-          match ← (sendLine p srv me c text).toBaseIO with
+          match ← (sendLine p srv me c text posted).toBaseIO with
           | .ok _ =>
             let now ← KeyGen.now
             say (messageLines s!"[{Time.chatStamp now now}] you:" text)

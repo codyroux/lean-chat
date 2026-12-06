@@ -129,7 +129,7 @@ def armored (w : List UInt8) : String := Armor.encode { kind := .message, data :
 
 /-- The texts in a profile's inbox on disk, in order. -/
 def inboxTexts (home : System.FilePath) (name : String) : IO (List String) := do
-  return (← (← profile home name).loadState).inbox.map (·.env.text)
+  return (← (← profile home name).loadState).messages.map (·.env.text)
 
 /-! ## Against a real server process -/
 
@@ -287,6 +287,33 @@ def evilSuite : Suite := .mk "e2e-evil" do
     check "a reordered page: shown as written (r1, r2, r3), two of them after being held"
       (o.exitCode == 0 && count o.stdout "From" == 3 && pos "in order r1" < pos "in order r2" &&
        pos "in order r2" < pos "in order r3" && count o.stderr "held" == 2) (o.stdout ++ o.stderr)
+    evil.mode.set .honest
+    -- The outbox (Stage 32): a message sent while the server cannot be reached is kept, sent later.
+    let o ← run home "alice" ["send", "bob", "kept for later", "--server", "http://127.0.0.1:1"]
+    check "send with the server unreachable: fails, the message is kept"
+      (o.exitCode == 1 && contains o.stderr "the message is kept") (o.stdout ++ o.stderr)
+    let o ← run home "alice" ["inbox"]
+    check "alice's next inbox sends it" (o.exitCode == 0 && contains o.stdout "kept from before") (o.stdout ++ o.stderr)
+    let o ← run home "alice" ["inbox"]
+    check "and only once" (!contains o.stdout "kept from before") (o.stdout ++ o.stderr)
+    let o ← run home "bob" ["inbox"]
+    check "bob receives it, once" (count o.stdout "kept for later" == 1) (o.stdout ++ o.stderr)
+    -- A message lost by the server: the next ones held, then shown after `skip`.
+    for i in [1:4] do expect s!"alice sends d{i}" (← run home "alice" ["send", "bob", s!"drop test d{i}"])
+    evil.mode.set .dropFirst
+    let o ← run home "bob" ["inbox"]
+    check "the first of three dropped: the other two held, the missing one reported"
+      (o.exitCode == 0 && !contains o.stdout "drop test" && contains o.stderr "2 message(s) from alice held")
+      (o.stdout ++ o.stderr)
+    evil.mode.set .honest
+    let o ← run home "bob" ["skip", "alice"]
+    let pos (s : String) := (o.stdout.splitOn s).head!.length
+    check "skip: the gap reported, then d2 and d3, in order"
+      (o.exitCode == 0 && contains o.stdout "skipped message" && contains o.stdout "it never arrived" &&
+       !contains o.stdout "drop test d1" && pos "drop test d2" < pos "drop test d3" &&
+       contains o.stdout "drop test d3") (o.stdout ++ o.stderr)
+    let o ← run home "bob" ["skip", "alice"]
+    check "skip again: nothing held" (o.exitCode == 1 && contains o.stderr "no gap to skip") (o.stdout ++ o.stderr)
     -- A server that never advances.
     evil.mode.set .stuck
     let o ← run home "bob" ["inbox"] (ms := 30000)
@@ -294,7 +321,8 @@ def evilSuite : Suite := .mk "e2e-evil" do
       (o.exitCode != 124 && !contains o.stdout "From") (o.stdout ++ o.stderr)
     evil.mode.set .honest
     checkEq "bob's inbox on disk: the genuine messages, once each" (← inboxTexts home "bob")
-      ["genuine 1", "tampered in transit", "genuine 2", "genuine 3", "in order r1", "in order r2", "in order r3"]
+      ["genuine 1", "tampered in transit", "genuine 2", "genuine 3", "in order r1", "in order r2", "in order r3",
+       "kept for later", "drop test d2", "drop test d3"]
   finally
     IO.FS.removeDirAll home
     Std.Async.Async.block server.shutdown

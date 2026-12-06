@@ -67,6 +67,12 @@ def suite : Suite := .mk "model-symbolic" do
   checkEq "Alice's next number after the honest trace is accepted"
     (accepted (recv bob some (nextIn honestTrace bob) (sealed bob 2 (chatSig alice
       (encodeEnv ⟨alice, bob, 2, 1, 0, 3⟩))))) (some ⟨alice, bob, 2, 1, 0, 3⟩)
+  -- A skip (Stage 32) moves the number expected forward.
+  let afterSkip := nextIn [.skipped bob alice 1] bob
+  checkEq "after skipping number 0: Alice's number 1 is accepted"
+    (accepted (recv bob some afterSkip (sealed bob 3 (chatSig alice (encodeEnv ⟨alice, bob, 3, 1, 0, 4⟩)))))
+    (some ⟨alice, bob, 3, 1, 0, 4⟩)
+  checkEq "and number 0, arriving late, is refused: check 6" (refusedBy (recv bob some afterSkip msg)) (some 6)
   -- The weakened receivers accept what the real one refuses.
   checkEq "without check 5, the forwarded message is accepted"
     (match Attacks.receiveNoCheck5 Symbolic carol some none' Attacks.fwdMsg with

@@ -90,9 +90,9 @@ theorem text_secret (h : Run rcv bad evs) {A B : Agent} {n q time t : Nat}
     · rintro (ht | ⟨e, -⟩)
       · exact ih hs ht
       · cases e; exact ht' (used_of_sent hs).2
-  | recv _ _ _ _ ih =>
+  | recv _ _ _ _ ih | skip _ _ _ ih =>
     simp only [List.mem_cons, reduceCtorEq, false_or] at hs
-    rw [spies_delivered]; exact ih hs
+    simp only [spies_delivered, spies_skipped]; exact ih hs
   | oracle _ _ hX ih =>
     simp only [List.mem_cons, reduceCtorEq, false_or] at hs
     rw [spies_says, analz_insert_sign]
@@ -157,7 +157,7 @@ theorem chatSig_parts_spies_origin (h : Run rcv bad evs) {a : Agent} {x : Msg}
     rcases hs with ⟨rfl, rfl⟩ | hs
     · exact Or.inl ⟨B', n, q, time, t, rfl, List.mem_cons_of_mem _ (List.mem_cons_self ..)⟩
     · exact origin_mono _ (origin_mono _ (ih (by simpa [chatSig] using hs)))
-  | recv _ _ _ _ ih => exact origin_mono _ (ih (by simpa using hs))
+  | recv _ _ _ _ ih | skip _ _ _ ih => exact origin_mono _ (ih (by simpa using hs))
   | oracle _ _ hX ih =>
     simp [chatSig] at hs
     rcases chatSig_parts_insert_fake hX hs with hs | hx
@@ -198,7 +198,7 @@ theorem delivered_only_to {bad : Set Agent} {evs : List Event} (h : Trace bad ev
     rcases hs with ⟨-, -, -, -, -, rfl⟩ | hs
     · exact absurd (used_of_delivered hd).2 ht'
     · exact ih hs hd
-  | fake _ _ ih | gen _ _ _ ih | oracle _ _ _ ih =>
+  | fake _ _ ih | gen _ _ _ ih | oracle _ _ _ ih | skip _ _ _ ih =>
     simp only [List.mem_cons, reduceCtorEq, false_or] at hs hd
     exact ih hs hd
 

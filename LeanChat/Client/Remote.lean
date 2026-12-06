@@ -89,6 +89,19 @@ def post (srv : Server) (fpr : String) (message : String) : IO Nat := do
   let j ← call srv "POST" s!"/v1/mailbox/{← segment fpr}" 201 (some (Lean.Json.mkObj [("message", message)]))
   field j "id"
 
+/-- What posting a message gave: its id, or the server's refusal (status and reason). -/
+inductive PostResult where
+  | posted (id : Nat)
+  | refused (status : Nat) (reason : String)
+  deriving Repr, DecidableEq
+
+/-- `POST /v1/mailbox/{fpr}`, telling a refusal by the server apart from a failure to reach it (thrown). -/
+def tryPost (srv : Server) (fpr : String) (message : String) : IO PostResult := do
+  let (status, j) ← requestJson srv.http "POST" (srv.url.resolve s!"/v1/mailbox/{← segment fpr}")
+    (some (Lean.Json.mkObj [("message", message)]))
+  if status == 201 then return .posted (← field j "id")
+  return .refused status (toString (refusal status j))
+
 /-- `GET /v1/mailbox/{fpr}?after=…&limit=…`: the messages after id `after`, oldest first. -/
 def fetch (srv : Server) (fpr : String) (after : Nat := 0) (limit : Nat := 50) : IO Page := do
   let j ← call srv "GET" s!"/v1/mailbox/{← segment fpr}?after={after}&limit={limit}" 200

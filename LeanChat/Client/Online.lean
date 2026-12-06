@@ -194,6 +194,54 @@ def receiveNew (p : Profile) (srv : Remote.Server) (report : Fetched → IO Unit
     IO InboxResult :=
   p.withLock (receiveHeld p srv report pageSize)
 
+/-! ## Sending, through the outbox (D11) -/
+
+/-- What happened to a message posted from the outbox. -/
+inductive Posted where
+  | sent (o : Outgoing) (id : Nat)
+  /-- The server refused it (HTTP 4xx): retrying cannot help, so it left the outbox. The recipient
+      will find it missing, and can skip it. -/
+  | dropped (o : Outgoing) (reason : String)
+
+/-- Post one outbox message, and take it out of the outbox if the server took it or refused it. A
+    failure to reach the server, or a server error (5xx), is thrown and leaves it in the outbox. The
+    caller holds the lock. -/
+def postQueued (p : Profile) (srv : Remote.Server) (o : Outgoing) : IO Posted := do
+  match ← Remote.tryPost srv (hexOf o.to) o.message with
+  | .posted id =>
+    p.unqueueLocked o
+    return .sent o id
+  | .refused status reason =>
+    if status < 500 then
+      p.unqueueLocked o
+      return .dropped o reason
+    else throw (IO.userError reason)
+
+/-- Post the outbox, oldest first, until it is empty or the server cannot be reached (thrown, the
+    rest kept for next time). The caller holds the lock. -/
+def flushOutbox (p : Profile) (srv : Remote.Server) (report : Posted → IO Unit) : IO Unit := do
+  for o in (← p.loadState).outbox do
+    report (← postQueued p srv o)
+
+/-- Send `body` to `c`: first what the outbox holds, then the new message, which is composed and
+    saved in the outbox (with its number) before it is posted. Its id on the server. The caller holds
+    the lock. -/
+def sendQueued (p : Profile) (srv : Remote.Server) (me : SecretKeyBlock) (c : Contact) (body : List UInt8)
+    (report : Posted → IO Unit) : IO Nat := do
+  flushOutbox p srv report
+  let o ← p.queueLocked me c body
+  let r ← try postQueued p srv o
+    catch e => throw (IO.userError s!"{e}; the message is kept, and will be sent by the next send, inbox or chat")
+  match r with
+  | .sent _ id => return id
+  | .dropped _ reason => throw (IO.userError s!"not sent: {reason}")
+
+/-- How the outbox's earlier messages are reported by `send` and `inbox`. -/
+def showPosted : Posted → IO Unit
+  | .sent o id => IO.println s!"sent message {o.seq + 1} to '{o.name}', kept from before (message {id} on the server)"
+  | .dropped o reason =>
+    IO.eprintln s!"message {o.seq + 1} to '{o.name}' dropped from the outbox: {reason}"
+
 namespace Commands
 
 /-- A server, and how its TLS key is checked (as given, to be saved by `register`). -/
@@ -317,8 +365,12 @@ def send (args : List String) : IO UInt32 :=
     match o.positional with
     | name :: words =>
       let srv ← resolveServer o p
-      let (c, armored) ← sealFor p name words
-      let id ← Remote.post srv (hexOf c.fingerprint) armored
+      let me ← p.loadSecret
+      let c ← findContact p name
+      let body ← if words.isEmpty then pure (dropFinalNewline (Bytes.toList (← readStdin)))
+        else pure (Bytes.toList (Bytes.ofString (" ".intercalate words)))
+      checkKeys me c
+      let id ← p.withLock (sendQueued p srv me c body showPosted)
       IO.println s!"sent to '{name}' (message {id} on {srv.url})"
       return 0
     | [] => usageError sendUsage
@@ -335,7 +387,9 @@ def inbox (args : List String) : IO UInt32 :=
   command "inbox" inboxUsage args fun o p => do
     unless o.positional.isEmpty do return ← usageError inboxUsage
     let srv ← resolveServer o p
-    let r ← receiveNew p srv showFetched
+    let r ← p.withLock do
+      flushOutbox p srv showPosted
+      receiveHeld p srv showFetched
     if r.delivered == 0 && r.rejected == 0 && r.held == 0 then IO.println "no new messages"
     for l in r.waiting do IO.eprintln l
     if r.rejected > 0 then

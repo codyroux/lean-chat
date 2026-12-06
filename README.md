@@ -4,15 +4,16 @@ An end-to-end-encrypted chat server and client, written in Lean 4. It uses OpenP
 messages over HTTP/HTTPS, and comes with a machine-checked Dolev–Yao proof of confidentiality and authenticity.
 
 Status: all 30 stages of [docs/PLAN.md](docs/PLAN.md) are done. In progress: ordered delivery, a stretch
-goal (stages 31–34, PLAN §10.1); stage 31, numbered messages shown in order, is done.
+goal (stages 31–34, PLAN §10.1); stages 31 (numbered messages shown in order) and 32 (`skip`, the
+outbox) are done.
 
 - **OpenPGP in Lean.** Keys, signatures, encryption and the strict lean-chat message format,
   interoperating with gpg in every direction. C is used only for the primitives (Monocypher, BearSSL),
   which are tested against official vectors and have stated contracts.
 - **Chat.** Offline by exchanging files, or through a relay server over HTTP or HTTPS. Contacts are
   pinned by fingerprint. Messages are numbered: each contact's are shown in the order they were
-  written, and one that has not arrived holds back the later ones until it does. Replay protection
-  survives crashes. There is an interactive chat.
+  written, and one that has not arrived holds back the later ones until it does, or until you skip
+  it. Messages are kept in an outbox until the server has them. Replay protection survives crashes. There is an interactive chat.
 - **A machine-checked security proof.** The client's own protocol code runs in a Dolev–Yao model
   where the attacker controls the network and the server, and also gets honest keys to sign anything
   outside chat. In that model, three things are proved:

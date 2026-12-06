@@ -19,7 +19,9 @@ assumptions that connect the two worlds are in `LeanChat.Trust.Assumptions`.
   - `recv`: an honest user runs **`Concrete.receive`** on any bytes, with its pinned contacts and
     counters giving, for each sender, the number of messages it has delivered from it (`nextOf`:
     what `Client.State.next` reads from the inbox, see `Security.accept_exec`);
-  - `outside`: an honest user's key signs anything, in any context, outside lean-chat (as with gpg).
+  - `outside`: an honest user's key signs anything, in any context, outside lean-chat (as with gpg);
+  - `skip`: an honest user gives up on messages from a sender that never arrived, moving the number
+    it expects forward (what `lean-chat skip` does, see `Security.skip_exec`).
 * A `Concretization` maps the symbolic model's agents, ids and texts to fingerprints and bytes.
   Several symbolic texts may map to the same bytes: two messages saying "hello" are distinct
   messages.
@@ -55,15 +57,21 @@ inductive CEvent where
   | sent (a b : Fpr) (id : List UInt8) (seq : Nat) (time : Nat) (body : List UInt8)
   /-- Honest `b`'s client accepted and displayed a message as from `a`. -/
   | delivered (b a : Fpr) (id : List UInt8) (seq : Nat) (time : Nat) (body : List UInt8)
+  /-- Honest `b` gave up on the messages from `a` numbered below `upto` that never arrived. -/
+  | skipped (b a : Fpr) (upto : Nat)
   deriving DecidableEq
 
-/-- Whether an event is a delivery by `b` of a message from `a`. -/
-def CEvent.isDeliveryFrom (b a : Fpr) : CEvent → Bool
-  | .delivered b' a' _ _ _ _ => decide (b' = b ∧ a' = a)
-  | _ => false
+/-- How an event changes the number `b` expects next from `a` (as `Model.nextStep`). -/
+def CEvent.nextStep (b a : Fpr) (n : Nat) : CEvent → Nat
+  | .delivered b' a' _ _ _ _ => if b' = b ∧ a' = a then n + 1 else n
+  | .skipped b' a' j => if b' = b ∧ a' = a then j else n
+  | _ => n
 
-/-- The number `b` expects next from `a` in the run: how many messages from `a` it has delivered. -/
-def nextOf (evs : List CEvent) (b a : Fpr) : Nat := evs.countP (CEvent.isDeliveryFrom b a)
+/-- The number `b` expects next from `a` in the run: how many messages from `a` it has delivered,
+    from its last skip on. -/
+def nextOf : List CEvent → Fpr → Fpr → Nat
+  | [], _, _ => 0
+  | ev :: evs, b, a => ev.nextStep b a (nextOf evs b a)
 
 /-- The runs of a deployment. -/
 inductive Exec (w : World) : List CEvent → Prop
@@ -87,11 +95,14 @@ inductive Exec (w : World) : List CEvent → Prop
       (BytesN.ofBytes? (Bytes.ofList sk.primarySecret) : Option Crypto.Ed25519.Seed) = some seed →
       OpenPGP.sign seed sigType hashAlgo hashed unhashed data = some sig →
       Exec w (.outside A sig :: evs)
+  | skip {evs : List CEvent} {B A : Fpr} {j : Nat} :
+      Exec w evs → w.honest B → nextOf evs B A < j → Exec w (.skipped B A j :: evs)
 
-/-- The events the theorems are about: `sent` and `delivered`. -/
+/-- The events the theorems are about: `sent`, `delivered` and `skipped`. -/
 def CEvent.obs : CEvent → Option CEvent
   | .sent a b n q time t => some (.sent a b n q time t)
   | .delivered b a n q time t => some (.delivered b a n q time t)
+  | .skipped b a j => some (.skipped b a j)
   | _ => none
 
 /-- The sender and id of a `sent` event. -/
@@ -115,11 +126,12 @@ structure Concretization where
 def Concretization.bad (γ : Concretization) (w : World) : Model.Set Model.Agent :=
   fun a => w.leaked (γ.agent a)
 
-/-- A symbolic `sent` or `delivered` event, on bytes. -/
+/-- A symbolic `sent`, `delivered` or `skipped` event, on bytes. -/
 def Concretization.obs (γ : Concretization) : Model.Event → Option CEvent
   | .sent a b n q time t => some (.sent (γ.agent a) (γ.agent b) (γ.nonce n) q time (γ.text t))
   | .delivered b a n q time t =>
     some (.delivered (γ.agent b) (γ.agent a) (γ.nonce n) q time (γ.text t))
+  | .skipped b a j => some (.skipped (γ.agent b) (γ.agent a) j)
   | _ => none
 
 end LeanChat.Security

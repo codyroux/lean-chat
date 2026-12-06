@@ -141,7 +141,7 @@ def onlineSuite : Suite := .mk "online-chat" do
     check "after losing the cursor: every message rejected, none shown again"
       (c == 1 && !contains out "From alice" && contains err "4 message(s) rejected") (out ++ err)
     let st ← pb.loadState
-    checkEq "bob's inbox on disk: the two messages, once each" (st.inbox.map (·.env.text)) ["hello Bob", "from stdin"]
+    checkEq "bob's inbox on disk: the two messages, once each" (st.messages.map (·.env.text)) ["hello Bob", "from stdin"]
     -- Paging: five messages, two per page.
     for i in [1:6] do discard <| lc home "alice" Commands.send ["bob", s!"page message {i}"]
     let shown ← IO.mkRef ([] : List String)

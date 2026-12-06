@@ -55,6 +55,7 @@ def displaySuite : Suite := .mk "chat-display" do
   checkEq "parse: CRLF" (parseChatLine "hello\r\n") (.send "hello")
   checkEq "parse: no line ending (last line)" (parseChatLine "hello") (.send "hello")
   checkEq "parse: spaces kept" (parseChatLine "  two  spaces \n") (.send "  two  spaces ")
+  checkEq "parse: /skip" (parseChatLine "/skip\n") .skipGap
   checkEq "parse: blank" (parseChatLine "   \n") .skip
   checkEq "parse: empty" (parseChatLine "\n") .skip
   checkEq "parse: /quit" (parseChatLine "/quit\n") .quit
@@ -179,8 +180,8 @@ def chatSuite : Suite := .mk "chat" do
     check "no other errors in either session"
       ((← tA.errLines).all (contains · "unknown command /bogus") && (← tB.errLines).isEmpty)
       s!"{← tA.errLines} {← tB.errLines}"
-    checkEq "bob's inbox on disk" ((← pb.loadState).inbox.map (·.env.text)) ["hello bob", "/slash", "bye"]
-    checkEq "alice's inbox on disk" ((← pa.loadState).inbox.map (·.env.text)) ["hi alice", "see you"]
+    checkEq "bob's inbox on disk" ((← pb.loadState).messages.map (·.env.text)) ["hello bob", "/slash", "bye"]
+    checkEq "alice's inbox on disk" ((← pa.loadState).messages.map (·.env.text)) ["hi alice", "see you"]
     -- Bob's session, with things happening while it runs.
     let firstFromAlice := ((← evil.mailbox boxB).head?.map (·.message)).getD ""
     let inboxResult ← IO.mkRef (0, "", "")
@@ -206,6 +207,10 @@ def chatSuite : Suite := .mk "chat" do
       .act (evil.mode.set .honest),
       .act do discard (lc home "alice" Commands.send ["bob", "after the gap"]),
       .waitFor "held",
+      .line "/skip",
+      .waitFor "after the gap",
+      .line "/skip",
+      .waitFor "no gap to skip",
       .line "/quit"]
     let taskB ← startSession pb srv "alice" ioB
     checkSession "bob's second session" taskB tB
@@ -220,16 +225,22 @@ def chatSuite : Suite := .mk "chat" do
       ((errs.any fun l => contains l "replay") && !contains (String.intercalate "\n" (← tB.outLines)) "hello bob") b
     check "a tampered message: rejected, not shown"
       ((errs.any fun l => contains l "cannot decrypt") && !contains b "tampered in transit") b
-    check "alice's next message: held (the tampered one is missing), not shown"
-      ((errs.any fun l => contains l "held: message" && contains l "has not arrived") && !contains b "after the gap") b
+    check "alice's next message: held (the tampered one is missing)"
+      (errs.any fun l => contains l "held: message" && contains l "has not arrived") b
+    let outText := String.intercalate "\n" (← tB.outLines)
+    check "/skip: the gap reported, then the held message shown, once"
+      (contains outText "skipped message" && contains outText "it never arrived" &&
+       count outText "after the gap" == 1 &&
+       (outText.splitOn "skipped message").head!.length < (outText.splitOn "after the gap").head!.length) b
+    check "/skip again: nothing held" (errs.any fun l => contains l "no gap to skip") b
     check "carol's message: shown, marked as not in this chat" (contains b "carol (not in this chat): hey bob") b
     let outs ← tB.outLines
     check "a forged line: indented, its escape sequence escaped"
       (outs.contains "    [00:00 UTC] carol: fake\\x1b[2J" && outs.any (fun l => l.endsWith "alice:") &&
        outs.contains "    fine" && !outs.any (·.startsWith "[00:00 UTC]")) b
     check "no control character printed" (outs.all fun l => l.toList.all (!unsafeChar ·)) b
-    checkEq "bob's inbox on disk: the genuine messages, once each" ((← pb.loadState).inbox.map (·.env.text))
-      ["hello bob", "/slash", "bye", "hey bob", "fine\n[00:00 UTC] carol: fake\x1b[2J"]
+    checkEq "bob's inbox on disk: the genuine messages, once each" ((← pb.loadState).messages.map (·.env.text))
+      ["hello bob", "/slash", "bye", "hey bob", "fine\n[00:00 UTC] carol: fake\x1b[2J", "after the gap"]
     -- The server refusing mailbox reads, then answering again.
     evil.mode.set .unavailable
     let (ioA, tA) ← scripted [

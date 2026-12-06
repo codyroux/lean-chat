@@ -309,4 +309,29 @@ def «open» (args : List String) : IO UInt32 :=
         return 1
     | _ => usageError openUsage
 
+/-! ## `skip` -/
+
+def skipUsage : String :=
+  "usage: lean-chat skip NAME   (show NAME's held messages, accepting that the earlier ones never arrived)"
+
+/-- How a skip is reported (numbers shown counting from 1). -/
+def skipLine (name : String) (first upto : Nat) : String :=
+  if upto = first + 1 then s!"skipped message {first + 1} from {name}: it never arrived"
+  else s!"skipped messages {first + 1} to {upto} from {name}: they never arrived"
+
+def «skip» (args : List String) : IO UInt32 :=
+  command "skip" skipUsage args fun o p => do
+    let [name] := o.positional | usageError skipUsage
+    let c ← findContact p name
+    let r ← p.withLock do
+      p.skipLocked (← p.loadSecret) (← p.loadContacts) c.fingerprint
+    match r with
+    | some ((first, upto), released) =>
+      IO.println (skipLine name first upto)
+      for d in released do showDelivered d
+      return 0
+    | none =>
+      IO.eprintln s!"lean-chat skip: nothing from {name} is held, so there is no gap to skip"
+      return 1
+
 end LeanChat.Client.Commands

@@ -48,8 +48,8 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S29 Authenticity & no-replay | ✅ done | `Model.Authenticity`, for `Trace`, with the `oracle` rule: `authenticity` (a message delivered as from honest `A` was sent by `A` to that recipient with the same id, time and body), `no_replay` (§6.3's form) from the stronger `deliveries_le_one` (an id from a sender is delivered at most once, by check 6), and `injective_agreement`. `seenIn` is now built from `isDeliveryOf`, the predicate the count uses. `Model.Attacks.replay_attack`: without check 6 a message is delivered twice. Standard axioms only. |
 | S30 Assumption consolidation, concrete corollaries, release | ✅ done | **M5.** `Security.Execution`: deployments (`World`) and runs of the concrete code on bytes (`Exec`), no assumption. `Trust.Assumptions`: `Environment.{keyBinding, localSecrecy, rngFresh, signatureDomain, localStateIntegrity}`, `DolevYao.DolevYaoSound` (every concrete run has a `Model.Trace` with the same `sent`/`delivered` events), bundled as `Assumptions`. `Security`: the symbolic theorems restated; concrete `authenticity`, `delivered_only_to`, `confidentiality` under `Assumptions`; concrete `no_replay`/`deliveries_le_one` with no assumption; `accept_exec` (`Client.accept` is `Exec`'s `recv` step, under `localStateIntegrity`). `trust-report` lists every Prop-valued assumption and, for each theorem of `LeanChat.Security`, the assumptions it takes and its axioms; a test checks `ASSUMPTIONS.md` names them all. `docs/SECURITY_PROOF.md`. |
 | S31 Sequence numbers in the protocol and the client | ✅ done | Stretch goal: ordered delivery (§10.1). Envelope v2 with `seq`; check 6 compares it with the number expected (`replay` below, `early` above); `receive` = `authenticate` (1–5) then `inOrder` (6). The client counts what it received from its inbox (no seen-set), holds early messages and releases them in order, and saves its sent counters before a message leaves. Proved: the inbox holds each sender's messages 0, 1, …, k−1 in order; every S25–S30 theorem re-proved with numbered events, no-replay now from the counter (`delivered_seq_lt`). `open` holds and releases offline; an evil server that reorders a page: shown as written |
-| S32 Skips and the outbox | ⏳ next | §10.1 |
-| S33 The ordering theorem (symbolic) | planned | §10.1 |
+| S32 Skips and the outbox | ✅ done | §10.1. `lean-chat skip NAME` and `/skip`: the gap before a contact's lowest held message is recorded in the inbox (an entry of its own) and the held messages shown. The outbox: a message is composed and saved with its number (one write, `sent.json`) before it is posted; `send`, `inbox` and `chat` post what it holds first; a message the server refuses (4xx) is dropped and reported. The model and `Exec` gain a `skip` rule; `skip_exec`: `Client.State.skipGap` is that step. Proved: the inbox's entries from each sender cover 0, 1, …, k−1, each once, in order. Evil-server `dropFirst` mode |
+| S33 The ordering theorem (symbolic) | ⏳ next | §10.1 |
 | S34 Ordering on bytes, and release | planned | §10.1 |
 
 ---
@@ -1299,6 +1299,37 @@ no new rule, and the client theorems already cover it.
   rule. `Client.skip` is proved to be that step.
 - *Demo:* an evil server drops message 1 of 3; `inbox` shows "message 1 is missing, 1 held";
   `skip` delivers message 2 with the gap shown. A crash between composing and posting loses nothing.
+
+- *As built:*
+  - **The inbox is a list of entries**: a message, or a skip (`Entry.skip sender fpr first upto`).
+    The number expected from a sender is one past its last entry. The invariant is now that each
+    entry starts at the number expected and covers at least one number. `inbox_in_order` states the
+    result: the entries from each sender cover 0, 1, …, k−1, each once, in order (`Entry.covers`), so
+    every number is a message delivered or a gap the user accepted. `Inv.nodup` gives no replay.
+  - **Skips** (`Client.skip`, `State.skipGap`): the gap from the number expected to the lowest held
+    number, then `release`. Only a reported gap can be skipped: with nothing held there is nothing to
+    skip, so a skip never jumps past numbers no message has shown to exist. A skipped message
+    arriving later is a replay. `lean-chat skip NAME` (offline, so it is with `open` in
+    `Client.Commands`), and `/skip` in `chat`, where the poller and `/skip` write the inbox under one
+    mutex.
+  - **The outbox** lives in `sent.json` with the counters, so taking a number and keeping the message
+    it went into are one atomic write (`queueLocked`). The message is posted, then removed
+    (`unqueueLocked`). `Remote.tryPost` tells a refusal (an HTTP status) from a failure to reach the
+    server (thrown). A refusal in 4xx drops the message with a report, since retrying cannot help and
+    it would block the outbox. A failure or a 5xx keeps it. `send`, `inbox` and `chat` (at start and
+    before each line) post the outbox first. A message posted whose removal is lost to a crash is
+    posted again and refused by the recipient as a replay. `seal` takes its number without the outbox:
+    its message leaves as a file.
+  - **The model**: event `skipped b a j` and rule `skip` (honest `B`, `nextIn evs B A < j`).
+    `nextIn` is now a step function (a delivery adds one, a skip sets `j`), so `delivered_seq_lt`
+    gained a case, and every induction over runs a branch. **On bytes**: `CEvent.skipped`, `Exec.skip`,
+    `nextOf` likewise; `skipped` events are observed, so `DolevYaoSound` now also matches them.
+    `skip_exec`: from `localStateIntegrity`, `skipGap` is an `Exec.skip` step and the integrity
+    holds after it. `accept_exec` carries over.
+  - **Tests**: skips in the pure state (one and two numbers, a late message after a skip is a
+    replay, malformed skips refused), `skip` offline and in `chat`, the outbox and skip end to end
+    against the evil server (`dropFirst`; the server unreachable for `send`, then `inbox` posting the
+    kept message once), the model's `skip` in `model-symbolic`.
 
 **S33 · The ordering theorem (symbolic)**
 - `Model.Ordering`. `sentSeq evs A B`: what `A` sent to `B`, oldest first. `deliveredSeq evs B A`:

@@ -96,7 +96,7 @@ theorem Exec.sent_honest (h : Exec w evs) {A B : Fpr} {n : List UInt8} {q time :
     rcases hs with ⟨rfl, -⟩ | hs
     · exact hA
     · exact ih hs
-  | net _ ih | recv _ _ _ _ _ ih | outside _ _ _ _ _ ih =>
+  | net _ ih | recv _ _ _ _ _ ih | outside _ _ _ _ _ ih | skip _ _ _ ih =>
     simp only [List.mem_cons, reduceCtorEq, false_or] at hs
     exact ih hs
 
@@ -180,29 +180,36 @@ theorem confidentiality (asm : Assumptions w evs) (h : Exec w evs) :
 
 /-! ## No replay, without assumptions -/
 
-theorem nextOf_cons (ev : CEvent) (b a : Fpr) :
-    nextOf (ev :: evs) b a = nextOf evs b a + if ev.isDeliveryFrom b a then 1 else 0 := by
-  unfold nextOf; rw [List.countP_cons]
+theorem nextOf_cons (ev : CEvent) (b a : Fpr) : nextOf (ev :: evs) b a = ev.nextStep b a (nextOf evs b a) :=
+  rfl
 
-/-- **Each delivery carries the number of earlier deliveries from its sender** (check 6 of the
-    concrete code, with `Exec`'s counters). -/
+/-- **Each delivery carries a number below the one expected now** (check 6 of the concrete code, with
+    `Exec`'s counters; deliveries move the counter on by one, skips only forward). -/
 theorem Exec.delivered_seq_lt (h : Exec w evs) {B A : Fpr} {n : List UInt8} {q time : Nat}
     {t : List UInt8} (hd : CEvent.delivered B A n q time t ∈ evs) : q < nextOf evs B A := by
   induction h with
   | nil => cases hd
   | @recv evs B' skB next x e _ _ _ hnext hrecv ih =>
     have hseq : e.seq = next e.fromFpr := Core.receive_in_order (S := Concrete.scheme) hrecv
-    rw [nextOf_cons]
     simp only [List.mem_cons, CEvent.delivered.injEq] at hd
     rcases hd with ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ | hd
-    · simp [CEvent.isDeliveryFrom, hseq, hnext]
-    · exact Nat.lt_of_lt_of_le (ih hd) (Nat.le_add_right _ _)
+    · simp [nextOf, CEvent.nextStep, hseq, hnext]
+    · have := ih hd
+      simp only [nextOf, CEvent.nextStep]
+      split <;> omega
+  | @skip evs B' A' j _ _ hj ih =>
+    simp only [List.mem_cons, reduceCtorEq, false_or] at hd
+    have := ih hd
+    simp only [nextOf, CEvent.nextStep]
+    split
+    · rename_i hb; obtain ⟨rfl, rfl⟩ := hb; omega
+    · omega
   | send _ _ _ _ _ ih =>
     simp only [List.mem_cons, reduceCtorEq, false_or] at hd
-    simpa [nextOf_cons, CEvent.isDeliveryFrom] using ih hd
+    simpa [nextOf, CEvent.nextStep] using ih hd
   | net _ ih | outside _ _ _ _ _ ih =>
     simp only [List.mem_cons, reduceCtorEq, false_or] at hd
-    simpa [nextOf_cons, CEvent.isDeliveryFrom] using ih hd
+    simpa [nextOf, CEvent.nextStep] using ih hd
 
 /-- **An honest client delivers message number `q` from a sender at most once**, whatever its id,
     time and body: check 6 of the concrete code, with counters read from what was delivered. -/
@@ -230,7 +237,7 @@ theorem deliveries_le_one (h : Exec w evs) (B A : Fpr) (q : Nat) :
         | _ => simp [CEvent.isDeliveryOf] at hev
       simp [h0, CEvent.isDeliveryOf]
     · simpa [hp] using ih
-  | send _ _ _ _ _ ih | net _ ih | outside _ _ _ _ _ ih =>
+  | send _ _ _ _ _ ih | net _ ih | outside _ _ _ _ _ ih | skip _ _ _ ih =>
     simpa [List.countP_cons, CEvent.isDeliveryOf] using ih
 
 /-- **No replay** (concrete): no delivery event occurs twice. -/
@@ -242,11 +249,12 @@ theorem no_replay (h : Exec w evs) {B A : Fpr} {n : List UInt8} {q time : Nat} {
   subst hev
   simp [CEvent.isDeliveryOf]
 
-/-! ## The client is the `recv` step -/
+/-! ## The client is the `recv` and `skip` steps -/
 
 /-- **`Client.accept` is the `recv` step of `Exec`**: a message the client delivers, from a state
     whose counters are the run's (`localStateIntegrity`: the inbox records what this user
-    delivered), extends the run by a `recv`, and the new state's counters are again the run's. -/
+    delivered and skipped), extends the run by a `recv`, and the new state's counters are again the
+    run's. -/
 theorem accept_exec (h : Exec w evs) {B : Fpr} {skB : OpenPGP.SecretKeyBlock}
     {contacts : List Client.Contact} {st : Client.State} {x : List UInt8} {d : Client.Delivered}
     (hB : w.honest B) (hsk : w.secretKey B = some skB) (hc : Client.pinned contacts = w.contacts B)
@@ -258,9 +266,27 @@ theorem accept_exec (h : Exec w evs) {B : Fpr} {skB : OpenPGP.SecretKeyBlock}
         (Client.accept skB contacts st x).1 := by
   obtain ⟨hrecv, hin⟩ := Client.accept_delivered hacc
   rw [hc] at hrecv
+  have hseq : d.env.seq = st.next d.env.fromFpr := Core.receive_in_order (S := Concrete.scheme) hrecv
   refine ⟨Exec.recv h hB hsk hint hrecv, fun a => ?_⟩
-  simp only [Client.State.next, hin, Client.countFrom_append, Client.countFrom_singleton, nextOf_cons,
-    CEvent.isDeliveryFrom, true_and, decide_eq_true_eq]
-  rw [← Client.State.next, hint a]
+  simp only [Client.State.next, hin, Client.nextAfter_append, Client.Entry.fromFpr, Client.Entry.next,
+    nextOf_cons, CEvent.nextStep, true_and]
+  have ha := hint a
+  simp only [Client.State.next] at ha hseq
+  split <;> simp_all
+
+/-- **`Client.State.skipGap` is the `skip` step of `Exec`**: a gap the client's user accepts, from a
+    state whose counters are the run's, extends the run by a `skip` to the lowest held number, and
+    the new state's counters are again the run's. -/
+theorem skip_exec (h : Exec w evs) {B : Fpr} {contacts : List Client.Contact} {st st' : Client.State}
+    {f : Fpr} {a j : Nat} (hB : w.honest B) (hint : Environment.localStateIntegrity evs B st)
+    (hs : st.skipGap contacts f = some (st', a, j)) :
+    Exec w (.skipped B f j :: evs) ∧ Environment.localStateIntegrity (.skipped B f j :: evs) B st' := by
+  obtain ⟨rfl, hlt, hin, -⟩ := Client.skipGap_eq_some hs
+  refine ⟨Exec.skip h hB (by rw [← hint f]; exact hlt), fun a' => ?_⟩
+  simp only [Client.State.next, hin, Client.nextAfter_append, Client.Entry.fromFpr, Client.Entry.next,
+    nextOf_cons, CEvent.nextStep, true_and]
+  have ha := hint a'
+  simp only [Client.State.next] at ha
+  split <;> simp_all
 
 end LeanChat.Security

@@ -20,7 +20,8 @@ need.
 
 **About cryptography** (`DolevYao`):
 * `DolevYaoSound`: every run of the concrete code has a symbolic counterpart: a `Model.Trace`, with
-  the attacker holding exactly the leaked keys, whose `sent` and `delivered` events are the run's.
+  the attacker holding exactly the leaked keys, whose `sent`, `delivered` and `skipped` events are
+  the run's.
   It cannot be proved in Lean: it is justified by the security of Ed25519 (EUF-CMA), of ECDH
   Cv25519 with AES key wrap, and of SEIPDv1 with a strict MDC check (as authenticated encryption),
   with fresh unpredictable randomness for session keys, and by computational-soundness results for
@@ -64,8 +65,8 @@ namespace DolevYao
 
 /-- **DolevYaoSound**: every run of the concrete code, in a deployment where pinned keys are genuine,
     honest keys are not leaked and stay out of chat elsewhere, has a symbolic counterpart: a
-    `Model.Trace` in which the attacker has exactly the leaked keys, with the same `sent` and
-    `delivered` events, in the same order. -/
+    `Model.Trace` in which the attacker has exactly the leaked keys, with the same `sent`,
+    `delivered` and `skipped` events, in the same order. -/
 def DolevYaoSound : Prop :=
   ∀ (w : World) (evs : List CEvent),
     Environment.keyBinding w → Environment.localSecrecy w → Environment.signatureDomain evs →

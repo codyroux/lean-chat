@@ -11,6 +11,7 @@ cannot. Every other request goes to the real handler. It lives under `Test/`, so
 * `tamper`: change a byte in the middle of each message it serves.
 * `duplicate`: serve each message twice in the same page.
 * `reorder`: serve each page last message first.
+* `dropFirst`: leave out the first message of each page (and move the cursor past it): it is lost.
 * `ignoreCursor`: serve the mailbox from the start, whatever `after` the client sends.
 * `stuck`: serve the mailbox from the start and never advance `next`.
 * `unavailable`: refuse every mailbox read (503), as a server that is down would.
@@ -26,6 +27,7 @@ inductive Mode where
   | tamper
   | duplicate
   | reorder
+  | dropFirst
   | ignoreCursor
   | stuck
   | unavailable
@@ -62,6 +64,7 @@ def evilFetch (mode : Mode) (st : State) (box : String) (params : List (String Ã
     page ms (nextOf ms)
   | .duplicate => page (honest.flatMap fun m => [m, m]) (nextOf honest)
   | .reorder => page honest.reverse (nextOf honest)
+  | .dropFirst => page (honest.drop 1) (nextOf honest)
   | .ignoreCursor => page (all.take limit) (nextOf (all.take limit))
   | .stuck => page (all.take limit) after
   | .unavailable => failure 503 "unavailable"

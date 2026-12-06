@@ -52,31 +52,36 @@ theorem authenticity (h : Trace bad evs) {A B : Agent} {n q time t : Nat}
   | send _ _ _ _ _ _ ih =>
     simp only [List.mem_cons, reduceCtorEq, false_or] at hd
     exact List.mem_cons_of_mem _ (List.mem_cons_of_mem _ (ih hd))
-  | fake _ _ ih | gen _ _ _ ih | oracle _ _ _ ih =>
+  | fake _ _ ih | gen _ _ _ ih | oracle _ _ _ ih | skip _ _ _ ih =>
     simp only [List.mem_cons, reduceCtorEq, false_or] at hd
     exact List.mem_cons_of_mem _ (ih hd)
 
 /-! ## No replay -/
 
-/-- **Each delivery carries the number of earlier deliveries from its sender** (check 6), so its
-    number is below the count: `B` has delivered more messages from `A` since. -/
+/-- **Each delivery carries a number below the one expected now**: check 6 gives it the expected
+    number, deliveries move that on by one, and skips only forward. -/
 theorem delivered_seq_lt (h : Trace bad evs) {B A : Agent} {n q time t : Nat}
     (hd : Event.delivered B A n q time t ∈ evs) : q < nextIn evs B A := by
   induction h with
   | nil => cases hd
   | @recv evs B' contacts X e hr _ hX hrcv ih =>
     obtain ⟨-, -, -, hseq⟩ := receive_eq_ok.mp hrcv
-    rw [nextIn_cons]
     simp only [List.mem_cons, Event.delivered.injEq] at hd
     rcases hd with ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ | hd
-    · simp [isDeliveryFrom, hseq]
-    · exact Nat.lt_of_lt_of_le (ih hd) (Nat.le_add_right _ _)
-  | send _ _ _ _ _ _ ih =>
+    · simp [nextIn, nextStep, hseq]
+    · have := ih hd
+      simp only [nextIn, nextStep]
+      split <;> omega
+  | @skip evs B' A' j hr _ hj ih =>
     simp only [List.mem_cons, reduceCtorEq, false_or] at hd
-    simpa [nextIn_cons, isDeliveryFrom] using ih hd
-  | fake _ _ ih | gen _ _ _ ih | oracle _ _ _ ih =>
+    have := ih hd
+    simp only [nextIn, nextStep]
+    split
+    · rename_i hb; obtain ⟨rfl, rfl⟩ := hb; omega
+    · omega
+  | send _ _ _ _ _ _ ih | fake _ _ ih | gen _ _ _ ih | oracle _ _ _ ih =>
     simp only [List.mem_cons, reduceCtorEq, false_or] at hd
-    simpa [nextIn_cons, isDeliveryFrom] using ih hd
+    simpa [nextIn, nextStep] using ih hd
 
 /-- **`B` delivers message number `q` from `A` at most once**, whatever its id, time and body:
     check 6. -/
@@ -104,7 +109,7 @@ theorem deliveries_le_one (h : Trace bad evs) (B A : Agent) (q : Nat) :
         | _ => simp [isDeliveryOf] at hev
       simp [h0, isDeliveryOf]
     · simpa [hp] using ih
-  | send _ _ _ _ _ _ ih | fake _ _ ih | gen _ _ _ ih | oracle _ _ _ ih =>
+  | send _ _ _ _ _ _ ih | fake _ _ ih | gen _ _ _ ih | oracle _ _ _ ih | skip _ _ _ ih =>
     simpa [List.countP_cons, isDeliveryOf] using ih
 
 /-- **No replay** (§6.3): no delivery event occurs twice. -/

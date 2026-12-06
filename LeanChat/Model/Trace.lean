@@ -15,6 +15,8 @@ Events:
   `b`: the user's intent.
 * `delivered b a n q time t`: honest `b`'s client accepted and displayed it as from `a`.
 * `gen x`: the attacker invented a fresh nonce, text or session key.
+* `skipped b a j`: honest `b`'s user gave up on the messages from `a` numbered below `j` that have
+  not arrived (D10): `b` now expects number `j` from `a`.
 
 Rules (`Run`):
 * `fake`: the attacker sends anything it can build from what it has extracted.
@@ -26,6 +28,8 @@ Rules (`Run`):
   delivered from each sender, D9).
 * `oracle`: honest `A` signs anything the attacker asks for, in any context but chat (`tag (other j)`):
   the keys are used outside lean-chat too.
+* `skip`: honest `B` moves the number it expects from `A` forward (Stage 32), past messages that
+  never arrived.
 
 `Run` takes the receive function as a parameter so that the attack demos (`Model.Attacks`) can run a
 weakened copy under the same rules; `Trace` is `Run` with `Core.receive Symbolic`, the client's code.
@@ -43,6 +47,7 @@ inductive Event where
   | sent (a b : Agent) (id seq time t : Nat)
   | delivered (b a : Agent) (id seq time t : Nat)
   | gen (x : Msg)
+  | skipped (b a : Agent) (upto : Nat)
   deriving DecidableEq, Inhabited
 
 def Event.toString : Event → String
@@ -50,6 +55,7 @@ def Event.toString : Event → String
   | .sent a b n q time t => s!"sent ({a}) ({b}) id {n}, seq {q}, time {time}, text {t}"
   | .delivered b a n q time t => s!"delivered ({b}) ({a}) id {n}, seq {q}, time {time}, text {t}"
   | .gen x => s!"gen {x}"
+  | .skipped b a j => s!"skipped ({b}) ({a}) up to {j}"
 
 instance : ToString Event := ⟨Event.toString⟩
 instance : Repr Event := ⟨fun ev _ => ev.toString⟩
@@ -79,6 +85,7 @@ def used : List Event → Set Msg
   | .sent _ _ n _ _ t :: evs => insert (.nonce n) (insert (.text t) (used evs))
   | .delivered _ _ n _ _ t :: evs => insert (.nonce n) (insert (.text t) (used evs))
   | .gen x :: evs => parts {x} ∪ used evs
+  | .skipped .. :: evs => used evs
 
 /-- What the attacker may invent: an id, a body or a session key. -/
 def Msg.Inventable : Msg → Prop
@@ -95,10 +102,18 @@ def isDeliveryOf (b a : Agent) (q : Nat) : Event → Bool
   | .delivered b' a' _ q' _ _ => decide (b' = b ∧ a' = a ∧ q' = q)
   | _ => false
 
+/-- How an event changes the number `b` expects next from `a`: a delivery from `a` moves it on by
+    one, a skip sets it. -/
+def nextStep (b a : Agent) (n : Nat) : Event → Nat
+  | .delivered b' a' _ _ _ _ => if b' = b ∧ a' = a then n + 1 else n
+  | .skipped b' a' j => if b' = b ∧ a' = a then j else n
+  | _ => n
+
 /-- The number `b` expects next from `a`, read from the trace: how many messages from `a` it has
-    delivered. -/
-def nextIn (evs : List Event) (b a : Agent) : Nat :=
-  evs.countP (isDeliveryFrom b a)
+    delivered, from the last skip on. -/
+def nextIn : List Event → Agent → Agent → Nat
+  | [], _, _ => 0
+  | ev :: evs, b, a => nextStep b a (nextIn evs b a) ev
 
 /-- A receive function, as `Core.receive Symbolic` is: our key, contacts, counters, message. -/
 abbrev Receiver := Agent → (Agent → Option Agent) → (Agent → Nat) → Msg → Except Rejection Env
@@ -122,6 +137,8 @@ inductive Run (rcv : Receiver) (bad : Set Agent) : List Event → Prop
   | oracle {evs : List Event} {A : Agent} {j : Nat} {X : Msg} :
       Run rcv bad evs → A ∉ bad → X ∈ synth (analz (spies bad evs)) →
       Run rcv bad (.says A .spy (.sign A ⦃.tag (.other j), X⦄) :: evs)
+  | skip {evs : List Event} {B A : Agent} {j : Nat} :
+      Run rcv bad evs → B ∉ bad → nextIn evs B A < j → Run rcv bad (.skipped B A j :: evs)
 
 /-- The runs of lean-chat: clients receive with `Core.receive`, the client's own code. -/
 abbrev Trace (bad : Set Agent) : List Event → Prop := Run (Core.receive Symbolic) bad
@@ -158,6 +175,7 @@ theorem used_mono (ev : Event) : used evs ⊆ used (ev :: evs) := by
   cases ev with
   | says | gen => exact subset_union_right _ _
   | sent | delivered => exact Subset.trans (subset_insert _ _) (subset_insert _ _)
+  | skipped => exact Subset.refl _
 
 /-- What the attacker sees, it sees in something used: fresh values are unseen. -/
 theorem parts_spies_subset_used : parts (spies bad evs) ⊆ used evs := by
@@ -174,7 +192,7 @@ theorem parts_spies_subset_used : parts (spies bad evs) ⊆ used evs := by
       simp only [spies, used]
       rw [parts_insert]
       exact union_mono (Subset.refl _) ih
-    | sent | delivered =>
+    | sent | delivered | skipped =>
       exact Subset.trans ih (used_mono _)
 
 theorem not_mem_parts_spies_of_fresh {x : Msg} (h : x ∉ used evs) : x ∉ parts (spies bad evs) :=
@@ -186,8 +204,11 @@ theorem not_mem_analz_spies_of_fresh {x : Msg} (h : x ∉ used evs) : x ∉ anal
 @[simp] theorem nextIn_nil (b a : Agent) : nextIn [] b a = 0 := rfl
 
 theorem nextIn_cons (ev : Event) (b a : Agent) :
-    nextIn (ev :: evs) b a = nextIn evs b a + if isDeliveryFrom b a ev then 1 else 0 := by
-  unfold nextIn; rw [List.countP_cons]
+    nextIn (ev :: evs) b a = nextStep b a (nextIn evs b a) ev := rfl
+
+@[simp] theorem used_skipped (b a : Agent) (j : Nat) : used (.skipped b a j :: evs) = used evs := rfl
+@[simp] theorem spies_skipped (b a : Agent) (j : Nat) :
+    spies bad (.skipped b a j :: evs) = spies bad evs := rfl
 
 /-! ## Non-vacuity -/
 

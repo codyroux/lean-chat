@@ -107,11 +107,12 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
   generation; `LeanChat.Client.Keygen` — the `lean-chat keygen` command.
 * `LeanChat.OpenPGP.KeyCheck` — whether a key may be used for chat at a given time (self-signatures,
   expiration).
-* `LeanChat.Client.State` — the profile's state (inbox, held messages, sent counters), `accept`,
-  holding early messages and releasing them in order (with the proofs that the inbox holds each
-  sender's messages in order without gaps, and that nothing is delivered twice);
+* `LeanChat.Client.State` — the profile's state (inbox of messages and skips, held messages, sent
+  counters, outbox), `accept`, holding early messages and releasing them in order, `skip` (with the
+  proofs that the inbox covers each sender's numbers in order without gaps, and that nothing is
+  delivered twice);
   `LeanChat.Client.Store` — the profile directory: atomic writes, the lock; `LeanChat.Client.Commands` — `whoami`, `export-key`,
-  `contact`, `seal`, `open`, and `keygen` for profiles.
+  `contact`, `seal`, `open`, `skip`, and `keygen` for profiles.
 * `LeanChat.OpenPGP.KeyFile` — keys and fingerprints as files and text (shared by client and server).
 * `LeanChat.Server.Api` — the server's API as a pure function, its changes as events (with mailbox and
   log lemmas); `LeanChat.Server.Store` — the log of events (`--data`), replayed and compacted on start;
