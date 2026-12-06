@@ -6,7 +6,7 @@ The protocol core at the symbolic instance (Stage 25), run: the same `Core.compo
 `Core.receive` as the client, on Dolev–Yao terms.
 
 `model-symbolic`: an honest message is accepted as composed; each attack of the S14 suite, built
-as a term, is rejected by the check that `docs/PLAN.md` §2.2 assigns to it; the two weakened
+as a term, is rejected by the check that `docs/PLAN.md` §2.2 assigns to it; the three weakened
 receivers of `Model.Attacks` accept the attack messages the real one refuses; the honest trace
 prints in the notation of the papers.
 -/
@@ -71,6 +71,11 @@ def suite : Suite := .mk "model-symbolic" do
   checkEq "without check 3, the signature made outside chat is accepted"
     (match Attacks.receiveNoCheck3 Symbolic bob some none' Attacks.ccMsg with
      | .ok e => some e | .error _ => none) (some Attacks.ccEnv)
+  let seen1 := seenIn [.delivered bob alice 1 0 1] bob
+  checkEq "without check 6, a delivered message is accepted again"
+    (accepted (Attacks.receiveNoCheck6 bob some seen1 Attacks.rpMsg)) (some env)
+  checkEq "the real receive refuses it: check 6"
+    (refusedBy (recv bob some seen1 Attacks.rpMsg)) (some 6)
   -- The honest trace, printed.
   let shown := toString honestTrace
   check "the honest trace prints in paper notation"

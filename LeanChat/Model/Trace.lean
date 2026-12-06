@@ -84,11 +84,14 @@ def Msg.Inventable : Msg → Prop
   | .nonce _ | .text _ | .key (.sess _) => True
   | _ => False
 
+/-- Whether an event is `b`'s delivery of id `n` from `a`. -/
+def isDeliveryOf (b a : Agent) (n : Nat) : Event → Bool
+  | .delivered b' a' n' _ _ => decide (b' = b ∧ a' = a ∧ n' = n)
+  | _ => false
+
 /-- `b`'s seen-set, read from the trace: whether `b` has delivered id `n` from `a`. -/
 def seenIn (evs : List Event) (b a : Agent) (n : Nat) : Bool :=
-  evs.any fun
-    | .delivered b' a' n' _ _ => decide (b' = b ∧ a' = a ∧ n' = n)
-    | _ => false
+  evs.any (isDeliveryOf b a n)
 
 /-- A receive function, as `Core.receive Symbolic` is: our key, contacts, seen-set, message. -/
 abbrev Receiver := Agent → (Agent → Option Agent) → (Agent → Nat → Bool) → Msg → Except Rejection Env
@@ -181,12 +184,12 @@ theorem seenIn_eq_true {b a : Agent} {n : Nat} :
   · rintro ⟨ev, hm, h⟩
     cases ev with
     | delivered b' a' n' time t =>
-      simp only [decide_eq_true_eq] at h
+      simp only [isDeliveryOf, decide_eq_true_eq] at h
       obtain ⟨rfl, rfl, rfl⟩ := h
       exact ⟨time, t, hm⟩
     | _ => cases h
   · rintro ⟨time, t, hm⟩
-    exact ⟨_, hm, by simp⟩
+    exact ⟨_, hm, by simp [isDeliveryOf]⟩
 
 /-! ## Non-vacuity -/
 

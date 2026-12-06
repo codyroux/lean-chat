@@ -1,9 +1,9 @@
 import LeanChat.Model.Trace
 
 /-!
-# Why checks 3 and 5 are there (Stage 25)
+# Why checks 3, 5 and 6 are there (Stages 25 and 29)
 
-Two attacks, each an explicit trace under the rules of `Model.Run`, against a copy of
+Three attacks, each an explicit trace under the rules of `Model.Run`, against a copy of
 `Core.receive` with one check removed. Each shows that the check is needed, and that the model is
 strong enough to find the attack. The real `Core.receive` rejects the attack message, with the
 reason of the missing check.
@@ -14,6 +14,10 @@ reason of the missing check.
 * **Cross-context replay** (without check 3, the chat tag): the attacker invents an id and a body,
   and has Alice sign the envelope outside chat (the `oracle` rule: a signature with another tag).
   It seals that signature to Bob, who accepts a message Alice never sent.
+* **Replay** (without check 6, the seen-set; Stage 29): the attacker sends Bob Alice's message
+  again, and Bob delivers it twice.
+
+The first two break `authenticity` (`Model.Authenticity`), the third `no_replay`.
 -/
 
 namespace LeanChat.Model.Attacks
@@ -164,5 +168,38 @@ theorem cross_context_attack :
 /-- The real `Core.receive` refuses the replayed signature at check 3. -/
 example : Core.receive Symbolic bob some (fun _ _ => false) ccMsg =
     .error (.notForChat "not signed for lean-chat") := rfl
+
+/-! ## Replay -/
+
+/-- `Core.receive` with a seen-set that is always empty: check 6 never refuses. -/
+def receiveNoCheck6 : Receiver := fun me contacts _ X =>
+  Core.receive Symbolic me contacts (fun _ _ => false) X
+
+/-- Alice's message to Bob: id 1, time 0, body 1, session key 1. -/
+def rpMsg : Msg := sealed bob 1 (chatSig alice (encodeEnv ⟨alice, bob, 1, 0, 1⟩))
+
+def rpTrace : List Event :=
+  [.delivered bob alice 1 0 1, .delivered bob alice 1 0 1,
+   .says alice bob rpMsg, .sent alice bob 1 0 1]
+
+/-- **Without check 6, a message is delivered twice**: the attacker sends Bob Alice's message again. -/
+theorem replay_attack :
+    Run receiveNoCheck6 {.spy} rpTrace ∧
+      (rpTrace.filter (· = .delivered bob alice 1 0 1)).length = 2 := by
+  have hA : alice ∉ ({.spy} : Set Agent) := fun h => by cases h
+  have hB : bob ∉ ({.spy} : Set Agent) := fun h => by cases h
+  have h1 : Run receiveNoCheck6 {.spy} [.says alice bob rpMsg, .sent alice bob 1 0 1] :=
+    Run.send Run.nil hA (by rintro ⟨_, h, _⟩; cases h) (by rintro ⟨_, h, hl⟩; cases h; exact hl)
+      (by rintro ⟨_, h, _⟩; cases h) (compose_eq alice bob 1 0 1 1)
+  have h2 : Run receiveNoCheck6 {.spy}
+      [.delivered bob alice 1 0 1, .says alice bob rpMsg, .sent alice bob 1 0 1] :=
+    Run.recv (contacts := some) (e := ⟨alice, bob, 1, 0, 1⟩) h1 hB
+      (synth.inj (analz.inj (mem_insert _ _))) rfl
+  exact ⟨Run.recv (contacts := some) (e := ⟨alice, bob, 1, 0, 1⟩) h2 hB
+    (synth.inj (analz.inj (mem_insert _ _))) rfl, by decide⟩
+
+/-- The real `Core.receive` refuses the second copy at check 6. -/
+example : Core.receive Symbolic bob some (seenIn [.delivered bob alice 1 0 1] bob) rpMsg =
+    .error .replay := rfl
 
 end LeanChat.Model.Attacks

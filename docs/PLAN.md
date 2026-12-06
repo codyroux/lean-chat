@@ -45,7 +45,8 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S26 Long-term key secrecy & regularity | ✅ done | `Model.KeySecrecy`, for runs with any receive function: no long-term key enters the traffic (`longTerm_parts_spies`), so an agent's private keys are seen, or learned, exactly when it is compromised (`priEK_parts_spies`, `priSK_analz_spies`, …); a chat signature by an honest agent anywhere in the traffic signs an envelope that agent sent as is (`chatSig_parts_spies`, `chatSig_encodeEnv_parts_spies`), and `oracle` signatures are never chat signatures; `sent_says`, `sent_honest`, `delivered_honest`; freshness: what an event contains is used from then on, so an id or a body belongs to at most one `sent` event (`sent_unique_nonce`, `sent_unique_text`). Standard axioms only |
 | S27 Session-key secrecy | ✅ done | `Model.SessionKeys`, for runs with any receive function: the session key of a message sent to an honest recipient is never learned (`sessKey_secret`, `sent_sessKey_secret`); to a compromised one it is (`sessKey_analz_of_bad`). Single-message lemmas (`analz_insert_sealed`, `analz_insert_sealed_open`, `analz_send_key`) and two invariants (`key_used_of_crypt`: no ciphertext under an unused key; `analz_insert_fresh`) compute each rule's effect on `analz` exactly, so Paulson's `analz_image_freshK` is not needed. `sent_suffix`: a `sent` event lies just below its message. Standard axioms only. |
 | S28 Confidentiality theorem | ✅ done | `Model.Confidentiality`: `confidentiality` — when an agent sends body `t` to an honest `B`, the attacker never learns `text t` (`text_secret`, for runs with any receive function) and no client but `B`'s delivers it (`delivered_only_to`, for `Trace`: check 5 plus `chatSig_parts_spies_origin`, every chat signature in the traffic is on an envelope its signer sent or on something the attacker can build). Sharpness: `text_analz_of_bad`. Standard axioms only; the `Assumptions` hypothesis of §6.3 comes with S30's concrete statements. |
-| S29 Authenticity & no-replay | next | |
+| S29 Authenticity & no-replay | ✅ done | `Model.Authenticity`, for `Trace`, with the `oracle` rule: `authenticity` (a message delivered as from honest `A` was sent by `A` to that recipient with the same id, time and body), `no_replay` (§6.3's form) from the stronger `deliveries_le_one` (an id from a sender is delivered at most once, by check 6), and `injective_agreement`. `seenIn` is now built from `isDeliveryOf`, the predicate the count uses. `Model.Attacks.replay_attack`: without check 6 a message is delivered twice. Standard axioms only. |
+| S30 Assumption consolidation, concrete corollaries, release | next | |
 
 ---
 
@@ -997,6 +998,28 @@ commands that show progress.
 - `no_replay`: from the seen-set check (check 6) and the definition of `seenIn`.
 - Both theorems hold with the `oracle` rule in the model.
 - *Check:* `#print axioms` clean for all three.
+- *As built:*
+  - In `Model.Authenticity`, for `Trace` (they are about the client's checks). As with S28, there
+    is no `Assumptions` hypothesis yet (S30).
+  - `authenticity`: `delivered B A n time t ∈ evs → A ∉ bad → sent A B n time t ∈ evs`. The
+    agreement covers sender, recipient, id, time and body.
+    - Checks 2–4 make the opened signature `A`'s chat signature on the envelope.
+    - The attacker lacks `A`'s signing key, so the signature was already in the traffic
+      (`fake_parts_sign`).
+    - Then S26's `chatSig_encodeEnv_parts_spies` gives `A`'s `send` of exactly that envelope, and
+      check 5 makes its recipient `B`.
+  - `no_replay` is §6.3's form: a `delivered` event occurs at most once. It follows from the
+    stronger `deliveries_le_one`: `B` delivers id `n` from `A` at most once, whatever the time and
+    body. That is counted with `isDeliveryOf`, now also the predicate `seenIn` is built from, so
+    check 6 refuses exactly what is counted.
+    - The injectivity comes from check 6 alone. S26's `sent_unique_nonce` turned out not to be
+      needed.
+  - `injective_agreement` combines the two: a delivery as from an honest agent matches its send
+    and is the only delivery of that id from that agent.
+  - **A third attack**, `replay_attack` in `Model.Attacks`: with a receiver whose seen-set is always
+    empty, the attacker resends Alice's message and Bob delivers it twice. Each of checks 3, 5
+    and 6 now has a trace showing what goes wrong without it. The `model-symbolic` suite gained
+    the matching two checks (18 in all).
 
 **S30 · Assumption consolidation, concrete corollaries, release**
 - Finalize `Trust/Assumptions.lean`. State `DolevYaoSound` precisely over executions of the concrete Core.

@@ -63,6 +63,7 @@ import LeanChat.Model.Attacks
 import LeanChat.Model.KeySecrecy
 import LeanChat.Model.SessionKeys
 import LeanChat.Model.Confidentiality
+import LeanChat.Model.Authenticity
 
 /-!
 # LeanChat
@@ -124,11 +125,13 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
   — how the operators combine, ciphertexts under `analz`, and the `fake` lemmas (Stage 24).
 * `LeanChat.Model.Symbolic` — the protocol core's `Scheme` on symbolic terms, and what
   `Core.compose` and `Core.receive` do there; `LeanChat.Model.Trace` — events and the trace rules,
-  running `Core.compose`/`Core.receive` (Stage 25); `LeanChat.Model.Attacks` — forwarding and
-  cross-context replay, as traces, against copies of `Core.receive` without checks 5 and 3.
+  running `Core.compose`/`Core.receive` (Stage 25); `LeanChat.Model.Attacks` — forwarding,
+  cross-context replay and replay, as traces, against copies of `Core.receive` without checks 5, 3
+  and 6.
 * `LeanChat.Model.KeySecrecy` — honest private keys never seen, chat signatures by honest agents
   only from `send`, regularity of events, freshness (Stage 26); `LeanChat.Model.SessionKeys` — the
   session key of a message to an honest recipient is never learned (Stage 27).
 * `LeanChat.Model.Confidentiality` — `confidentiality`: a message to an honest recipient is read by
-  no one else, and delivered by no other client (Stage 28).
+  no one else, and delivered by no other client (Stage 28); `LeanChat.Model.Authenticity` —
+  `authenticity`, `no_replay`, `injective_agreement` (Stage 29).
 -/
