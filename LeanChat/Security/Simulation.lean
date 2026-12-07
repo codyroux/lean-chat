@@ -110,7 +110,7 @@ theorem trace_abstract (hrd : DolevYao.ReadDerivable w) (hrr : DolevYao.Rotation
     rw [abstract_skipped]
     exact .skip (ih (signatureDomain_tail sd)) (not_badAgents ls hB)
       (by rw [nextIn_abstract]; exact hlt)
-  | rotate _ hA _ _ _ _ ih =>
+  | rotate _ hA _ _ _ _ _ ih =>
     rw [abstract_rotate]
     exact .rotate (ih (signatureDomain_tail (signatureDomain_tail sd))) (not_badAgents ls hA)
   | @adopt evs B A A' kA skA' m r hx hB hpin hsk' hne hv ih =>

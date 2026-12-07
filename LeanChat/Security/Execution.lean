@@ -23,8 +23,9 @@ assumptions that connect the two worlds are in `LeanChat.Trust.Assumptions`.
   - `outside`: an honest user's key signs anything, in any context, outside lean-chat (as with gpg);
   - `skip`: an honest user gives up on messages from a sender that never arrived, moving the number
     it expects forward (what `lean-chat skip` does, see `Security.skip_exec`);
-  - `rotate`: an honest user's key names its successor, another key of the deployment, in a
-    rotation notice (`rotateTo`), whose bytes go on the wire (Stage 44, `docs/PLAN.md` §10.4);
+  - `rotate`: an honest user's key names its successor, another key of the deployment that the same
+    person owns (Stage 45), in a rotation notice (`rotateTo`), whose bytes go on the wire (Stage 44,
+    `docs/PLAN.md` §10.4);
   - `adopt`: an honest user's client moves its pin of a key to the successor a rotation notice
     names, the notice verifying under the pinned key (`verifyRotation`);
   - `unpin`: an honest user's client stops using a pin: a revocation recorded, a suspension (D23),
@@ -55,8 +56,11 @@ structure World where
   honest : Fpr → Prop
   /-- The users whose secret keys the attacker has. -/
   leaked : Fpr → Prop
-  /-- What each user has pinned. -/
+  /-- What each user has pinned out of band. -/
   contacts : Fpr → Contacts
+  /-- Whose each key is: the person holding it (Stage 45). A person may have several keys over
+      time, one after another by rotation. -/
+  owner : Fpr → Nat
 
 /-- What happens in a run, on bytes. -/
 inductive CEvent where
@@ -157,7 +161,7 @@ inductive Exec (w : World) : List CEvent → Prop
       Exec w evs → w.honest B → nextOf evs B A < j → Exec w (.skipped B A j :: evs)
   | rotate {evs : List CEvent} {A A' : Fpr} {skA skA' : SecretKeyBlock} {time : Nat} {m : SignedMessage} :
       Exec w evs → w.honest A → w.secretKey A = some skA → w.secretKey A' = some skA' → A' ≠ A →
-      skA.rotateTo skA'.pub time = .ok m →
+      w.owner A' = w.owner A → skA.rotateTo skA'.pub time = .ok m →
       Exec w (.wire m.serialize :: .rotated A A' :: evs)
   | adopt {evs : List CEvent} {B A A' : Fpr} {kA : KeyBlock} {skA' : SecretKeyBlock} {m : SignedMessage}
       {r : Rotation} :

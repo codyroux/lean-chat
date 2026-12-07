@@ -61,7 +61,7 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S42 Rotation and revocation in the client and server | ✅ done | §10.4. Contacts with a status; `lean-chat revoke`, `rotate`, `contact import`; the server stores and serves revocations and notices; gpg interop rows |
 | S43 Rotation in the model | ✅ done | §10.4. A rotation tag and events; `rotation_authentic`: a rotation adopted from an honest key was made by it |
 | S44 Pins in the run | ✅ done | §10.4. `Exec` with pins that change; no delivery from a key after its revocation or rotation is recorded (no assumption); the bridge extended |
-| S45 Persons | ⏳ planned | §10.4. Keys have owners; pins obtained by rotation from unleaked keys belong to the contact's owner; authenticity per person. Docs |
+| S45 Persons | ✅ done | §10.4. Keys have owners; pins obtained by rotation from unleaked keys belong to the contact's owner; authenticity per person. Docs |
 
 ---
 
@@ -1214,7 +1214,7 @@ lake exe lean-chat --profile bob   chat alice          # interactive
   than that cutoff. Needs a clock-monotonicity assumption and time in the model. (S31's counters
   replace the seen-set with one number per contact, which bounds the state without using time.) **Done as S35–S36 (§10.2).**
 - Multi-device support: a seen-set synchronized between devices, or per-device subkeys.
-- Key rotation and revocation, and a theorem about accepting only non-revoked keys. **Planned as
+- Key rotation and revocation, and a theorem about accepting only non-revoked keys. **Done as
   S41–S45 (§10.4).**
 - Proving more of `DolevYaoSound`'s simulation half for the concrete Scheme (functional correctness
   of `open ∘ seal` from the primitive contracts). **Done as S37–S40 (§10.3).**
@@ -1783,6 +1783,19 @@ old key vouches for the new one. Two theorems:
   pinned for, as long as no key it was rotated from was leaked. Authenticity per person: a message
   delivered as from a contact was sent by one of that person's keys.
 - Docs: SECURITY_PROOF, ASSUMPTIONS, PROTOCOL_MODEL, the user guide.
+- *As built:* with these details.
+  - **Owners are numbers** (`World.owner : Fpr → Nat`): only equality of owners matters.
+  - **`pins_owned` is stated at every point of the run** (every suffix `l` of `evs`), because the
+    delivery a theorem is about happened at some earlier point. Its hypothesis is that no key the
+    client adopted a rotation from was leaked; it rests on the concrete `rotation_authentic`
+    (Stage 43's theorem carried to bytes through the observations of Stage 44) and on
+    `Exec.rotated_owner`.
+  - **"Belongs to someone pinned out of band"**: the conclusion is that each pin's owner is the
+    owner of some out-of-band pin of the same client, not of a particular contact name: `Exec` does
+    not model names. With one out-of-band pin per person, that is the person.
+  - **`authenticity_person`** combines `authenticity`, `Exec.delivered_pinned` and `pins_owned`.
+  - **`signatureDomain`** now also excludes the rotation tag from signatures made outside
+    lean-chat; no proof used its content, which justifies `ReadDerivable` and `RotationDerivable`.
 
 **Risks.**
 - S44 changes `Exec`, as S32 did: every concrete proof is touched. The bridge of Stages 37–40 gets

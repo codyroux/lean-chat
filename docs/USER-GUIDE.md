@@ -144,6 +144,10 @@ you already have. Without a server, import the file they give you:
 lean-chat contact import notice.asc   # a rotation notice, a revocation certificate, or a revoked key
 ```
 
+What this gives you, proved: you compare a contact's fingerprint once; after that, every key your
+client moves them to by rotation is theirs, as long as the keys they rotated from were never
+compromised, and nothing is accepted from a key they gave up.
+
 `contact list` shows how each key was pinned, and which are no longer used. A message from a key that
 was revoked or rotated away is refused with the reason. **If a key a contact rotated from is later
 revoked as compromised** (or without a reason), lean-chat stops using the key it rotated to as well:

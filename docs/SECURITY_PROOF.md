@@ -190,6 +190,15 @@ from the real one:
 - **Authenticity** (`Security.authenticity`, under `Assumptions`). If honest Bob's client delivers
   a message as from honest Alice, with id, number, time and body, then Alice's client sent exactly
   that to Bob.
+- **Rotation is authentic, and pins stay with their people** (Stages 43–45, under `Assumptions`).
+  - `Security.rotation_authentic`: if Bob's client moved Alice's contact to a new key because of a
+    rotation notice, and the key it moved from is not compromised, Alice's key made that notice.
+  - `Security.pins_owned`: as long as no key Bob's client adopted a rotation from is compromised,
+    every key Bob has pinned, at any point, belongs to someone he pinned out of band. Honest users
+    rotate only to keys they own (`Exec.rotated_owner`).
+  - `Security.authenticity_person`: a message Bob's client delivers as from Alice was sent by that
+    key, and that key belongs to someone Bob pinned out of band. Bob checks a fingerprint once, and
+    the guarantee follows his contact's rotations.
 - **Delivered only to the recipient** (`Security.delivered_only_to`, under `Assumptions`). A message
   an honest user sent, identified by sender and id, is delivered as such only by its recipient,
   with its number, time and body.
@@ -224,10 +233,10 @@ register, with justifications, is [ASSUMPTIONS.md](ASSUMPTIONS.md). In short:
 
 | Assumption | In words |
 |---|---|
-| `keyBinding` | The key you pinned for a contact is really theirs. You checked the fingerprint with them out of band. |
+| `keyBinding` | The key you pinned for a contact out of band is really theirs. You checked the fingerprint with them. Keys pinned later by rotation need no such check (Stage 45). |
 | `localSecrecy` | Honest users' secret-key files are not read by the attacker. |
 | `rngFresh` | Message ids from the OS random generator do not repeat. |
-| `signatureDomain` | Honest keys never make chat-tagged signatures outside lean-chat. |
+| `signatureDomain` | Honest keys never make chat- or rotation-tagged signatures outside lean-chat. |
 | `localStateIntegrity` | A client's inbox is never rolled back, and a key receives in one profile only. |
 | `sendStateIntegrity` | A client's sent counters are never rolled back, and a key sends from one profile only. |
 | `wellFormedKeys` | Honest keys are as `lean-chat keygen` makes them (one encryption subkey). Used only to prove the replay case of `ReadDerivable`. |
@@ -275,6 +284,11 @@ register"). It covers:
   probability", and it covers neither side channels (timing, power) nor bugs in the C libraries.
 - **Pinning must be done right.** If you accept a key without checking its fingerprint with the
   contact (`keyBinding` fails), the server can impersonate the contact.
+- **A rotation is only as good as the key that made it.** If a contact's key was already
+  compromised when the client adopted a rotation from it, the attacker could have named its own
+  key; the theorems then say nothing about that contact (`pins_owned` assumes the keys rotated from
+  were not leaked). A revocation for compromise of such a key makes the client stop using the keys
+  rotated from it (D23), and asks for a new fingerprint check.
 - **One device per key.** Using a key from two profiles, or restoring an old backup of a profile,
   breaks `localStateIntegrity` or `sendStateIntegrity`. A message could then be delivered again, or
   two messages could carry the same number.

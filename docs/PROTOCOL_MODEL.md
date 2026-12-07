@@ -567,7 +567,8 @@ structure World where
   named : ∀ f sk, secretKey f = some sk → Concrete.fingerprint sk.pub = f
   honest : Fpr → Prop                          -- runs lean-chat as intended
   leaked : Fpr → Prop                          -- the attacker has the secret key
-  contacts : Fpr → Contacts                    -- what each user pinned: List (Fpr × KeyBlock)
+  contacts : Fpr → Contacts                    -- what each user pinned out of band: List (Fpr × KeyBlock)
+  owner : Fpr → Nat                            -- whose each key is (Stage 45)
 
 inductive CEvent where
   | wire (x : List UInt8)
@@ -604,7 +605,7 @@ inductive Exec (w : World) : List CEvent → Prop
       Exec w (.outside A sig :: evs)
   | skip : Exec w evs → w.honest B → nextOf evs B A < j → Exec w (.skipped B A j :: evs)
   | rotate : Exec w evs → w.honest A → w.secretKey A = some skA → w.secretKey A' = some skA' →
-      A' ≠ A → skA.rotateTo skA'.pub time = .ok m →
+      A' ≠ A → w.owner A' = w.owner A → skA.rotateTo skA'.pub time = .ok m →
       Exec w (.wire m.serialize :: .rotated A A' :: evs)
   | adopt : Exec w evs → w.honest B → (pinsOf w evs B).lookup A = some kA →
       w.secretKey A' = some skA' → A' ≠ A → verifyRotation kA skA'.pub m = .ok r →
@@ -1195,6 +1196,32 @@ justification is:
 
 From it, `DolevYaoSound` is proved (§7.14), and so are its cases that need no cryptography.
 Clocks are not an assumption of any theorem.
+
+### 7.12a Pins and persons (`LeanChat.Security`, Stages 44–45)
+
+```lean
+-- no assumption
+theorem Exec.pins_genuine (kb : Environment.keyBinding w) (h : Exec w evs)
+    (hm : (f, k) ∈ pinsOf w evs b) : ∃ sk, w.secretKey f = some sk ∧ sk.pub = k
+theorem Exec.delivered_pinned (h : Exec w evs)
+    (hs : CEvent.delivered B A n q time t now :: l <:+ evs) : ((pinsOf w l B).lookup A).isSome
+theorem no_delivery_after_unpin (h : Exec w (later ++ ev :: evs))
+    (hev : ev = CEvent.unpinned B A ∨ ∃ A', ev = CEvent.adopted B A A' ∧ A' ≠ A)
+    (hre : ∀ A₀, CEvent.adopted B A₀ A ∉ later) : CEvent.delivered B A n q time t now ∉ later
+theorem Exec.rotated_owner (h : Exec w evs) (hr : CEvent.rotated A A' ∈ evs) :
+    w.owner A' = w.owner A
+
+-- under the assumptions
+theorem rotation_authentic (asm : Assumptions w evs) (h : Exec w evs)
+    (hd : CEvent.adopted B A A' ∈ evs) (hA : ¬ w.leaked A) : CEvent.rotated A A' ∈ evs
+theorem pins_owned (asm : Assumptions w evs) (h : Exec w evs)
+    (hnl : ∀ A A', CEvent.adopted b A A' ∈ evs → ¬ w.leaked A) (hl : l <:+ evs) :
+    PinsOwned w l b   -- every pin's key has the owner of an out-of-band pin
+theorem authenticity_person (asm : Assumptions w evs) (h : Exec w evs)
+    (hd : CEvent.delivered B A n q time t now ∈ evs) (hA : w.honest A)
+    (hnl : ∀ a a', CEvent.adopted B a a' ∈ evs → ¬ w.leaked a) :
+    CEvent.sent A B n q time t ∈ evs ∧ ∃ f₀ k₀, (f₀, k₀) ∈ w.contacts B ∧ w.owner A = w.owner f₀
+```
 
 ### 7.13 The concrete theorems (`LeanChat.Security`, Stages 30–36)
 

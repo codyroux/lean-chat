@@ -339,6 +339,11 @@ recipient's key, as what `Core.compose Symbolic` produces) and `receive_read` (w
 Underneath: `decryptPackets_eq` and `decryptWithKey_encryptParts` (decryption also gives the session
 key), `Concrete.unsealBytes_eq` and `unsealParts_sealSigned`, `fprDecode_fprCode`.
 
+Stage 45 (`Security.lean`): `Exec.rotated_owner` (no assumption), `obs_eq_adopted`,
+`rotation_authentic` (concrete), `Exec.pins_owned_of`, `pins_owned`, `authenticity_person`. `World`
+gained `owner`, the `rotate` step the premise `owner A' = owner A`, and `signatureDomain` the
+rotation tag. The `simulation-pins` suite checks ownership of pins on its run (10 checks).
+
 Stage 44 (`Security/Execution.lean`, `Security.lean`, the bridge): `Exec` with `pinsOf`, and the
 steps `rotate`, `adopt`, `unpin`; `Exec.pins_genuine`, `receive_pinned`, `Exec.delivered_pinned`,
 `pinsOf_lookup_none`, `pinsOf_lookup_removed`, `no_delivery_after_unpin` (no assumption); every

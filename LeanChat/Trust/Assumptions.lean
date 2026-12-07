@@ -13,7 +13,8 @@ need.
   lean-chat fingerprint out of band (D7); this relies on SHA-256 second-preimage resistance.
 * `localSecrecy`: honest users' secret keys are not leaked (OS file permissions).
 * `rngFresh`: the ids honest clients generate do not repeat (16 bytes from the OS CSPRNG).
-* `signatureDomain`: an honest user's key never makes a chat-tagged signature outside lean-chat.
+* `signatureDomain`: an honest user's key never makes a signature with a lean-chat tag (chat, or
+  rotation) outside lean-chat.
 * `localStateIntegrity`: an honest client's state records every message it delivered, so the
   number it expects from each sender is the run's: the inbox is never rolled back or deleted, and
   a key is used from one profile only.
@@ -62,9 +63,10 @@ def localSecrecy (w : World) : Prop :=
 def rngFresh (evs : List CEvent) : Prop :=
   (evs.filterMap CEvent.sentId).Nodup
 
-/-- **signatureDomain**: signatures made outside lean-chat never carry the lean-chat tag. -/
+/-- **signatureDomain**: signatures made outside lean-chat never carry a lean-chat tag: neither the
+    chat tag nor (Stage 45) the rotation tag. -/
 def signatureDomain (evs : List CEvent) : Prop :=
-  ∀ a sig, CEvent.outside a sig ∈ evs → sig.hasChatTag = false
+  ∀ a sig, CEvent.outside a sig ∈ evs → sig.hasChatTag = false ∧ sig.hasRotationTag = false
 
 /-- **localStateIntegrity**: `b`'s client state records every message `b` delivered in the run, so
     the number it expects from each sender is the run's: its inbox is never rolled back or deleted,

@@ -163,7 +163,8 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
   `LeanChat.Model.Rotation` — `rotation_authentic`: a rotation an honest client adopted from an
   honest key was made by it (Stage 43).
 * `LeanChat.Security.Execution` — deployments and runs of the concrete code on bytes (no assumption),
-  with pins that change as clients adopt rotations and unpin keys (`pinsOf`, Stage 44);
+  with pins that change as clients adopt rotations and unpin keys (`pinsOf`, Stage 44), and keys'
+  owners (Stage 45);
   `LeanChat.Trust.Assumptions` — the environment assumptions and `ReadDerivable`, bundled as
   `Assumptions`; `LeanChat.Security` — **the security theorems** (read first): the symbolic ones, and
   the concrete `authenticity`, `delivered_only_to`, `confidentiality`, `no_replay`, freshness,

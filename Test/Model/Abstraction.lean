@@ -41,6 +41,7 @@ def worldOf (ks : List SecretKeyBlock) (bad : Fpr) (contacts : Fpr → Contacts)
   honest f := f ≠ bad
   leaked f := f = bad
   contacts := contacts
+  owner f := (ks.findIdx (fingerprint ·.pub == f))
 
 /-- The nonce, text and session-key indices in a term. -/
 def indices : Model.Msg → List Nat
@@ -151,7 +152,9 @@ def pinsSuite : Suite := .mk "simulation-pins" do
   let (fa, fa2, fb, fm) := (fingerprint a.pub, fingerprint a2.pub, fingerprint b.pub, fingerprint m.pub)
   let contacts : Fpr → Contacts := fun f =>
     if f == fa ∨ f == fa2 then [pin b.pub] else if f == fb then [pin a.pub, pin m.pub] else []
-  let w := worldOf [a, a2, b, m] fm contacts
+  let w0 := worldOf [a, a2, b, m] fm contacts
+  -- Alice's two keys are one person's (Stage 45).
+  let w : World := { w0 with owner := fun f => if f == fa2 then w0.owner fa else w0.owner f }
   let verdict (evs : List CEvent) (x : List UInt8) : Except Nat ByteEnvelope :=
     (receive b (pinsOf w evs fb) created (nextOf evs fb) x).mapError (·.check)
   let deliver (evs : List CEvent) (x : List UInt8) : IO (List CEvent) := do
@@ -170,6 +173,9 @@ def pinsSuite : Suite := .mk "simulation-pins" do
     (((pinsOf w evs5 fb).lookup fa).isNone && ((pinsOf w evs5 fb).lookup fa2).isSome)
   check "every pin is the deployment's key of its fingerprint (pins_genuine)"
     ((pinsOf w evs5 fb).all fun (f, k) => fingerprint k == f && (w.secretKey f).isSome)
+  check "PinsOwned: every pin Bob holds belongs to someone he pinned out of band"
+    ((pinsOf w evs5 fb).all fun (f, _) => (w.contacts fb).any fun (f₀, _) => w.owner f == w.owner f₀)
+  check "and Alice's new key is hers" (w.owner fa2 == w.owner fa && w.owner fa != w.owner fm)
   let old ← orThrow "compose" (compose a b.pub (idOf 2) 1 created (← rnd) (text "old key, after"))
   checkEq "a message from Alice's old key after the adoption: refused at check 2 (no_delivery_after_unpin)"
     (verdict evs5 old |>.toOption.isSome, match verdict evs5 old with | .error k => k | _ => 0) (false, 2)
