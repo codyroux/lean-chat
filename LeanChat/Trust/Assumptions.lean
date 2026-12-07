@@ -1,4 +1,4 @@
-import LeanChat.Security.Execution
+import LeanChat.Security.Abstraction
 
 /-!
 # The environment and Dolev–Yao assumptions (`docs/PLAN.md` §6.4)
@@ -21,15 +21,21 @@ need.
   back, and a key sends from one profile only (Stage 34).
 
 **About cryptography** (`DolevYao`):
-* `DolevYaoSound`: every run of the concrete code has a symbolic counterpart: a `Model.Trace`, with
-  the attacker holding exactly the leaked keys, whose `sent`, `delivered` and `skipped` events are
-  the run's.
+* `ReadDerivable` (Stage 39): whatever bytes an honest client accepts read (`Security.readWire`,
+  with the reading of that step, `Security.readingAt`) as a term the attacker can build from the
+  symbolic abstraction of the run so far (`Security.abstract`), after inventing the step's fresh
+  values. It is about one message at a time.
   It cannot be proved in Lean: it is justified by the security of Ed25519 (EUF-CMA), of ECDH
   Cv25519 with AES key wrap, and of SEIPDv1 with a strict MDC check (as authenticated encryption),
   with fresh unpredictable randomness for session keys, and by computational-soundness results for
-  Dolev–Yao models. The proved codec facts (strict parsing, injective encodings, the envelope inside
-  the signature) discharge the parts that are about formats. It also takes the data honest users sign
-  outside lean-chat to be known to the attacker, which the symbolic `oracle` rule assumes.
+  Dolev–Yao models, whose simulators read bytes in the same way. It also takes the data honest users
+  sign outside lean-chat to be known to the attacker, which the symbolic `oracle` rule assumes.
+
+  From it, `Security.dolevYaoSound` proves `Security.DolevYaoSound` (Stages 30–38 assumed it): every
+  run of the concrete code has a symbolic counterpart, a `Model.Trace` with the same `sent`,
+  `delivered` and `skipped` events, the attacker holding exactly the leaked keys. That honest
+  sending and receiving simulate is proved (`Security.compose_read`, `Security.receive_read`), not
+  assumed.
 -/
 
 namespace LeanChat.Trust
@@ -71,22 +77,27 @@ end Environment
 
 namespace DolevYao
 
-/-- **DolevYaoSound**: every run of the concrete code, in a deployment where pinned keys are genuine,
-    honest keys are not leaked and stay out of chat elsewhere, has a symbolic counterpart: a
-    `Model.Trace` in which the attacker has exactly the leaked keys, with the same `sent`,
-    `delivered` and `skipped` events, in the same order. -/
-def DolevYaoSound : Prop :=
+/-- **ReadDerivable**: in every run of the concrete code, in a deployment where pinned keys are
+    genuine, honest keys are not leaked and stay out of chat elsewhere, whatever bytes `x` honest
+    `B`'s client accepts at the next step read, with `B`'s key and the reading of that step, as a
+    term the attacker can build from what it has seen in the abstraction of the run, once it has
+    invented the step's fresh values (`gens`). -/
+def ReadDerivable : Prop :=
   ∀ (w : World) (evs : List CEvent),
     Environment.keyBinding w → Environment.localSecrecy w → Environment.signatureDomain evs →
     Exec w evs →
-    ∃ (γ : Concretization) (sevs : List Model.Event),
-      Model.Trace (γ.bad w) sevs ∧ evs.filterMap CEvent.obs = sevs.filterMap γ.obs
+    ∀ (B : Fpr) (skB : OpenPGP.SecretKeyBlock) (now : Nat) (next : Fpr → Nat) (x : List UInt8)
+      (e : Protocol.ByteEnvelope) (X : Model.Msg),
+      w.honest B → w.secretKey B = some skB → (∀ A, next A = nextOf evs B A) →
+      Protocol.Concrete.receive skB (w.contacts B) now next x = .ok e →
+      readWire (readingAt w evs) skB x = .ok X →
+      X ∈ Model.synth (Model.analz (Model.spies (badAgents w) (gens evs.length ++ abstract evs)))
 
 end DolevYao
 
 /-- **The assumptions of the concrete security theorems**, for a deployment `w` and a run `evs`. -/
 structure Assumptions (w : World) (evs : List CEvent) : Prop where
-  dolevYao : DolevYao.DolevYaoSound
+  readDerivable : DolevYao.ReadDerivable
   keyBinding : Environment.keyBinding w
   localSecrecy : Environment.localSecrecy w
   signatureDomain : Environment.signatureDomain evs

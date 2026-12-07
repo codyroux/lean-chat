@@ -3,8 +3,8 @@ import LeanChat.Security.Execution
 /-!
 # Reading messages as terms (`docs/PLAN.md` §10.3, Stage 37)
 
-`DolevYaoSound` (`Trust.Assumptions`) assumes that every run of the concrete code has a symbolic
-counterpart. Stages 37–40 prove the part of that which is functional correctness, the **simulation
+`DolevYaoSound` (`Security.Simulation`; an assumption until Stage 39) says that every run of the
+concrete code has a symbolic counterpart. Stages 37–40 prove the part of that which is functional correctness, the **simulation
 of honest steps**, and leave only a statement about the attacker as an assumption. This module is
 the first step: one message, in both directions.
 
@@ -193,5 +193,13 @@ theorem receive_read {me : SecretKeyBlock} {cs : Contacts} {now : Nat} {next : F
   · exact hc _ (by rw [show cs.lookup e.fromFpr = some c from hcon]; rfl)
   · show e.seq = next' (agentOf e.fromFpr)
     rw [hn]; exact hseq
+
+/-- An accepted envelope is addressed to the receiver (check 5). -/
+theorem receive_toFpr {me : SecretKeyBlock} {cs : Contacts} {now : Nat} {next : Fpr → Nat}
+    {w : List UInt8} {e : ByteEnvelope} (h : Concrete.receive me cs now next w = .ok e) :
+    e.toFpr = fingerprint me.pub := by
+  obtain ⟨ha, _, _⟩ := Core.receive_eq_ok_iff_authenticate.mp h
+  obtain ⟨_, _, _, _, _, _, _, _, h5⟩ := Core.authenticate_eq_ok.mp ha
+  exact h5
 
 end LeanChat.Security

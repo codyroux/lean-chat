@@ -55,7 +55,7 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S36 Freshness cutoff | ✅ done | §10.2. Check 7: `Core.receive` takes a window (`window now`: at most `maxAge` = 30 days before the receiver's clock, at most `maxSkew` = 5 minutes after it), checked after 1–5 and before 6, so a message refused for its time is never held (`stale`, `fromTheFuture`). Delivery events record the receiver's clock. Proved: `delivered_fresh` (model and bytes, no assumption) and `delivered_within` (with authenticity: sent as is, at most 30 days before delivery). A held message stale by its turn is dropped. Evil-server demo: a month-old message refused, the next held, shown by `skip` |
 | S37 Reading a message as a term | ✅ done | Stretch goal: the simulation half of `DolevYaoSound` (§10.3). `Security.Reading`: fingerprints as agents (`agentOf`, `fprOf`), messages read as terms with the recipient's key (`readWire`, the tag read from the hashed area). Proved, under the primitive contracts only: `compose_read` (what `Concrete.compose` produces reads as exactly what `Core.compose Symbolic` produces) and `receive_read` (what `Concrete.receive` accepts reads as a term `Core.receive Symbolic` accepts, with the read envelope). Underneath: decryption that also gives the session key (`decryptWithKey`, `unsealParts`). `simulation-read` suite: refused messages are refused by the same check when read |
 | S38 The abstraction of a run | ✅ done | §10.3. `Security.Abstraction`: `abstract`, a concrete run as symbolic events with indices by position (an envelope an honest user composed keeps its send's indices; anything else gets fresh ones its step `gen`s); `concretize`; `readingAt`, the Stage 37 reading of a step (session keys found by reading each send's bytes with its recipient's key). Proved, with no assumption: `obs_abstract` (same `sent`/`delivered`/`skipped` events), `used_abstract_below` (every index below the run's length: the next step's values are fresh), `nextIn_abstract`, `sentCount_abstract`, `abstract_delivered`. `simulation-abstract` suite on a real run |
-| S39 The narrower assumption; `DolevYaoSound` proved | ⏳ planned | §10.3. `DolevYao.ReadDerivable` (one accepted message reads as a term the attacker can build) replaces `DolevYaoSound`, which becomes a theorem; every concrete theorem keeps its statement |
+| S39 The narrower assumption; `DolevYaoSound` proved | ✅ done | §10.3. `Trust.DolevYao.ReadDerivable`: what an honest client accepts reads (`readWire`, `readingAt`) as a term in `synth (analz (spies …))` of the abstraction plus the step's `gens`. `Security.Simulation`: `DolevYaoSound` moved there and proved, `dolevYaoSound : ReadDerivable → DolevYaoSound`, by `trace_abstract` (induction on `Exec`, one lemma per step). `Assumptions` takes `ReadDerivable` in place of `DolevYaoSound`; every concrete theorem keeps its statement. No primitive contract and no key assumption needed (they move to S40) |
 | S40 What the assumption still says | ⏳ planned | §10.3. `ReadDerivable` proved for replays and for leaked senders: what is left is unforgeability and the secrecy of session keys. Docs |
 
 ---
@@ -1561,6 +1561,27 @@ of hiding inside an assumption.
 - `Assumptions` takes `ReadDerivable`, the contracts and `wellFormedKeys` in place of
   `DolevYaoSound`. Every concrete theorem keeps its statement. `trust-report` and `ASSUMPTIONS.md`
   follow.
+- *As built:* simpler than planned.
+  - **No contracts and no key assumption.** The send step needs no reading of bytes: its `says`
+    term is the symbolic compose by construction (`abstract_send`, `compose_sentTerm`). The receive
+    step needs `receive_read`, which holds whatever the bytes. So `dolevYaoSound` takes only
+    `ReadDerivable`, and `Assumptions` takes `ReadDerivable` in place of `DolevYaoSound` and nothing
+    more. The contracts and `wellFormedKeys` are what make `ReadDerivable` plausible for honest
+    messages (their bytes read as the term their send said, `compose_read`), so they belong to
+    S40's proved cases, not to the bridge.
+  - **`DolevYaoSound` moved** from `Trust.Assumptions` to `Security.Simulation`, unchanged:
+    `trust-report` counts every `Prop` definition under `LeanChat.Trust` as an assumption, so it had
+    to leave the trust modules to stop being one. `Trust.Assumptions.dolevYao` is now a theorem, so
+    the concrete theorems' proofs did not change. The `trust-boundary` suite checks that
+    `ReadDerivable` is listed and `DolevYaoSound` is not.
+  - **`ReadDerivable` has the hypotheses `DolevYaoSound` had** (`keyBinding`, `localSecrecy`,
+    `signatureDomain`, a run of `Exec`), and then one accepted message: honest `B`, its key, counters
+    that are the run's, `Concrete.receive` accepting `x`, and the term `x` reads as. Its conclusion is
+    about the abstraction with the step's `gens` in front, the knowledge `Run.recv` checks.
+  - **The induction.** `recv` uses `receive_toFpr` (check 5 gives the envelope's recipient, which
+    `abstract_delivered` needs), `receive_read` with symbolic contacts that pin `a` when
+    `fprOf a` is pinned, and `trace_gens` for the three fresh values. `outside` is `Run.oracle` on
+    `number 0`; `skip` and `send` use the counters of S38.
 
 **S40 · What the assumption still says**
 - Proved instances of `ReadDerivable`, which need no cryptography:

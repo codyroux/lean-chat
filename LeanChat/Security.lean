@@ -1,4 +1,4 @@
-import LeanChat.Trust.Assumptions
+import LeanChat.Security.Simulation
 import LeanChat.Model.Ordering
 
 /-!
@@ -15,7 +15,8 @@ holds the keys of the agents in `bad`, and has honest keys sign anything outside
 * `no_replay`: no delivery happens twice.
 
 **Concrete theorems** (this file), about runs of the concrete code on bytes (`Security.Exec`):
-* `authenticity` and `confidentiality`, under `Trust.Assumptions`: through `DolevYaoSound`, each
+* `authenticity` and `confidentiality`, under `Trust.Assumptions`: through `DolevYaoSound`
+  (proved from the assumption `ReadDerivable` in `Security.Simulation`, Stage 39), each
   run has a symbolic counterpart with the same `sent` and `delivered` events, and the symbolic
   theorems carry over. Confidentiality is stated of that counterpart: the symbolic text standing
   for the body is never learned. What that means about bytes is what `DolevYaoSound` asserts.

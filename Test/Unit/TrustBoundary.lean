@@ -38,12 +38,14 @@ def suite : Suite := .mk "trust-boundary" do
   checkEq "LeanChat: no violations" (r.violations.map (·.decl.toString)) #[]
   check "LeanChat: contracts are listed as assumptions"
     (r.assumptions.any (·.decl == `LeanChat.Trust.Contracts.Primitives))
-  let expected := [`LeanChat.Trust.DolevYao.DolevYaoSound, `LeanChat.Trust.Environment.keyBinding,
+  let expected := [`LeanChat.Trust.DolevYao.ReadDerivable, `LeanChat.Trust.Environment.keyBinding,
     `LeanChat.Trust.Environment.localSecrecy, `LeanChat.Trust.Environment.rngFresh,
     `LeanChat.Trust.Environment.signatureDomain, `LeanChat.Trust.Environment.localStateIntegrity,
     `LeanChat.Trust.Assumptions]
   checkEq "LeanChat: the environment and Dolev–Yao assumptions are listed"
     (expected.filter fun n => !r.assumptions.any (·.decl == n)) []
+  check "LeanChat: DolevYaoSound is proved (Stage 39), not an assumption"
+    (!r.assumptions.any fun a => a.decl.components.getLast!.toString == "DolevYaoSound")
   -- docs/ASSUMPTIONS.md names every listed assumption (by its last component, in backticks).
   let doc ← IO.FS.readFile "docs/ASSUMPTIONS.md"
   let missing := r.assumptions.toList.filterMap fun a =>

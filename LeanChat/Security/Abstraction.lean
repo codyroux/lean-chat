@@ -345,10 +345,15 @@ def concretize (evs : List CEvent) : Concretization :=
 @[simp] theorem concretize_agent (evs : List CEvent) (f : Fpr) :
     (concretize evs).agent (agentOf f) = f := fprOf_agentOf f
 
-@[simp] theorem concretize_bad (w : World) (evs : List CEvent) (f : Fpr) :
-    agentOf f ∈ (concretize evs).bad w ↔ w.leaked f := by
+/-- The symbolic agents whose keys the attacker has: those standing for leaked fingerprints. -/
+def badAgents (w : World) : Model.Set Model.Agent := fun a => w.leaked (fprOf a)
+
+@[simp] theorem mem_badAgents (w : World) (f : Fpr) : agentOf f ∈ badAgents w ↔ w.leaked f := by
   show w.leaked (fprOf (agentOf f)) ↔ w.leaked f
   rw [fprOf_agentOf]
+
+/-- The concretization's compromised agents are `badAgents`, whatever the run. -/
+theorem concretize_bad (w : World) (evs : List CEvent) : (concretize evs).bad w = badAgents w := rfl
 
 /-- The observations of the abstraction, under any concretization that maps agents back and the
     indices of the run's positions to their ids and bodies, are those of the run. -/

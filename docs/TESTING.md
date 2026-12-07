@@ -37,7 +37,7 @@ and append it to `allSuites`.
 | Suite | File | Covers |
 |---|---|---|
 | `cli` | `Test/Unit/Cli.lean` | Argument parsing, exit codes, help text, version line |
-| `trust-boundary` | `Test/Unit/TrustBoundary.lean` | The audit reports exactly the deliberate violations in `Test/Fixtures/TrustViolations*`, and none in `LeanChat`; it lists the fixture's assumptions (closed, with parameters, a structure; not an `abbrev`) and `LeanChat`'s environment and Dolev–Yao assumptions; `docs/ASSUMPTIONS.md` names every listed assumption |
+| `trust-boundary` | `Test/Unit/TrustBoundary.lean` | The audit reports exactly the deliberate violations in `Test/Fixtures/TrustViolations*`, and none in `LeanChat`; it lists the fixture's assumptions (closed, with parameters, a structure; not an `abbrev`) and `LeanChat`'s environment and Dolev–Yao assumptions (`ReadDerivable`; `DolevYaoSound`, proved since Stage 39, is not listed); `docs/ASSUMPTIONS.md` names every listed assumption |
 | `hex`, `base64` | `Test/Unit/Encoding.lean` | RFC 4648 §10 vectors; rejection of malformed and non-canonical input; roundtrips on pseudo-random data |
 | `big-endian`, `crc24`, `ctEq` | `Test/Unit/Encoding.lean` | Fixed-width integers; CRC-24 check value `0x21CF02`; constant-time comparison |
 | `armor-gpg` | `Test/Unit/Armor.lean` | Our decoding equals gpg's binary, and our encoding equals gpg's armor byte for byte, for a key, a signed message and a detached signature |
@@ -286,7 +286,7 @@ the stronger `deliveries_le_one` (check 6), and `injective_agreement`. `Model/At
 Stage 30 (`Security.lean`) carries the theorems over to runs of the concrete code on bytes
 (`Security/Execution.lean`):
 - `authenticity`, `delivered_only_to` and `confidentiality` hold under `Trust.Assumptions`, whose
-  core is `DolevYaoSound`;
+  core was `DolevYaoSound` (since Stage 39, `ReadDerivable`, from which `DolevYaoSound` is proved);
 - `no_replay` and `deliveries_le_one` hold with no assumption;
 - `accept_exec`: `Client.accept` is the model's receiving step, under `localStateIntegrity`.
 
@@ -330,6 +330,11 @@ recipient's key, as what `Core.compose Symbolic` produces) and `receive_read` (w
 `Concrete.receive` accepts reads as a term `Core.receive Symbolic` accepts, with the read envelope).
 Underneath: `decryptPackets_eq` and `decryptWithKey_encryptParts` (decryption also gives the session
 key), `Concrete.unsealBytes_eq` and `unsealParts_sealSigned`, `fprDecode_fprCode`.
+
+Stage 39 (`Security/Simulation.lean`): `dolevYaoSound`, `DolevYaoSound` from `ReadDerivable`, by
+`trace_abstract` (the abstraction of every run is a `Model.Trace`, by induction on `Exec`, one lemma
+per step); `trace_gens`, `eq_of_mem_parts_atomic`; `receive_toFpr` (check 5). No other assumption,
+not even the primitive contracts.
 
 Stage 38 (`Security/Abstraction.lean`): `obs_abstract` (with `obs_abstract_of`),
 `used_abstract_below` and `nonce_fresh`, `text_fresh`, `sess_fresh`, `nextIn_abstract`,

@@ -156,9 +156,11 @@ This model contains no assumption.
 - `Security.archive_integrity`: archiving old messages (`lean-chat archive`) changes no counter, so
   it needs no step at all.
 
-**The bridge** is the assumption `DolevYaoSound`. Every run of the deployed code has a symbolic run
+**The bridge** is `DolevYaoSound`. Every run of the deployed code has a symbolic run
 with the same sends, deliveries and skips, in the same order, in which the attacker holds exactly the
-compromised keys. The symbolic run's ids and texts stand for byte strings. Two messages that both
+compromised keys. Since Stage 39 it is a theorem (`Security.dolevYaoSound`), proved from the
+narrower assumption `ReadDerivable`: each message an honest client accepts, read as a term, could
+have been built by the attacker. The symbolic run's ids and texts stand for byte strings. Two messages that both
 say "hello" are still two different symbolic texts.
 
 **The theorems about the deployed code** (`LeanChat/Security.lean`):
@@ -202,7 +204,7 @@ register, with justifications, is [ASSUMPTIONS.md](ASSUMPTIONS.md). In short:
 | `signatureDomain` | Honest keys never make chat-tagged signatures outside lean-chat. |
 | `localStateIntegrity` | A client's inbox is never rolled back, and a key receives in one profile only. |
 | `sendStateIntegrity` | A client's sent counters are never rolled back, and a key sends from one profile only. |
-| `DolevYaoSound` | The cryptography (Ed25519, X25519/ECDH with AES key wrap, OpenPGP's SEIPD with MDC) behaves like its symbolic model, given fresh randomness. |
+| `ReadDerivable` | The cryptography (Ed25519, X25519/ECDH with AES key wrap, OpenPGP's SEIPD with MDC) behaves like its symbolic model, given fresh randomness: a message an honest client accepts could have been built by the symbolic attacker. |
 | `Contracts.*` | The C primitives compute the right functions. These are used by the correctness proofs of the codecs and of encryption, not by the security theorems above. |
 
 Clocks are not an assumption of any theorem. The freshness theorems are about the clock readings the

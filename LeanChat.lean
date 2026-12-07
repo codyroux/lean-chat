@@ -69,6 +69,7 @@ import LeanChat.Security.Execution
 import LeanChat.Security.Reading
 import LeanChat.Security.Abstraction
 import LeanChat.Trust.Assumptions
+import LeanChat.Security.Simulation
 import LeanChat.Security
 
 /-!
@@ -150,7 +151,7 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
   `LeanChat.Model.Ordering` — `delivered_prefix`, `delivered_except_skips`: what a client delivers
   from an honest sender is what it sent, in order, without gaps except those skipped (Stage 33).
 * `LeanChat.Security.Execution` — deployments and runs of the concrete code on bytes (no assumption);
-  `LeanChat.Trust.Assumptions` — the environment assumptions and `DolevYaoSound`, bundled as
+  `LeanChat.Trust.Assumptions` — the environment assumptions and `ReadDerivable`, bundled as
   `Assumptions`; `LeanChat.Security` — **the security theorems** (read first): the symbolic ones, and
   the concrete `authenticity`, `delivered_only_to`, `confidentiality`, `no_replay`, freshness,
   ordered delivery (`delivered_prefix`, `delivered_except_skips`), and the client's steps
@@ -160,5 +161,7 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
   messages read as terms by the recipient's key, and the proofs that honest sending and receiving
   simulate (`compose_read`, `receive_read`) (Stage 37, `docs/PLAN.md` §10.3);
   `LeanChat.Security.Abstraction` — a run as symbolic events, indices by position (`abstract`,
-  `concretize`, `readingAt`), with the same observations, fresh values and counters (Stage 38).
+  `concretize`, `readingAt`), with the same observations, fresh values and counters (Stage 38);
+  `LeanChat.Security.Simulation` — `DolevYaoSound`, proved from `ReadDerivable` (`dolevYaoSound`,
+  Stage 39).
 -/
