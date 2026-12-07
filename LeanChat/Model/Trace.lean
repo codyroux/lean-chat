@@ -18,6 +18,7 @@ Events:
 * `gen x`: the attacker invented a fresh nonce, text or session key.
 * `skipped b a j`: honest `b`'s user gave up on the messages from `a` numbered below `j` that have
   not arrived (D10): `b` now expects number `j` from `a`.
+* `adopted b a a'`: honest `b`'s client accepted a rotation notice naming `a'` as `a`'s successor.
 
 Rules (`Run`):
 * `fake`: the attacker sends anything it can build from what it has extracted.
@@ -32,6 +33,10 @@ Rules (`Run`):
   the keys are used outside lean-chat too.
 * `skip`: honest `B` moves the number it expects from `A` forward (Stage 32), past messages that
   never arrived.
+* `rotate`: honest `A` names its successor `A'` in a rotation notice, `rotSig A A'` (Stage 43, D19):
+  a signature with the rotation tag on the two agents. The attacker sees it.
+* `adopt`: honest `B` accepts a rotation notice the attacker can build, naming `A'` as `A`'s successor
+  (`adopted B A A'`): what a client does when it moves a contact to a new key.
 
 `Run` takes the receive function as a parameter so that the attack demos (`Model.Attacks`) can run a
 weakened copy under the same rules; `Trace` is `Run` with `Core.receive Symbolic`, the client's code.
@@ -50,6 +55,7 @@ inductive Event where
   | delivered (b a : Agent) (id seq time t «at» : Nat)
   | gen (x : Msg)
   | skipped (b a : Agent) (upto : Nat)
+  | adopted (b a a' : Agent)
   deriving DecidableEq, Inhabited
 
 def Event.toString : Event → String
@@ -58,6 +64,7 @@ def Event.toString : Event → String
   | .delivered b a n q time t now => s!"delivered ({b}) ({a}) id {n}, seq {q}, time {time}, text {t}, at {now}"
   | .gen x => s!"gen {x}"
   | .skipped b a j => s!"skipped ({b}) ({a}) up to {j}"
+  | .adopted b a a' => s!"adopted ({b}) ({a}) → ({a'})"
 
 instance : ToString Event := ⟨Event.toString⟩
 instance : Repr Event := ⟨fun ev _ => ev.toString⟩
@@ -88,6 +95,7 @@ def used : List Event → Set Msg
   | .delivered _ _ n _ _ t _ :: evs => insert (.nonce n) (insert (.text t) (used evs))
   | .gen x :: evs => parts {x} ∪ used evs
   | .skipped .. :: evs => used evs
+  | .adopted .. :: evs => used evs
 
 /-- What the attacker may invent: an id, a body or a session key. -/
 def Msg.Inventable : Msg → Prop
@@ -135,6 +143,9 @@ def sentSeq (evs : List Event) (A B : Agent) : List (Nat × Nat × Nat × Nat) :
 def deliveredSeq (evs : List Event) (B A : Agent) : List (Nat × Nat × Nat × Nat) :=
   evs.reverse.filterMap (deliveredFrom B A)
 
+/-- A rotation notice: `a` names `a'` as its successor (D19). -/
+def rotSig (a a' : Agent) : Msg := .sign a ⦃.tag .rotate, ⦃.agent a, .agent a'⦄⦄
+
 /-- A receive function, as `Core.receive Symbolic` is: our key, contacts, clock window, counters,
     message. -/
 abbrev Receiver :=
@@ -163,6 +174,11 @@ inductive Run (rcv : Receiver) (bad : Set Agent) : List Event → Prop
       Run rcv bad (.says A .spy (.sign A ⦃.tag (.other j), X⦄) :: evs)
   | skip {evs : List Event} {B A : Agent} {j : Nat} :
       Run rcv bad evs → B ∉ bad → nextIn evs B A < j → Run rcv bad (.skipped B A j :: evs)
+  | rotate {evs : List Event} {A A' : Agent} :
+      Run rcv bad evs → A ∉ bad → Run rcv bad (.says A .spy (rotSig A A') :: evs)
+  | adopt {evs : List Event} {B A A' : Agent} :
+      Run rcv bad evs → B ∉ bad → rotSig A A' ∈ synth (analz (spies bad evs)) →
+      Run rcv bad (.adopted B A A' :: evs)
 
 /-- The runs of lean-chat: clients receive with `Core.receive`, the client's own code. -/
 abbrev Trace (bad : Set Agent) : List Event → Prop := Run (Core.receive Symbolic) bad
@@ -199,7 +215,7 @@ theorem used_mono (ev : Event) : used evs ⊆ used (ev :: evs) := by
   cases ev with
   | says | gen => exact subset_union_right _ _
   | sent | delivered => exact Subset.trans (subset_insert _ _) (subset_insert _ _)
-  | skipped => exact Subset.refl _
+  | skipped | adopted => exact Subset.refl _
 
 /-- What the attacker sees, it sees in something used: fresh values are unseen. -/
 theorem parts_spies_subset_used : parts (spies bad evs) ⊆ used evs := by
@@ -216,7 +232,7 @@ theorem parts_spies_subset_used : parts (spies bad evs) ⊆ used evs := by
       simp only [spies, used]
       rw [parts_insert]
       exact union_mono (Subset.refl _) ih
-    | sent | delivered | skipped =>
+    | sent | delivered | skipped | adopted =>
       exact Subset.trans ih (used_mono _)
 
 theorem not_mem_parts_spies_of_fresh {x : Msg} (h : x ∉ used evs) : x ∉ parts (spies bad evs) :=
@@ -231,6 +247,13 @@ theorem nextIn_cons (ev : Event) (b a : Agent) :
     nextIn (ev :: evs) b a = nextStep b a (nextIn evs b a) ev := rfl
 
 @[simp] theorem used_skipped (b a : Agent) (j : Nat) : used (.skipped b a j :: evs) = used evs := rfl
+@[simp] theorem used_adopted (b a a' : Agent) : used (.adopted b a a' :: evs) = used evs := rfl
+@[simp] theorem spies_adopted (b a a' : Agent) :
+    spies bad (.adopted b a a' :: evs) = spies bad evs := rfl
+
+/-- A rotation notice is built from public atoms around one signature. -/
+theorem rotPayload_synth {H : Set Msg} (a a' : Agent) : ⦃Msg.agent a, .agent a'⦄ ∈ synth H :=
+  synth.mpair (synth.agent a) (synth.agent a')
 @[simp] theorem spies_skipped (b a : Agent) (j : Nat) :
     spies bad (.skipped b a j :: evs) = spies bad evs := rfl
 

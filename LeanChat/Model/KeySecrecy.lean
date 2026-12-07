@@ -94,6 +94,8 @@ theorem longTerm_parts_spies (h : Run rcv bad evs) {k : Key} (hk : k.LongTerm)
     · exact ih hs
   | recv _ _ _ _ ih | skip _ _ _ ih => exact ih (by simpa using hs)
   | oracle _ _ hX ih => exact ih (by simpa [fake_parts_key hX] using hs)
+  | rotate _ _ ih => exact ih (by simpa [rotSig] using hs)
+  | adopt _ _ _ ih => exact ih (by simpa using hs)
 
 theorem longTerm_analz_spies (h : Run rcv bad evs) {k : Key} (hk : k.LongTerm)
     (hs : Msg.key k ∈ analz (spies bad evs)) : Msg.key k ∈ initSpies bad :=
@@ -164,6 +166,12 @@ theorem chatSig_parts_spies (h : Run rcv bad evs) {A : Agent} (hA : A ∉ bad) {
     obtain ⟨B, n, q, time, t, hx, hm⟩ :=
       ih (fake_parts_sign hX (fun hk => hA ((priSK_analz_spies hr).mp hk)) hs)
     exact ⟨B, n, q, time, t, hx, List.mem_cons_of_mem _ hm⟩
+  | rotate _ _ ih =>
+    obtain ⟨B, n, q, time, t, hx, hm⟩ := ih (by simpa [rotSig, chatSig] using hs)
+    exact ⟨B, n, q, time, t, hx, List.mem_cons_of_mem _ hm⟩
+  | adopt _ _ _ ih =>
+    obtain ⟨B, n, q, time, t, hx, hm⟩ := ih (by simpa using hs)
+    exact ⟨B, n, q, time, t, hx, List.mem_cons_of_mem _ hm⟩
 
 /-- The same, for a signature on an envelope: the envelope names its signer as sender, and the
     signer sent exactly that envelope's recipient, id, sequence number, time and body. -/
@@ -189,7 +197,7 @@ theorem sent_says (h : Run rcv bad evs) {A B : Agent} {n q time t : Nat}
     · exact ⟨k, List.mem_cons_self ..⟩
     · obtain ⟨k, hm⟩ := ih hs
       exact ⟨k, List.mem_cons_of_mem _ (List.mem_cons_of_mem _ hm)⟩
-  | fake _ _ ih | gen _ _ _ ih | recv _ _ _ _ ih | oracle _ _ _ ih | skip _ _ _ ih =>
+  | fake _ _ ih | gen _ _ _ ih | recv _ _ _ _ ih | oracle _ _ _ ih | rotate _ _ ih | adopt _ _ _ ih | skip _ _ _ ih =>
     simp only [List.mem_cons, reduceCtorEq, false_or] at hs
     obtain ⟨k, hm⟩ := ih hs
     exact ⟨k, List.mem_cons_of_mem _ hm⟩
@@ -204,7 +212,7 @@ theorem sent_honest (h : Run rcv bad evs) {A B : Agent} {n q time t : Nat}
     rcases hs with ⟨rfl, _⟩ | hs
     · exact hA
     · exact ih hs
-  | fake _ _ ih | gen _ _ _ ih | recv _ _ _ _ ih | oracle _ _ _ ih | skip _ _ _ ih =>
+  | fake _ _ ih | gen _ _ _ ih | recv _ _ _ _ ih | oracle _ _ _ ih | rotate _ _ ih | adopt _ _ _ ih | skip _ _ _ ih =>
     simp only [List.mem_cons, reduceCtorEq, false_or] at hs
     exact ih hs
 
@@ -221,7 +229,7 @@ theorem delivered_honest (h : Run rcv bad evs) {B A : Agent} {n q time t now : N
   | send _ _ _ _ _ _ _ ih =>
     simp only [List.mem_cons, reduceCtorEq, false_or] at hd
     exact ih hd
-  | fake _ _ ih | gen _ _ _ ih | oracle _ _ _ ih | skip _ _ _ ih =>
+  | fake _ _ ih | gen _ _ _ ih | oracle _ _ _ ih | rotate _ _ ih | adopt _ _ _ ih | skip _ _ _ ih =>
     simp only [List.mem_cons, reduceCtorEq, false_or] at hd
     exact ih hd
 
@@ -272,7 +280,7 @@ theorem sent_unique_nonce (h : Run rcv bad evs) {A A' B B' : Agent} {n q q' time
     · exact absurd (used_of_sent h2).1 hn
     · subst e; exact absurd (used_of_sent h1).1 hn
     · exact ih h1 h2
-  | fake _ _ ih | gen _ _ _ ih | recv _ _ _ _ ih | oracle _ _ _ ih | skip _ _ _ ih =>
+  | fake _ _ ih | gen _ _ _ ih | recv _ _ _ _ ih | oracle _ _ _ ih | rotate _ _ ih | adopt _ _ _ ih | skip _ _ _ ih =>
     simp only [List.mem_cons, reduceCtorEq, false_or] at h1 h2
     exact ih h1 h2
 
@@ -290,7 +298,7 @@ theorem sent_unique_text (h : Run rcv bad evs) {A A' B B' : Agent} {n n' q q' ti
     · exact absurd (used_of_sent h2).2 ht
     · subst e; exact absurd (used_of_sent h1).2 ht
     · exact ih h1 h2
-  | fake _ _ ih | gen _ _ _ ih | recv _ _ _ _ ih | oracle _ _ _ ih | skip _ _ _ ih =>
+  | fake _ _ ih | gen _ _ _ ih | recv _ _ _ _ ih | oracle _ _ _ ih | rotate _ _ ih | adopt _ _ _ ih | skip _ _ _ ih =>
     simp only [List.mem_cons, reduceCtorEq, false_or] at h1 h2
     exact ih h1 h2
 

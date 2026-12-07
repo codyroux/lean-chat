@@ -59,7 +59,7 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S40 What the assumption still says | ✅ done | §10.3. `Security.ReadCases`: `readDerivable_leaked` (a leaked sender's message is the attacker's; only `localSecrecy`) and `readDerivable_replay` (an honest send's bytes, read by their recipient, are the term the send said; contracts and `Environment.wellFormedKeys`); `readDerivable_of_rest`: these and `ReadDerivableRest` (non-leaked sender, not a replay: unforgeability and IND-CCA) give `ReadDerivable`. A session key now reads with its send's index only with its send's envelope. `ReadDerivable` is per deployment. Docs: SECURITY_PROOF, ASSUMPTIONS, PROTOCOL_MODEL (the simulation, as a diagram and statements) |
 | S41 Revocation certificates and rotation notices | ✅ done | Stretch goal: key rotation and revocation (§10.4). Formats: OpenPGP key revocations (make, verify, read; gpg's certificates), and lean-chat rotation notices signed by the old key with their own tag; a rotation is never a chat message and the reverse |
 | S42 Rotation and revocation in the client and server | ✅ done | §10.4. Contacts with a status; `lean-chat revoke`, `rotate`, `contact import`; the server stores and serves revocations and notices; gpg interop rows |
-| S43 Rotation in the model | ⏳ planned | §10.4. A rotation tag and events; `rotation_authentic`: a rotation adopted from an honest key was made by it |
+| S43 Rotation in the model | ✅ done | §10.4. A rotation tag and events; `rotation_authentic`: a rotation adopted from an honest key was made by it |
 | S44 Pins in the run | ⏳ planned | §10.4. `Exec` with pins that change; no delivery from a key after its revocation or rotation is recorded (no assumption); the bridge extended |
 | S45 Persons | ⏳ planned | §10.4. Keys have owners; pins obtained by rotation from unleaked keys belong to the contact's owner; authenticity per person. Docs |
 
@@ -1731,6 +1731,21 @@ old key vouches for the new one. Two theorems:
   verified with `B`'s pin for `A`). The `oracle` rule keeps excluding lean-chat tags.
 - `rotation_authentic`: if `B` adopted `A → A'` and `A ∉ bad`, then `rotated A A'` is in the trace.
   Non-vacuity.
+- *As built:* with these details.
+  - **No `rotated` event.** A notice is a `says A spy (rotSig A A')` event, `rotSig A A' =
+    sign A ⦃tag rotate, ⦃agent A, agent A'⦄⦄`, so `rotation_authentic` concludes that this event is
+    in the trace. A separate event would have said the same thing twice.
+  - **`adopt` has no contacts parameter.** It needs only that `B` is honest and that the notice is
+    derivable: who `B` had pinned does not matter to the theorem, which is about who made the
+    notice.
+  - **Every proof over runs gained two cases**, 21 in all: `rotate` follows the `oracle` case with
+    the notice's payload (public atoms, `rotPayload_synth`) as the synthesizable part, and `adopt`
+    changes no knowledge. No statement changed.
+  - Also proved: `rotSig_parts_spies` (where rotation signatures come from), `rotation_possible`
+    (non-vacuity) and `adopted_of_bad` (sharpness: with `A`'s key, any rotation is adopted).
+    `rotation_authentic` is restated in `Security.Symbolic`, so trust-report lists it.
+  - The `model-rotation` suite (6 checks) runs the terms: a notice is neither a chat nor an
+    `oracle` signature, and the symbolic receiver refuses it.
 
 **S44 · Pins in the run**
 - `Exec` with pins read from the run (`pinsOf evs b`: the out-of-band pins, changed by adoption and

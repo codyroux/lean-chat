@@ -110,6 +110,10 @@ In every run:
     is either a message Bob delivered, exactly as Alice sent it, or inside a gap Bob skipped.
   - Supporting results: Alice numbers her messages to Bob 0, 1, 2, … (`sent_numbered`), and the
     numbers Bob delivers from any sender strictly increase (`delivered_increasing`).
+- **Rotation is authentic** (`Model.rotation_authentic`, Stage 43). If Bob's client moves Alice's
+  contact to a new key because of a rotation notice, and Alice's key was not compromised, then
+  Alice made that notice, naming that key. An attacker without her key cannot move her contacts to a
+  key of its choosing. With her key it can (`adopted_of_bad`).
 - **Freshness** (`Model.delivered_fresh`, `delivered_within`). A message is delivered only at a clock
   reading at most 30 days after its signed time. From an honest sender, it was also sent with that
   signed time.

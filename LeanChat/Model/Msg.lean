@@ -75,6 +75,8 @@ inductive Tag where
   | chat
   /-- Any other use of a signing key (gpg documents, other applications, …). -/
   | other (n : Nat)
+  /-- A rotation notice: the key names its successor (`rotation@lean-chat=v1`, Stage 43). -/
+  | rotate
   deriving DecidableEq, Inhabited
 
 inductive Msg where
@@ -128,6 +130,7 @@ def Key.toString : Key → String
 def Tag.toString : Tag → String
   | .chat => "chat"
   | .other n => s!"other {n}"
+  | .rotate => "rotate"
 
 def Msg.toString : Msg → String
   | .agent a => s!"agent {paren a.toString}"

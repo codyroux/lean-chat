@@ -53,7 +53,7 @@ def indices : Model.Msg → List Nat
 def Model.Event.indices : Model.Event → List Nat
   | .says _ _ x | .gen x => Abstraction.indices x
   | .sent _ _ n _ _ t | .delivered _ _ n _ _ t _ => [n, t]
-  | .skipped .. => []
+  | .skipped .. | .adopted .. => []
 
 def suite : Suite := .mk "simulation-abstract" do
   let a ← alice

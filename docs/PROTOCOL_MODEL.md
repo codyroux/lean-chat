@@ -217,6 +217,11 @@ inductive Run (rcv : Receiver) (bad : Set Agent) : List Event → Prop
   | oracle : Run rcv bad evs → A ∉ bad → X ∈ synth (analz (spies bad evs)) →
       Run rcv bad (.says A .spy (.sign A ⦃.tag (.other j), X⦄) :: evs)
   | skip : Run rcv bad evs → B ∉ bad → nextIn evs B A < j → Run rcv bad (.skipped B A j :: evs)
+  | rotate : Run rcv bad evs → A ∉ bad → Run rcv bad (.says A .spy (rotSig A A') :: evs)
+  | adopt : Run rcv bad evs → B ∉ bad → rotSig A A' ∈ synth (analz (spies bad evs)) →
+      Run rcv bad (.adopted B A A' :: evs)
+
+-- rotSig A A' = sign A ⦃tag rotate, ⦃agent A, agent A'⦄⦄   (Stage 43)
 
 abbrev Trace (bad : Set Agent) := Run (Core.receive Symbolic) bad
 ```
@@ -338,6 +343,24 @@ sequenceDiagram
 
 Concretely, the client allows this only up to its lowest held message from `A` (§6.4), so a skip
 never jumps past numbers that no message has shown to exist. The model allows any `j`.
+
+### 4.6a `rotate` and `adopt`: naming a successor (Stage 43)
+
+```mermaid
+sequenceDiagram
+    participant A as A (A ∉ bad)
+    participant S as Spy
+    participant B as B (B ∉ bad)
+    Note over A: retires its key, names A' as its successor
+    A->>S: says A spy (sign A ⦃tag rotate, ⦃agent A, agent A'⦄⦄)
+    S->>B: any rotSig A A' it can build
+    Note over B: local event: adopted B A A', B moves its contact from A to A'
+```
+
+The rotation tag is a context of its own: `send` signs with `chat`, `oracle` with `other j`, and
+only `rotate` with `rotate`. `rotation_authentic`: if `A` is honest, every `adopted B A A'` follows
+`A`'s own notice. With `A`'s key, the attacker has any rotation adopted (`adopted_of_bad`), which is
+why a revocation for compromise suspends rotated pins in the client (D23).
 
 ### 4.7 An honest run (non-vacuity)
 
@@ -1016,6 +1039,19 @@ theorem delivered_within (h : Trace bad evs) (hd : Event.delivered B A n q time 
 `authenticity` is non-injective agreement of the recipient with the sender on
 `(A, B, n, q, time, t)`; `injective_agreement` adds injectivity. `deliveries_le_one` needs no
 honesty assumption: each delivery's number is below the counter after it (`delivered_seq_lt`).
+
+### 7.9a Rotation (`Model.Rotation`, Stage 43)
+
+```lean
+theorem rotSig_parts_spies (h : Run rcv bad evs) (hA : A ∉ bad)
+    (hs : Msg.sign A ⦃.tag .rotate, y⦄ ∈ parts (spies bad evs)) :
+    ∃ A', y = ⦃.agent A, .agent A'⦄ ∧ Event.says A .spy (rotSig A A') ∈ evs
+theorem rotation_authentic (h : Run rcv bad evs) (hA : A ∉ bad)
+    (hd : Event.adopted B A A' ∈ evs) : Event.says A .spy (rotSig A A') ∈ evs
+theorem rotation_possible (hA : A ∉ bad) (hB : B ∉ bad) :
+    Trace bad [.adopted B A A', .says A .spy (rotSig A A')]
+theorem adopted_of_bad (hA : A ∈ bad) (hB : B ∉ bad) : Trace bad [.adopted B A A']
+```
 
 ### 7.10 Ordered delivery (`Model.Ordering`, Stage 33)
 

@@ -28,6 +28,7 @@ import Test.E2E.Scenarios
 import Test.Model.Symbolic
 import Test.Model.Reading
 import Test.Model.Abstraction
+import Test.Model.Rotation
 import Test.Unit.Revocation
 import Test.Client.Rotation
 
@@ -131,6 +132,7 @@ def allSuites : List Suite := [
   LeanChat.Test.Model.Symbolic.suite,
   LeanChat.Test.Model.Reading.suite,
   LeanChat.Test.Model.Abstraction.suite,
+  LeanChat.Test.Model.Rotation.suite,
   LeanChat.Test.Unit.Revocation.revocationSuite,
   LeanChat.Test.Unit.Revocation.rotationSuite,
   LeanChat.Test.Client.Rotation.contactsSuite,

@@ -138,6 +138,12 @@ theorem key_used_of_crypt (h : Run rcv bad evs) {K : Key} {x : Msg}
     rcases hc with e | hc
     · cases e
     · exact used_mono _ (crypt_used_of_fake (synth.mpair (synth.tag _) hX) ih hc)
+  | rotate _ _ ih =>
+    rw [spies_says, rotSig, parts_insert_sign] at hc
+    rcases hc with e | hc
+    · cases e
+    · exact used_mono _ (crypt_used_of_fake (synth.mpair (synth.tag _) (rotPayload_synth _ _)) ih hc)
+  | adopt _ _ _ ih => exact used_mono _ (ih (by simpa using hc))
 
 /-- An unused key opens nothing the attacker has. -/
 theorem not_mem_keysFor_of_unused (h : Run rcv bad evs) {k : Nat}
@@ -191,7 +197,7 @@ theorem sent_suffix (h : Run rcv bad evs) {A B : Agent} {n q time t : Nat}
     · exact ⟨k, evs, List.suffix_refl _⟩
     · obtain ⟨k, evs₀, hsuf⟩ := ih hs
       exact ⟨k, evs₀, hsuf.trans ((List.suffix_cons _ _).trans (List.suffix_cons _ _))⟩
-  | fake _ _ ih | gen _ _ _ ih | recv _ _ _ _ ih | oracle _ _ _ ih | skip _ _ _ ih =>
+  | fake _ _ ih | gen _ _ _ ih | recv _ _ _ _ ih | oracle _ _ _ ih | rotate _ _ ih | adopt _ _ _ ih | skip _ _ _ ih =>
     simp only [List.mem_cons, reduceCtorEq, false_or] at hs
     obtain ⟨k, evs₀, hsuf⟩ := ih hs
     exact ⟨k, evs₀, hsuf.trans (List.suffix_cons _ _)⟩
@@ -248,6 +254,17 @@ theorem sessKey_secret (h : Run rcv bad evs) {A B : Agent} {n q time t k : Nat} 
       rintro (e | hk)
       · cases e
       · exact ih hs ((fake_analz_key (synth.mpair (synth.tag _) hX)).mp hk)
+  | rotate _ _ ih =>
+    rcases List.suffix_cons_iff.mp hs with e | hs
+    · cases e
+    · rw [spies_says, rotSig, analz_insert_sign]
+      rintro (e | hk)
+      · cases e
+      · exact ih hs ((fake_analz_key (synth.mpair (synth.tag _) (rotPayload_synth _ _))).mp hk)
+  | adopt _ _ _ ih =>
+    rcases List.suffix_cons_iff.mp hs with e | hs
+    · cases e
+    · simp only [spies_adopted]; exact ih hs
 
 /-- **The session key of every message an agent sends to an honest recipient stays secret.** -/
 theorem sent_sessKey_secret (h : Run rcv bad evs) {A B : Agent} {n q time t : Nat}

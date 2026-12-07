@@ -1,4 +1,5 @@
 import LeanChat.Security.Simulation
+import LeanChat.Model.Rotation
 import LeanChat.Model.Ordering
 
 /-!
@@ -68,6 +69,12 @@ theorem delivered_except_skips (h : Trace bad evs) {B A : Agent} (hA : A ∉ bad
     (∃ x ∈ Model.deliveredSeq evs B A, x.2.1 = i ∧ x ∈ Model.sentSeq evs A B) ∨
       ∃ j evs₁ evs₀, evs = evs₁ ++ Event.skipped B A j :: evs₀ ∧ Model.nextIn evs₀ B A ≤ i ∧ i < j :=
   Model.delivered_except_skips h hA hi
+
+/-- **Rotation is authentic** (symbolic, Stage 43): a rotation of honest `A`'s key that an honest
+    client adopted was made by `A`. -/
+theorem rotation_authentic (h : Trace bad evs) {B A A' : Agent} (hA : A ∉ bad)
+    (hd : Event.adopted B A A' ∈ evs) : Event.says A .spy (rotSig A A') ∈ evs :=
+  Model.rotation_authentic h hA hd
 
 /-- **No replay** (symbolic). -/
 theorem no_replay (h : Trace bad evs) {B A : Agent} {n q time t now : Nat} :

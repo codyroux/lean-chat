@@ -67,6 +67,7 @@ import LeanChat.Model.SessionKeys
 import LeanChat.Model.Confidentiality
 import LeanChat.Model.Authenticity
 import LeanChat.Model.Ordering
+import LeanChat.Model.Rotation
 import LeanChat.Security.Execution
 import LeanChat.Security.Reading
 import LeanChat.Security.Abstraction
@@ -158,7 +159,9 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
   no one else, and delivered by no other client (Stage 28); `LeanChat.Model.Authenticity` —
   `authenticity`, `no_replay`, `injective_agreement` (Stage 29), and freshness (Stage 36);
   `LeanChat.Model.Ordering` — `delivered_prefix`, `delivered_except_skips`: what a client delivers
-  from an honest sender is what it sent, in order, without gaps except those skipped (Stage 33).
+  from an honest sender is what it sent, in order, without gaps except those skipped (Stage 33);
+  `LeanChat.Model.Rotation` — `rotation_authentic`: a rotation an honest client adopted from an
+  honest key was made by it (Stage 43).
 * `LeanChat.Security.Execution` — deployments and runs of the concrete code on bytes (no assumption);
   `LeanChat.Trust.Assumptions` — the environment assumptions and `ReadDerivable`, bundled as
   `Assumptions`; `LeanChat.Security` — **the security theorems** (read first): the symbolic ones, and
