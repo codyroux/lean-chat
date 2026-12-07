@@ -58,7 +58,7 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S39 The narrower assumption; `DolevYaoSound` proved | ✅ done | §10.3. `Trust.DolevYao.ReadDerivable`: what an honest client accepts reads (`readWire`, `readingAt`) as a term in `synth (analz (spies …))` of the abstraction plus the step's `gens`. `Security.Simulation`: `DolevYaoSound` moved there and proved, `dolevYaoSound : ReadDerivable → DolevYaoSound`, by `trace_abstract` (induction on `Exec`, one lemma per step). `Assumptions` takes `ReadDerivable` in place of `DolevYaoSound`; every concrete theorem keeps its statement. No primitive contract and no key assumption needed (they move to S40) |
 | S40 What the assumption still says | ✅ done | §10.3. `Security.ReadCases`: `readDerivable_leaked` (a leaked sender's message is the attacker's; only `localSecrecy`) and `readDerivable_replay` (an honest send's bytes, read by their recipient, are the term the send said; contracts and `Environment.wellFormedKeys`); `readDerivable_of_rest`: these and `ReadDerivableRest` (non-leaked sender, not a replay: unforgeability and IND-CCA) give `ReadDerivable`. A session key now reads with its send's index only with its send's envelope. `ReadDerivable` is per deployment. Docs: SECURITY_PROOF, ASSUMPTIONS, PROTOCOL_MODEL (the simulation, as a diagram and statements) |
 | S41 Revocation certificates and rotation notices | ✅ done | Stretch goal: key rotation and revocation (§10.4). Formats: OpenPGP key revocations (make, verify, read; gpg's certificates), and lean-chat rotation notices signed by the old key with their own tag; a rotation is never a chat message and the reverse |
-| S42 Rotation and revocation in the client and server | ⏳ planned | §10.4. Contacts with a status; `lean-chat revoke`, `rotate`, `contact import`; the server stores and serves revocations and notices; gpg interop rows |
+| S42 Rotation and revocation in the client and server | ✅ done | §10.4. Contacts with a status; `lean-chat revoke`, `rotate`, `contact import`; the server stores and serves revocations and notices; gpg interop rows |
 | S43 Rotation in the model | ⏳ planned | §10.4. A rotation tag and events; `rotation_authentic`: a rotation adopted from an honest key was made by it |
 | S44 Pins in the run | ⏳ planned | §10.4. `Exec` with pins that change; no delivery from a key after its revocation or rotation is recorded (no assumption); the bridge extended |
 | S45 Persons | ⏳ planned | §10.4. Keys have owners; pins obtained by rotation from unleaked keys belong to the contact's owner; authenticity per person. Docs |
@@ -1693,6 +1693,37 @@ old key vouches for the new one. Two theorems:
 - Server: `POST /keys/{fpr}/revocation`, `POST /keys/{fpr}/rotation`, served with the key; log
   events, replayed.
 - Interop rows: gpg imports our revocation and shows the key revoked; we import gpg's.
+- *As built:* as planned, with these details.
+  - **`Client.Contacts`** holds the contact model and every change to it, as pure functions:
+    `applyRevocation`, `applyRotation`, `applyKeyBlock`, `applyUpdate`. A contact keeps its former
+    keys (each with the notice that ended it, and where it came from), how its key was pinned
+    (`rotatedFrom`), a suspension (D23) and the server name it was fetched under. `pinned` gives
+    `Concrete.receive` only live keys, so the protocol did not change: a message from a revoked or
+    rotated-away key fails check 2 ("not one of your contacts"), and `explainRejection` adds why,
+    from the sender its envelope claims.
+  - **D23 follows the rotation chain**: the keys pinned by rotation since the last key pinned out
+    of band (`rotationChain`). "Compromised" and no reason count as compromise.
+  - **The profile's own key carries its revocation** (in `secret.asc`), so `checkOwnKey`,
+    `export-key` and `whoami` see it with no new file. `keygen` writes `revocation.asc` ahead.
+    `rotate` and `revoke` replace `secret.asc` atomically (`replaceSecretFile`); `keygen` still
+    never overwrites it.
+  - **`rotate` restarts the sent counters** (the new key is a new sender, so each contact expects
+    number 0 from it) and refuses while the outbox holds messages composed with the old key. The old
+    secret key is kept under `former/`, and `inbox` also reads its mailbox.
+  - **Updates from the server**: `send` checks its contact first, `inbox` every contact fetched from
+    the server, `contact fetch` an existing contact (it used to refuse). Notices are replayed oldest
+    first; those about keys a contact already left are stale, those about keys nobody pinned
+    unknown, and both are skipped.
+    If the server cannot be reached, `send` warns and goes on, so the message waits in the outbox as
+    before (D11): a server can always withhold updates, so this gives nothing away.
+  - **Server**: `rotate` and `revoke` endpoints; the name moves to the new key and the old key's
+    mailbox stays open. The state records its key events in order (`keyEvents`), which is what
+    compaction now writes, so the log keeps every key a name held.
+  - **The notice file** format and `readNoticeFile` live in `Protocol.Rotation`, shared by client and
+    server; contacts JSON is version 2 (version 1 still read).
+  - Suites `contacts-update` (18 checks), `server-rotation` (5), `rotation-cli` (16),
+    `rotation-online` (6); `online-chat` changed for `contact fetch` of an existing contact. The
+    interop matrix gained a revoke row in both directions.
 
 **S43 · Rotation in the model**
 - `Tag.rotate`; events `rotated A A'` (honest `A` names `A'`) and `adopted B A A'` (honest `B`

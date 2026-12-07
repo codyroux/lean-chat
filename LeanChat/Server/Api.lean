@@ -4,6 +4,7 @@ import LeanChat.OpenPGP.KeyFile
 import LeanChat.OpenPGP.KeyCheck
 import LeanChat.OpenPGP.Message
 import LeanChat.Protocol.Concrete
+import LeanChat.Protocol.Rotation
 import LeanChat.Version
 
 /-!
@@ -18,7 +19,9 @@ checks is hygiene: well-formed names, keys, fingerprints and messages, and size 
 |--------|----------------------------------------|-----------------------|------------------------------------------|
 | `GET`  | `/v1/health`                           |                       | `200 {status, version}`                  |
 | `POST` | `/v1/users`                            | `{name, publicKey}`   | `201 {name, fingerprint}`; `409` if taken |
-| `GET`  | `/v1/users/{name}`                     |                       | `200 {name, fingerprint, publicKey}`     |
+| `GET`  | `/v1/users/{name}`                     |                       | `200 {name, fingerprint, publicKey, rotations, revocations}` |
+| `POST` | `/v1/users/{name}/rotation`            | `{notice}`            | `201 {fingerprint}`                      |
+| `POST` | `/v1/users/{name}/revocation`          | `{revocation}`        | `201 {fingerprint}`                      |
 | `POST` | `/v1/mailbox/{fpr}`                    | `{message}`           | `201 {id}`                               |
 | `GET`  | `/v1/mailbox/{fpr}?after=ID&limit=N`   |                       | `200 {messages: [{id, message}], next}`  |
 
@@ -33,6 +36,14 @@ accepted only for registered keys, so mailboxes are as many as users. A mailbox 
 messages, which the threat model allows (the server can always drop them); refusing new messages
 instead would close a full mailbox for good, since there is no way to delete messages.
 
+**Rotation and revocation** (Stage 42, `docs/PLAN.md` §10.4). A user's key can name its successor
+(`POST …/rotation`, a rotation notice file): the name then holds the new key, and the old key's
+mailbox stays open for messages in flight. A key the name holds or held can be revoked (`POST
+…/revocation`, a revocation certificate). The server checks both (the notice is signed by the
+name's current, unrevoked key and the new key is usable and not registered; the revocation verifies
+under one of the name's keys) and serves them with the user (`rotations`, oldest first;
+`revocations`). It cannot forge them, only withhold them; clients check them again.
+
 **Events.** `handle` decides the response and the change, an `Event`; `State.apply` makes the change.
 `route` is the two together, and `Server.Store` writes each event to the log before applying it, so
 replaying the log rebuilds the state (`route_log`).
@@ -44,7 +55,7 @@ enough; `route_log`, the state after a request is the replay of the log with the
 
 namespace LeanChat.Server
 
-open LeanChat.OpenPGP LeanChat.Protocol.Concrete
+open LeanChat.OpenPGP LeanChat.Protocol LeanChat.Protocol.Concrete
 
 /-- A registered user. -/
 structure User where
@@ -68,28 +79,50 @@ structure Limits where
   /-- Messages kept per mailbox (the newest); at least 1. -/
   maxMailbox : Nat := 10000
 
+/-- A change to the state; what the server's log records. -/
+inductive Event where
+  | registered (u : User)
+  | stored (box : String) (m : Stored)
+  /-- The name's key named its successor in `notice` (a rotation notice file); `u` holds the new key. -/
+  | rotated (name : String) (notice : String) (u : User)
+  /-- The key with fingerprint `fpr` (lower-case hex) was revoked by `revocation` (armored). -/
+  | revoked (fpr : String) (revocation : String)
+  deriving Repr, Inhabited
+
 structure State where
   users : Std.HashMap String User := {}
-  /-- The name each registered key is registered under, by fingerprint (lower-case hex). -/
+  /-- The name each registered key is registered under, by fingerprint (lower-case hex): every key a
+      name has held. -/
   owners : Std.HashMap String String := {}
+  /-- Every key registered or rotated to, armored, by fingerprint (lower-case hex). -/
+  keys : Std.HashMap String String := {}
+  /-- Each name's rotation notices, oldest first. -/
+  notices : Std.HashMap String (Array String) := {}
+  /-- Revocations, by the fingerprint of the key they revoke (lower-case hex). -/
+  revocations : Std.HashMap String String := {}
+  /-- The events about users and keys, in order: what compaction keeps of them. -/
+  keyEvents : Array Event := #[]
   /-- Mailboxes by recipient fingerprint (lower-case hex), oldest first. -/
   mailboxes : Std.HashMap String (Array Stored) := {}
   nextId : Nat := 1
   limits : Limits := {}
 
-/-- A change to the state; what the server's log records. -/
-inductive Event where
-  | registered (u : User)
-  | stored (box : String) (m : Stored)
-  deriving Repr, Inhabited
-
 /-- The last `n` elements of `a`. -/
 def keepLast {α : Type} (n : Nat) (a : Array α) : Array α :=
   if a.size ≤ n then a else (a.toList.drop (a.size - n)).toArray
 
-def State.apply (st : State) : Event → State
-  | .registered u => { st with users := st.users.insert u.name u,
-                               owners := st.owners.insert (hexOf u.fingerprint) u.name }
+def State.apply (st : State) (e : Event) : State :=
+  match e with
+  | .registered u =>
+    { st with users := st.users.insert u.name u, owners := st.owners.insert (hexOf u.fingerprint) u.name,
+              keys := st.keys.insert (hexOf u.fingerprint) u.publicKey, keyEvents := st.keyEvents.push e }
+  | .rotated name notice u =>
+    { st with users := st.users.insert name u, owners := st.owners.insert (hexOf u.fingerprint) name,
+              keys := st.keys.insert (hexOf u.fingerprint) u.publicKey,
+              notices := st.notices.insert name ((st.notices.getD name #[]).push notice),
+              keyEvents := st.keyEvents.push e }
+  | .revoked fpr revocation =>
+    { st with revocations := st.revocations.insert fpr revocation, keyEvents := st.keyEvents.push e }
   | .stored box m =>
     { st with mailboxes := st.mailboxes.insert box (keepLast st.limits.maxMailbox ((st.mailboxes.getD box #[]).push m)),
               nextId := max st.nextId (m.id + 1) }
@@ -161,10 +194,58 @@ def register (now : Nat) (st : State) (body : String) : Option Event × Response
             (some (.registered u),
              created (Lean.Json.mkObj [("name", name), ("fingerprint", hexOf u.fingerprint)]))
 
+/-- The fingerprints of the keys `name` holds or held. -/
+def State.keysOf (st : State) (name : String) : List String :=
+  (st.owners.toList.filter (·.2 == name)).map (·.1)
+
 def lookup (st : State) (name : String) : Response :=
   match st.users.get? name with
-  | some u => ok (Lean.Json.mkObj [("name", u.name), ("fingerprint", hexOf u.fingerprint), ("publicKey", u.publicKey)])
+  | some u =>
+    let revs := (st.keysOf name).filterMap st.revocations.get?
+    ok (Lean.Json.mkObj [("name", u.name), ("fingerprint", hexOf u.fingerprint), ("publicKey", u.publicKey),
+      ("rotations", Lean.toJson (st.notices.getD name #[])), ("revocations", Lean.toJson revs.toArray)])
   | none => failure 404 s!"no user named '{name}'"
+
+/-- A rotation of `name`'s key, by a notice file. -/
+def rotate (now : Nat) (st : State) (name : String) (body : String) : Option Event × Response :=
+  match st.users.get? name with
+  | none => (none, failure 404 s!"no user named '{name}'")
+  | some u =>
+    match (do
+        let text ← (json? body >>= (·.getObjValAs? String "notice")).mapError (400, ·)
+        if st.revocations.contains (hexOf u.fingerprint) then
+          throw (409, s!"the key of '{name}' is revoked: a revoked key names no successor")
+        let old ← (readKeyBlock (Bytes.ofString u.publicKey)).mapError (500, ·)
+        let (notice, newKey) ← (readNoticeFile text).mapError (400, ·)
+        discard <| (verifyRotation old newKey notice).mapError (400, ·)
+        discard <| (checkKey newKey now).mapError fun e => (400, s!"the new key cannot be used: {e}")
+        let fpr := fingerprint newKey
+        if let some other := st.owners.get? (hexOf fpr) then
+          throw (409, s!"the new key is already registered, as '{other}'")
+        return (text, ({ name, fingerprint := fpr, publicKey := armorKey newKey } : User))
+        : Except (Nat × String) (String × User)) with
+    | .error (status, e) => (none, failure status e)
+    | .ok (text, u') =>
+      (some (.rotated name text u'), created (Lean.Json.mkObj [("fingerprint", hexOf u'.fingerprint)]))
+
+/-- A revocation of one of the keys `name` holds or held. -/
+def revoke (st : State) (name : String) (body : String) : Option Event × Response :=
+  if !st.users.contains name then (none, failure 404 s!"no user named '{name}'")
+  else
+    match (do
+        let text ← (json? body >>= (·.getObjValAs? String "revocation")).mapError (400, ·)
+        let sig ← (readRevocation text.toUTF8).mapError (400, ·)
+        let revoked := (st.keysOf name).filter fun f =>
+          match st.keys.get? f >>= fun k => (readKeyBlock (Bytes.ofString k)).toOption with
+          | some k => (verifyRevocation k.primary sig).toBool
+          | none => false
+        let some f := revoked.head?
+          | throw (400, s!"the revocation does not revoke a key '{name}' holds or held")
+        if st.revocations.contains f then throw (409, "this key is already revoked")
+        return (f, armorRevocation sig)
+        : Except (Nat × String) (String × String)) with
+    | .error (status, e) => (none, failure status e)
+    | .ok (f, text) => (some (.revoked f text), created (Lean.Json.mkObj [("fingerprint", f)]))
 
 /-- Check that `text` is an armored lean-chat message; return it re-armored. -/
 def checkMessage (limits : Limits) (text : String) : Except (Nat × String) String := do
@@ -220,6 +301,8 @@ def handle (now : Nat) (st : State) (req : Request) : Option Event × Response :
     | "GET", ["v1", "health"] => (none, ok (Lean.Json.mkObj [("status", "ok"), ("version", LeanChat.version)]))
     | "POST", ["v1", "users"] => register now st req.body
     | "GET", ["v1", "users", name] => (none, lookup st name)
+    | "POST", ["v1", "users", name, "rotation"] => rotate now st name req.body
+    | "POST", ["v1", "users", name, "revocation"] => revoke st name req.body
     | "POST", ["v1", "mailbox", f] =>
       match mailboxKey f with
       | some box => post st box req.body
@@ -228,7 +311,8 @@ def handle (now : Nat) (st : State) (req : Request) : Option Event × Response :
       match mailboxKey f with
       | some box => (none, fetchResponse st box params)
       | none => (none, failure 400 "a mailbox is named by a lean-chat fingerprint (64 hex digits)")
-    | _, ["v1", "health"] | _, ["v1", "users"] | _, ["v1", "users", _] | _, ["v1", "mailbox", _] =>
+    | _, ["v1", "health"] | _, ["v1", "users"] | _, ["v1", "users", _] | _, ["v1", "mailbox", _]
+    | _, ["v1", "users", _, "rotation"] | _, ["v1", "users", _, "revocation"] =>
       (none, failure 405 s!"method {req.method} is not allowed here")
     | _, _ => (none, failure 404 "no such endpoint")
 

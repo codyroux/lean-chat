@@ -15,6 +15,7 @@ lean-chat whoami                             the profile's key and lean-chat fin
 lean-chat export-key [-o FILE]               the public key, to give to contacts
 lean-chat contact add NAME KEY.asc --fingerprint FPR
 lean-chat contact list | contact remove NAME
+lean-chat contact import FILE                a revocation or rotation notice for a contact
 lean-chat seal NAME [TEXT...] [-o FILE]      a message to a contact (TEXT, or standard input)
 lean-chat open FILE                          decrypt, check (checks 1–6) and show a message
 ```
@@ -22,6 +23,11 @@ lean-chat open FILE                          decrypt, check (checks 1–6) and s
 `contact add` pins a key under the lean-chat fingerprint the user compared out of band; without
 `--fingerprint` it shows the key's fingerprint and pins nothing. The key must pass `checkKey` (good
 self-signatures, not expired), as must the recipient's key and our own when sealing.
+
+`keygen` also writes a revocation certificate ahead (`revocation.asc` in the profile), as gpg does,
+to revoke the key if it is ever lost. `contact import` applies a revocation certificate, a rotation
+notice file or a key carrying revocations to the contacts (`Client.Contacts`, Stage 42): a revoked or
+rotated-away key is no longer used, and messages from it are refused with the reason.
 
 `open` shows a message only after it is recorded in the inbox; opening it again reports a replay. A
 message that arrives before an earlier one from its sender is held, and shown after it.
@@ -51,6 +57,12 @@ structure Opts where
   keep : Option String := none
   /-- `archive`: keep the messages of the last this many days. -/
   days : Option String := none
+  /-- `revoke`: the reason (compromised, superseded, retired, none). -/
+  reason : Option String := none
+  /-- `revoke`: a description of the reason. -/
+  text : Option String := none
+  /-- `revoke`: publish this certificate instead of making one. -/
+  certificate : Option String := none
   positional : List String := []
 
 /-- Parse options; `-` alone is a positional argument (standard input). -/
@@ -75,6 +87,9 @@ def parseOpts : List String → Except String Opts
     | "--interval" => withValue fun o v => { o with interval := some v }
     | "--keep" => withValue fun o v => { o with keep := some v }
     | "--days" => withValue fun o v => { o with days := some v }
+    | "--reason" => withValue fun o v => { o with reason := some v }
+    | "--text" => withValue fun o v => { o with text := some v }
+    | "--certificate" => withValue fun o v => { o with certificate := some v }
     | _ =>
       if a.startsWith "-" && a != "-" then .error s!"unknown option {a}"
       else do
@@ -132,6 +147,14 @@ def checkOwnKey (b : SecretKeyBlock) : IO Unit := do
   unless b.decryptionKeys.any (·.pub == sub) do
     throw (IO.userError "this key cannot be used: the secret of its encryption subkey is missing")
 
+/-- Write a revocation certificate ahead (`revocation.asc`), as gpg does: to revoke the key if it is
+    lost. Whoever has it can revoke the key, so it is kept like the secret key. -/
+def writeRevocationAhead (p : Profile) (b : SecretKeyBlock) : IO Unit := do
+  let sig ← orFail "cannot make the revocation certificate"
+    (b.revoke (← KeyGen.now) RevocationReason.noReason [])
+  replaceSecretFile p.revocationPath (armorRevocation sig)
+  IO.println s!"a revocation certificate for this key is in {p.revocationPath}: keep a copy somewhere safe"
+
 def printIdentity (p : Profile) (b : SecretKeyBlock) : IO Unit := do
   IO.println s!"profile: {p.name} ({p.dir})"
   for (u, _) in b.pub.userIds do IO.println s!"user ID: {userIdText u}"
@@ -148,6 +171,7 @@ def keygen (args : List String) : IO UInt32 :=
       p.withLock do
         p.saveSecret b
         IO.println s!"imported the key into profile '{p.name}'"
+        writeRevocationAhead p b
         printIdentity p b
       return 0
     | none, [userId] =>
@@ -156,6 +180,7 @@ def keygen (args : List String) : IO UInt32 :=
         let b ← KeyGen.generateIO (Bytes.toList (Bytes.ofString userId))
         p.saveSecret b
         IO.println s!"new key for profile '{p.name}' (secret key in {p.secretPath}, unprotected: keep it private)"
+        writeRevocationAhead p b
         printIdentity p b
       return 0
     | none, [_, _] => Keygen.run o.positional
@@ -184,7 +209,8 @@ def contactUsage : String :=
   "usage: lean-chat contact add NAME KEY.asc --fingerprint FINGERPRINT\n" ++
   "       lean-chat contact fetch NAME [--fingerprint FINGERPRINT] [--server URL]\n" ++
   "       lean-chat contact list\n" ++
-  "       lean-chat contact remove NAME"
+  "       lean-chat contact remove NAME\n" ++
+  "       lean-chat contact import FILE   (a revocation certificate, rotation notice, or revoked key)"
 
 def checkContactName (name : String) : IO Unit :=
   unless profileNameOk name do
@@ -198,15 +224,17 @@ def checkTypedFingerprint (typed : String) (fpr : List UInt8) (source : String) 
   if expected ≠ fpr then
     throw (IO.userError s!"{source} does not have the fingerprint you gave: it has\n      {showFingerprint fpr}\nDo not add it; check how you got the key.")
 
-/-- Pin `key` as the contact `name`, once its fingerprint has been confirmed. -/
-def pinContact (p : Profile) (name : String) (key : KeyBlock) : IO Unit := do
+/-- Pin `key` as the contact `name`, once its fingerprint has been confirmed; `serverName` is the
+    name it was fetched under, if it was. -/
+def pinContact (p : Profile) (name : String) (key : KeyBlock) (serverName : Option String := none) :
+    IO Unit := do
   let fpr := fingerprint key
   p.withLock do
     let cs ← p.loadContacts
     if cs.any (·.name == name) then throw (IO.userError s!"there is already a contact named '{name}'")
     if let some c := cs.find? (·.fingerprint == fpr) then
       throw (IO.userError s!"this key is already pinned as contact '{c.name}'")
-    p.saveContacts (cs ++ [{ name, fingerprint := fpr, key }])
+    p.saveContacts (cs ++ [{ name, fingerprint := fpr, key, serverName }])
   IO.println s!"added contact '{name}' ({showFingerprint fpr})"
 
 def contact (args : List String) : IO UInt32 :=
@@ -229,7 +257,16 @@ def contact (args : List String) : IO UInt32 :=
     | ["list"] =>
       for c in ← p.loadContacts do
         let uid := (c.key.userIds.head?.map (userIdText ·.1)).getD ""
-        IO.println s!"{c.name}  {showFingerprint c.fingerprint}  {uid}"
+        let status := if c.status == "pinned" then "" else s!"  ({c.status})"
+        IO.println s!"{c.name}  {showFingerprint c.fingerprint}  {uid}{status}"
+      return 0
+    | ["import", file] =>
+      let u ← orFail file (readUpdate (← IO.FS.readBinFile file))
+      let said ← p.withLock do
+        let (cs, said) ← orFail file (applyUpdate (← p.loadContacts) u (← KeyGen.now))
+        p.saveContacts cs
+        pure said
+      for l in said do IO.println l
       return 0
     | ["remove", name] =>
       p.withLock do
@@ -258,6 +295,7 @@ def findContact (p : Profile) (name : String) : IO Contact := do
 
 /-- Check both keys (they may have expired). -/
 def checkKeys (me : SecretKeyBlock) (c : Contact) : IO Unit := do
+  if let some why := c.refusal then throw (IO.userError why)
   checkOwnKey me
   discard <| orFail s!"the key of '{c.name}' cannot be used" (checkKey c.key (← KeyGen.now))
 
@@ -311,7 +349,8 @@ def «open» (args : List String) : IO UInt32 :=
         IO.eprintln s!"lean-chat open: message {got + 1} from {sender} held: message {expected + 1} has not arrived yet; it will be shown after it"
         return 0
       | (.rejected r, _) =>
-        IO.eprintln s!"lean-chat open: message rejected: {r}"
+        let why := explainRejection (← p.loadSecret) (← p.loadContacts) (Bytes.toList data) r
+        IO.eprintln s!"lean-chat open: message rejected: {why}"
         return 1
     | _ => usageError openUsage
 

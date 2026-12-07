@@ -55,25 +55,69 @@ open LeanChat.OpenPGP LeanChat.Protocol LeanChat.Protocol.Concrete
 
 /-! ## JSON forms -/
 
+def FormerKey.toJson (f : FormerKey) : Lean.Json :=
+  Lean.Json.mkObj ([("fingerprint", Lean.toJson (hexOf f.fingerprint)), ("key", Lean.toJson (armorKey f.key))] ++
+    (f.notice.map fun n => [("notice", Lean.toJson n)]).getD [] ++
+    (f.rotatedFrom.map fun r => [("rotatedFrom", Lean.toJson (hexOf r))]).getD [])
+
 def Contact.toJson (c : Contact) : Lean.Json :=
-  Lean.Json.mkObj [("name", c.name), ("fingerprint", hexOf c.fingerprint), ("key", armorKey c.key)]
+  Lean.Json.mkObj ([("name", Lean.toJson c.name), ("fingerprint", Lean.toJson (hexOf c.fingerprint)),
+      ("key", Lean.toJson (armorKey c.key))] ++
+    (c.rotatedFrom.map fun r => [("rotatedFrom", Lean.toJson (hexOf r))]).getD [] ++
+    (if c.former.isEmpty then [] else [("former", Lean.Json.arr (c.former.map FormerKey.toJson).toArray)]) ++
+    (c.suspended.map fun w => [("suspended", Lean.toJson w)]).getD [] ++
+    (c.serverName.map fun n => [("serverName", Lean.toJson n)]).getD [])
+
+/-- An optional field. -/
+def optField {α : Type} [Lean.FromJson α] (j : Lean.Json) (k : String) : Except String (Option α) :=
+  match j.getObjVal? k with
+  | .ok v => some <$> Lean.fromJson? v
+  | .error _ => pure none
+
+def fingerprintField (what s : String) : Except String (List UInt8) :=
+  match parseFingerprint s with
+  | some f => pure f
+  | none => throw s!"{what}: the fingerprint is not 64 hex digits"
+
+/-- A key pinned under `fpr`: it must have that fingerprint. -/
+def keyField (what : String) (fpr : List UInt8) (text : String) : Except String KeyBlock := do
+  let key ← (readKeyBlock (Bytes.ofString text)).mapError (s!"{what}: " ++ ·)
+  if Concrete.fingerprint key ≠ fpr then
+    throw s!"{what}: the stored key does not have the fingerprint it is pinned under"
+  return key
+
+def FormerKey.fromJson? (name : String) (j : Lean.Json) : Except String FormerKey := do
+  let what := s!"contact {name}, former key"
+  let fpr ← fingerprintField what (← j.getObjValAs? String "fingerprint")
+  let key ← keyField what fpr (← j.getObjValAs? String "key")
+  let rotatedFrom ← match ← optField (α := String) j "rotatedFrom" with
+    | some r => some <$> fingerprintField what r
+    | none => pure none
+  return { fingerprint := fpr, key, notice := ← optField j "notice", rotatedFrom }
 
 def Contact.fromJson? (j : Lean.Json) : Except String Contact := do
   let name ← j.getObjValAs? String "name"
-  let some fpr := parseFingerprint (← j.getObjValAs? String "fingerprint")
-    | throw s!"contact {name}: the fingerprint is not 64 hex digits"
-  let key ← (readKeyBlock (Bytes.ofString (← j.getObjValAs? String "key"))).mapError (s!"contact {name}: " ++ ·)
-  if Concrete.fingerprint key ≠ fpr then
-    throw s!"contact {name}: the stored key does not have the fingerprint it is pinned under"
-  return { name, fingerprint := fpr, key }
+  let what := s!"contact {name}"
+  let fpr ← fingerprintField what (← j.getObjValAs? String "fingerprint")
+  let key ← keyField what fpr (← j.getObjValAs? String "key")
+  let rotatedFrom ← match ← optField (α := String) j "rotatedFrom" with
+    | some r => some <$> fingerprintField what r
+    | none => pure none
+  let former ← match j.getObjValAs? (Array Lean.Json) "former" with
+    | .ok items => items.toList.mapM (FormerKey.fromJson? name)
+    | .error _ => pure []
+  return { name, fingerprint := fpr, key, rotatedFrom, former, suspended := ← optField j "suspended",
+           serverName := ← optField j "serverName" }
 
+/-- Contacts are written as version 2 (Stage 42: former keys, rotation, suspension, server name);
+    version 1 (name, fingerprint, key) is still read. -/
 def renderContacts (cs : List Contact) : String :=
-  (Lean.Json.mkObj [("version", 1), ("contacts", Lean.Json.arr (cs.map Contact.toJson).toArray)]).pretty ++ "\n"
+  (Lean.Json.mkObj [("version", 2), ("contacts", Lean.Json.arr (cs.map Contact.toJson).toArray)]).pretty ++ "\n"
 
 def parseContacts (text : String) : Except String (List Contact) := do
   let j ← Lean.Json.parse text
   let v ← j.getObjValAs? Nat "version"
-  if v ≠ 1 then throw s!"unsupported contacts version {v}"
+  if v ≠ 1 ∧ v ≠ 2 then throw s!"unsupported contacts version {v}"
   let items ← j.getObjValAs? (Array Lean.Json) "contacts"
   items.toList.mapM Contact.fromJson?
 
@@ -254,6 +298,15 @@ def writeSecretFile (path : System.FilePath) (content : String) : IO Unit := do
   IO.setAccessRights path { user := { read := true, write := true } }
   IO.FS.writeFile path content
 
+/-- Replace a file readable only by its owner: a new one is written beside it (owner-only from the
+    start) and renamed over it, so the file is always the old or the new version (Stage 42: `rotate`
+    and `revoke` change the profile's key). -/
+def replaceSecretFile (path : System.FilePath) (content : String) : IO Unit := do
+  let tmp : System.FilePath := path.toString ++ ".new"
+  if ← tmp.pathExists then IO.FS.removeFile tmp
+  writeSecretFile tmp content
+  IO.FS.rename tmp path
+
 /-! ## Loading and saving -/
 
 def readTextIfExists (path : System.FilePath) : IO (Option String) := do
@@ -273,6 +326,28 @@ def Profile.loadSecret (p : Profile) : IO SecretKeyBlock := do
 def Profile.saveSecret (p : Profile) (b : SecretKeyBlock) : IO Unit := do
   p.ensureDir
   writeSecretFile p.secretPath (armorSecretKey b)
+
+/-- Replace the profile's key (`rotate`, `revoke`). -/
+def Profile.replaceSecret (p : Profile) (b : SecretKeyBlock) : IO Unit :=
+  replaceSecretFile p.secretPath (armorSecretKey b)
+
+/-- The revocation certificate `keygen` writes ahead, as gpg does (Stage 42), for a lost key. -/
+def Profile.revocationPath (p : Profile) : System.FilePath := p.dir / "revocation.asc"
+
+/-- Where the profile keeps the secret keys it rotated away from, to read messages still in flight
+    to them. -/
+def Profile.formerDir (p : Profile) : System.FilePath := p.dir / "former"
+
+/-- Keep a secret key the profile rotated away from. -/
+def Profile.saveFormerSecret (p : Profile) (b : SecretKeyBlock) : IO Unit := do
+  IO.FS.createDirAll p.formerDir
+  writeSecretFile (p.formerDir / s!"{hexOf (Concrete.fingerprint b.pub)}.sec.asc") (armorSecretKey b)
+
+/-- The secret keys the profile rotated away from. -/
+def Profile.loadFormerSecrets (p : Profile) : IO (List SecretKeyBlock) := do
+  unless ← p.formerDir.pathExists do return []
+  let files := (← p.formerDir.readDir).toList.filter (·.fileName.endsWith ".sec.asc")
+  files.mapM fun e => do orThrowAt e.path (readSecretKeyBlock (← IO.FS.readBinFile e.path))
 
 def Profile.loadContacts (p : Profile) : IO (List Contact) := do
   match ← readTextIfExists p.contactsPath with

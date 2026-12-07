@@ -90,8 +90,8 @@ def onlineSuite : Suite := .mk "online-chat" do
     checkEq "bob's contacts: still none" (← contactsOf "bob") []
     let (c, out, err) ← lc home "bob" Commands.contactWithFetch ["fetch", "alice", "--fingerprint", hexOf fa]
     check "contact fetch with the right fingerprint: pinned" (c == 0 && contains out "added contact 'alice'") (out ++ err)
-    let (c, _, err) ← lc home "bob" Commands.contactWithFetch ["fetch", "alice", "--fingerprint", hexOf fa]
-    check "fetching a contact again: refused" (c == 1 && contains err "already a contact") err
+    let (c, out, err) ← lc home "bob" Commands.contactWithFetch ["fetch", "alice", "--fingerprint", hexOf fa]
+    check "fetching a contact again: looks for updates, finds none" (c == 0 && contains out "up to date") (out ++ err)
     let (c, _, err) ← lc home "alice" Commands.contactWithFetch ["fetch", "bob"] (input := "no\n") (tty := true)
     check "at a terminal, answering no: nothing pinned" (c == 1 && contains err "Type yes" && contains err "Nothing pinned") err
     checkEq "alice's contacts: still none" (← contactsOf "alice") []

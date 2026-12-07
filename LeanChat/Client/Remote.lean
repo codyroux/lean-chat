@@ -30,6 +30,10 @@ structure User where
   /-- Lower-case hex, as sent by the server (not yet checked against anything). -/
   fingerprint : String
   publicKey : String
+  /-- The name's rotation notice files, oldest first (Stage 42). -/
+  rotations : List String := []
+  /-- Revocations of keys the name holds or held, armored. -/
+  revocations : List String := []
   deriving Repr
 
 structure Message where
@@ -82,7 +86,24 @@ def lookup (srv : Server) (name : String) : IO (Option User) := do
   let (status, j) ← requestJson srv.http "GET" (srv.url.resolve s!"/v1/users/{← segment name}")
   if status == 404 then return none
   if status ≠ 200 then throw (refusal status j)
-  return some { name := ← field j "name", fingerprint := ← field j "fingerprint", publicKey := ← field j "publicKey" }
+  let list (k : String) : List String :=
+    match j.getObjValAs? (Array String) k with
+    | .ok a => a.toList
+    | .error _ => []
+  return some { name := ← field j "name", fingerprint := ← field j "fingerprint", publicKey := ← field j "publicKey",
+                rotations := list "rotations", revocations := list "revocations" }
+
+/-- `POST /v1/users/{name}/rotation`: publish a rotation notice file; the new key's fingerprint. -/
+def postRotation (srv : Server) (name notice : String) : IO String := do
+  let j ← call srv "POST" s!"/v1/users/{← segment name}/rotation" 201 (some (Lean.Json.mkObj [("notice", notice)]))
+  field j "fingerprint"
+
+/-- `POST /v1/users/{name}/revocation`: publish a revocation certificate; the revoked key's
+    fingerprint. -/
+def postRevocation (srv : Server) (name revocation : String) : IO String := do
+  let j ← call srv "POST" s!"/v1/users/{← segment name}/revocation" 201
+    (some (Lean.Json.mkObj [("revocation", revocation)]))
+  field j "fingerprint"
 
 /-- `POST /v1/mailbox/{fpr}`: deliver an armored message; its id on the server. -/
 def post (srv : Server) (fpr : String) (message : String) : IO Nat := do

@@ -12,6 +12,8 @@
 #   encrypt       gpg decrypts ours (good MDC)  |  lean-chat decrypts gpg's -z 0 message
 #   sign+encrypt  gpg decrypts ours and verifies Lena's signature  |  lean-chat opens gpg's -s -e message
 #                 and verifies Greg's signature
+#   revoke        gpg imports `lean-chat revoke`'s certificate and lists Lena's key as revoked  |
+#                 gpg revokes Greg's key; `lean-chat contact import` of the export stops using him
 # plus a row where lean-chat uses gpg-made secret keys: it seals with Greg's key to Lena and opens it.
 # and offline chat (`lean-chat seal`/`open`) between a profile holding Greg's key and one holding Lena's.
 #
@@ -155,6 +157,28 @@ offline_chat() {
   lc open l2g.asc -p greg > shown2.txt
   has 'hi greg' shown2.txt
 }
+# Revocation (Stage 42), after the offline chat: Lena's profile revokes its key and gpg imports the
+# certificate; gpg revokes Greg's key and Lena's profile imports it.
+revoke_us() {
+  export LEAN_CHAT_HOME="$work/home"
+  lc revoke -p lena --reason retired -o lena.rev
+  gpg_ --import lena.rev
+  gpg --batch --with-colons --list-keys lena@example.org > cols.txt
+  has '^pub:r:' cols.txt
+}
+revoke_gpg() {
+  export LEAN_CHAT_HOME="$work/home"
+  printf 'y\n3\nretired by gpg\n\ny\n' |
+    gpg --batch --yes --pinentry-mode loopback --passphrase '' --command-fd 0 \
+      --edit-key "$greg_fpr" revkey save
+  gpg_ --armor --export greg@example.org > greg-revoked.asc
+  lc contact import greg-revoked.asc -p lena > imported.txt
+  has "greg's key is revoked" imported.txt
+  lc contact list -p lena > list.txt
+  has 'NOT USED' list.txt
+  lc seal greg 'still there?' -p lena -o refused.asc 2> refused.err || true
+  has 'revoked' refused.err
+}
 # A cell that must fail: it checks that the harness really detects failures.
 harness_detects_failure() {
   has 'this text is not in the file' msg.txt
@@ -171,6 +195,8 @@ cell seal_us seal_us
 cell seal_gpg seal_gpg
 cell gpg_keys gpg_keys_in_lean_chat
 cell offline offline_chat
+cell revoke_us revoke_us
+cell revoke_gpg revoke_gpg
 cell harness harness_detects_failure
 if [ "${result[harness]}" = PASS ]; then
   echo "the test harness did not detect a failing check" >&2
@@ -185,6 +211,7 @@ printf '%-14s %-18s %-18s\n' keygen "${result[keygen_us]}" "${result[keygen_gpg]
 printf '%-14s %-18s %-18s\n' sign "${result[sign_us]}" "${result[sign_gpg]}"
 printf '%-14s %-18s %-18s\n' encrypt "${result[encrypt_us]}" "${result[encrypt_gpg]}"
 printf '%-14s %-18s %-18s\n' sign+encrypt "${result[seal_us]}" "${result[seal_gpg]}"
+printf '%-14s %-18s %-18s\n' revoke "${result[revoke_us]}" "${result[revoke_gpg]}"
 echo "lean-chat sealing and opening with gpg-made secret keys: ${result[gpg_keys]}"
 echo "offline chat between profiles with a gpg-made and a lean-chat key: ${result[offline]}"
 

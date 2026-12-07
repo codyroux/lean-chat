@@ -119,6 +119,8 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
   certificates (with the sign/verify and read-back proofs); `LeanChat.Protocol.Rotation` — rotation
   notices signed by the old key with their own tag (with the encoding, sign/verify and
   domain-separation proofs) (Stage 41, `docs/PLAN.md` §10.4).
+* `LeanChat.Client.Contacts` — contacts with their former keys; revocations and rotation notices
+  applied to them, and the update files that carry them (Stage 42).
 * `LeanChat.Client.State` — the profile's state (inbox of messages and skips, held messages, sent
   counters, outbox, archived counters), `accept`, holding early messages and releasing them in order,
   `skip`, `archive` (with the

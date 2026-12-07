@@ -37,6 +37,10 @@ def clientSpec : Cli.Spec where
       handler := some Client.Commands.«skip» },
     { name := "archive",  summary := "move older inbox entries to archive.jsonl (--keep N, --days D)", stage := 35,
       handler := some Client.Commands.«archive» },
+    { name := "revoke",   summary := "revoke this profile's key, and publish the revocation", stage := 42,
+      handler := some Client.Commands.«revoke» },
+    { name := "rotate",   summary := "a new key for this profile, named by the old one",     stage := 42,
+      handler := some Client.Commands.«rotate» },
     { name := "dev",      summary := "developer tools (armor, hashes, packet dumps, ...)",  stage := 2,
       handler := some Dev.run }
   ]

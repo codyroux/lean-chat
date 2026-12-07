@@ -11,12 +11,14 @@ the state is always the replay of the log).
 ```
 {"event":"user","name":"alice","fingerprint":"<64 hex>","publicKey":"-----BEGIN PGP PUBLIC KEY BLOCK-----…"}
 {"event":"message","mailbox":"<64 hex>","id":7,"message":"-----BEGIN PGP MESSAGE-----…"}
+{"event":"rotation","name":"alice","notice":"…","fingerprint":"<64 hex>","publicKey":"…"}
+{"event":"revocation","fingerprint":"<64 hex>","revocation":"-----BEGIN PGP PUBLIC KEY BLOCK-----…"}
 ```
 
 * **A torn last line** (the server stopped while writing it) is dropped: that change was never
   answered. Any other line that cannot be read stops the server, with its line number.
-* **Compaction.** After replaying, the log is rewritten with only what the state holds (each user, and
-  the messages the mailboxes still keep, oldest first), to a temporary file that is then renamed over
+* **Compaction.** After replaying, the log is rewritten with only what the state holds (the events
+  about users and keys, in order, and the messages the mailboxes still keep, oldest first), to a temporary file that is then renamed over
   the log. Dropped messages therefore stop taking disk space at the next start.
 * Like the client's files, the log is safe against the process stopping, not against power loss
   (Lean exposes no `fsync`).
@@ -34,6 +36,10 @@ def Event.toJson : Event → Lean.Json
       ("fingerprint", hexOf u.fingerprint), ("publicKey", u.publicKey)]
   | .stored box m => Lean.Json.mkObj [("event", "message"), ("mailbox", box), ("id", m.id),
       ("message", m.message)]
+  | .rotated name notice u => Lean.Json.mkObj [("event", "rotation"), ("name", name), ("notice", notice),
+      ("fingerprint", hexOf u.fingerprint), ("publicKey", u.publicKey)]
+  | .revoked fpr revocation => Lean.Json.mkObj [("event", "revocation"), ("fingerprint", fpr),
+      ("revocation", revocation)]
 
 def Event.fromJson? (j : Lean.Json) : Except String Event := do
   match ← j.getObjValAs? String "event" with
@@ -46,6 +52,16 @@ def Event.fromJson? (j : Lean.Json) : Except String Event := do
     let some box := mailboxKey (← j.getObjValAs? String "mailbox")
       | throw "the mailbox is not a fingerprint (64 hex digits)"
     return .stored box { id := ← j.getObjValAs? Nat "id", message := ← j.getObjValAs? String "message" }
+  | "rotation" =>
+    let name ← j.getObjValAs? String "name"
+    let some fpr := parseFingerprint (← j.getObjValAs? String "fingerprint")
+      | throw "the fingerprint is not 64 hex digits"
+    return .rotated name (← j.getObjValAs? String "notice")
+      { name, fingerprint := fpr, publicKey := ← j.getObjValAs? String "publicKey" }
+  | "revocation" =>
+    let some f := mailboxKey (← j.getObjValAs? String "fingerprint")
+      | throw "the fingerprint is not 64 hex digits"
+    return .revoked f (← j.getObjValAs? String "revocation")
   | e => throw s!"unknown event '{e}'"
 
 def Event.render (e : Event) : String := e.toJson.compress ++ "\n"
@@ -64,12 +80,12 @@ def parseLog (text : String) : Except String (List Event × Bool) := do
     | .error err => throw s!"line {i}: {err}"
   return (events.toList, torn)
 
-/-- The events that rebuild `st`: every user, then every message kept, oldest first. -/
+/-- The events that rebuild `st`: the events about users and keys, in order, then every message
+    kept, oldest first. -/
 def State.compacted (st : State) : List Event :=
-  let users := (st.users.toList.map (·.2)).mergeSort (fun a b => a.name ≤ b.name)
   let msgs := (st.mailboxes.toList.flatMap fun (box, ms) => ms.toList.map (box, ·)).mergeSort
     (fun a b => a.2.id ≤ b.2.id)
-  users.map .registered ++ msgs.map fun (box, m) => .stored box m
+  st.keyEvents.toList ++ msgs.map fun (box, m) => .stored box m
 
 def State.messageCount (st : State) : Nat := st.mailboxes.fold (fun n _ ms => n + ms.size) 0
 

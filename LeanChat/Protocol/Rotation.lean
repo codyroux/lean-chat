@@ -1,4 +1,5 @@
 import LeanChat.Protocol.Concrete
+import LeanChat.OpenPGP.KeyFile
 
 /-!
 # Rotation notices (`docs/PLAN.md` §10.4, D19, Stage 41)
@@ -113,6 +114,30 @@ def verifyRotation (old new : KeyBlock) (m : SignedMessage) : Except String Rota
   if r.oldFpr ≠ Concrete.fingerprint old then throw "the notice is about another key"
   if r.newFpr ≠ Concrete.fingerprint new then throw "the notice names another key as the successor"
   return r
+
+/-! ## Notice files -/
+
+/-- The armor blocks in a text, each from its `BEGIN` line to the end of its `END` line. -/
+def armorBlocks (s : String) : List String :=
+  match s.splitOn "-----BEGIN PGP " with
+  | [] | [_] => []
+  | _ :: blocks => blocks.map ("-----BEGIN PGP " ++ ·)
+
+/-- A rotation notice file: the notice armored as a message, then the new key armored. -/
+def renderNoticeFile (notice : SignedMessage) (newKey : KeyBlock) : String :=
+  Armor.encode { kind := .message, headers := [("Comment", "lean-chat rotation notice")],
+                 data := Bytes.ofList notice.serialize } ++
+  armorKey newKey
+
+/-- Read a rotation notice file: the notice, and the new key. -/
+def readNoticeFile (text : String) : Except String (SignedMessage × KeyBlock) := do
+  let [noticeText, keyText] := armorBlocks text
+    | throw "a rotation notice file holds two armor blocks: the notice, then the new key"
+  let blk ← (Armor.decode noticeText).mapError (s!"the notice: {·}")
+  unless blk.kind == .message do throw "a rotation notice file starts with the notice (a PGP MESSAGE)"
+  let notice ← (readSignedMessage (Bytes.toList blk.data)).mapError (s!"the notice: {·}")
+  let key ← (readKeyBlock keyText.toUTF8).mapError (s!"the new key: {·}")
+  return (notice, key)
 
 /-! ## Proofs -/
 

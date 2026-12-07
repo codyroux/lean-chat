@@ -9,6 +9,8 @@ lean-chat register NAME [--server URL]        publish this profile's key under N
 lean-chat contact fetch NAME [--fingerprint FPR] [--server URL]
 lean-chat send NAME [TEXT...] [--server URL]  a message to a contact, through the server
 lean-chat inbox [--server URL]                fetch, check and show new messages
+lean-chat revoke [--reason R] [--text T] [-o FILE]   revoke this profile's key, and publish it
+lean-chat rotate [USERID] [-o FILE]           a new key for this profile, named by the old one
 ```
 
 `register` remembers the server in the profile (`server.json`); the other commands use it unless
@@ -35,6 +37,21 @@ The server is untrusted (D3), so nothing it says is believed without a check:
 
 `inbox` holds the profile lock from the first fetch to the last save, so two `inbox` processes on
 one profile never interleave: the second is refused.
+
+**Rotation and revocation** (Stage 42, `docs/PLAN.md` §10.4):
+* `revoke` revokes the profile's key (reason `compromised` unless `--reason` says otherwise): the
+  revocation is stored with the key, so nothing more is sent with it, published to the server the
+  profile registered with, and written to `-o FILE` or shown, for contacts without the server
+  (`contact import`). Run again, it publishes the same revocation again. `--certificate FILE`
+  publishes a certificate made ahead (`revocation.asc`), for a key that is lost.
+* `rotate` makes a new key, has the old key sign a rotation notice naming it, keeps the old secret key
+  under `former/` (to read messages still in flight to it), starts the sent counters again (the new
+  key is a new sender), and publishes the notice; it is also written to `-o FILE` or shown. It needs
+  an empty outbox, so that nothing composed with the old key is posted after contacts have moved.
+* **Updates**: `send` looks up its contact on the server first, `inbox` all contacts fetched from the
+  server, and `contact fetch` a contact it already has; rotation notices and revocations found there
+  are applied (`Client.Contacts`), and reported. `inbox` also reads the mailboxes of the profile's
+  former keys.
 
 Proved: `ServerConfig.cursor_setCursor`, the cursor saved is the one read back.
 -/
@@ -151,9 +168,11 @@ structure InboxResult where
     released in order). What a message changes is saved (inbox, then held messages) before `report`
     is called; the cursor is saved after each page. At the end, `waiting` says what is still held. The
     caller holds the profile lock (`receiveNew`, or `chat` for its whole session). -/
-def receiveHeld (p : Profile) (srv : Remote.Server) (report : Fetched → IO Unit) (pageSize : Nat := 50) :
-    IO InboxResult := do
-    let me ← p.loadSecret
+def receiveHeld (p : Profile) (srv : Remote.Server) (report : Fetched → IO Unit) (pageSize : Nat := 50)
+    (key : Option SecretKeyBlock := none) : IO InboxResult := do
+    let me ← match key with
+      | some k => pure k
+      | none => p.loadSecret
     let contacts ← p.loadContacts
     let mut st ← p.loadState
     let mailbox := hexOf (fingerprint me.pub)
@@ -180,7 +199,7 @@ def receiveHeld (p : Profile) (srv : Remote.Server) (report : Fetched → IO Uni
             report (.held m.id sender expected got)
           | .rejected r =>
             res := { res with rejected := res.rejected + 1 }
-            report (.rejected m.id (toString r))
+            report (.rejected m.id (explainRejection me contacts w r))
       -- No progress: an empty page (or a server that does not advance).
       if page.next ≤ after then break
       after := page.next
@@ -306,12 +325,61 @@ def «register» (args : List String) : IO UInt32 :=
     IO.println s!"They add you with: lean-chat contact fetch {name} --fingerprint '<this fingerprint>'"
     return 0
 
+/-! ## Updates from the server -/
+
+/-- Look the contact up on the server under the name it was fetched under, and apply what is
+    published there: rotation notices, oldest first, then revocations. The new contacts, and what
+    changed. -/
+def updateContact (srv : Remote.Server) (cs : List Contact) (c : Contact) (now : Nat) :
+    IO (List Contact × List String) := do
+  let some name := c.serverName | return (cs, [])
+  let some u ← Remote.lookup srv name | return (cs, [])
+  let mut cs := cs
+  let mut said : Array String := #[]
+  for text in u.rotations do
+    match readNoticeFile text with
+    | .error e => said := said.push s!"ignored a rotation notice for '{name}' from the server: {e}"
+    | .ok (notice, k) =>
+      match applyRotation cs notice text k now with
+      | .ok (.applied cs' m) => cs := cs'; said := said.push m
+      | .ok _ => pure ()
+      | .error e => said := said.push s!"ignored a rotation notice for '{name}' from the server: {e}"
+  for r in u.revocations do
+    match readRevocation r.toUTF8 with
+    | .error e => said := said.push s!"ignored a revocation for '{name}' from the server: {e}"
+    | .ok sig =>
+      match applyRevocation cs sig with
+      | .ok (cs', s) => cs := cs'; said := said ++ s.toArray
+      | .error _ => pure ()
+  return (cs, said.toList)
+
+/-- `updateContact` for the contacts fetched from the server (or only `only`), saving the contacts if
+    anything changed. What changed. The caller holds the lock. -/
+def updateContacts (p : Profile) (srv : Remote.Server) (only : Option String := none) :
+    IO (List String) := do
+  let cs ← p.loadContacts
+  let now ← KeyGen.now
+  let mut cs' := cs
+  let mut said : List String := []
+  for c in cs do
+    if only.all (· == c.name) then
+      let (cs'', s) ← updateContact srv cs' c now
+      cs' := cs''
+      said := said ++ s
+  unless said.isEmpty do p.saveContacts cs'
+  return said
+
 /-! ## `contact fetch` -/
 
 /-- Fetch `name`'s key from the server and pin it, if its fingerprint is confirmed. -/
 def contactFetch (o : Opts) (p : Profile) (name : String) : IO UInt32 := do
   checkContactName name
   let srv ← resolveServer o p
+  if (← p.loadContacts).any (·.name == name) then
+    let said ← p.withLock (updateContacts p srv (some name))
+    if said.isEmpty then IO.println s!"'{name}' is up to date"
+    for l in said do IO.println l
+    return 0
   let some u ← Remote.lookup srv name
     | throw (IO.userError s!"{srv.url} knows no user named '{name}'")
   let source := s!"the key {srv.url} sent for '{name}'"
@@ -323,7 +391,7 @@ def contactFetch (o : Opts) (p : Profile) (name : String) : IO UInt32 := do
   match o.fingerprint with
   | some typed =>
     checkTypedFingerprint typed fpr source
-    pinContact p name key
+    pinContact p name key (some name)
     return 0
   | none =>
     IO.eprintln s!"{srv.url} sent this key for '{name}':"
@@ -334,7 +402,7 @@ def contactFetch (o : Opts) (p : Profile) (name : String) : IO UInt32 := do
       IO.eprint s!"Is this exactly the fingerprint {name} gave you over a channel you trust (in person, by phone)?\nType yes to pin it: "
       (← IO.getStderr).flush
       if (← stdin.getLine).trimAscii.toString == "yes" then
-        pinContact p name key
+        pinContact p name key (some name)
         return 0
       IO.eprintln "Nothing pinned."
       return 1
@@ -365,6 +433,12 @@ def send (args : List String) : IO UInt32 :=
     | name :: words =>
       let srv ← resolveServer o p
       let me ← p.loadSecret
+      -- Look for the contact's rotation or revocation first. If the server cannot be reached, go on:
+      -- the message waits in the outbox, and a server can always withhold updates anyway.
+      try
+        for l in ← p.withLock (updateContacts p srv (some name)) do IO.println l
+      catch e =>
+        IO.eprintln s!"could not look for updates to '{name}' on the server: {e}"
       let c ← findContact p name
       let body ← if words.isEmpty then pure (dropFinalNewline (Bytes.toList (← readStdin)))
         else pure (Bytes.toList (Bytes.ofString (" ".intercalate words)))
@@ -387,13 +461,98 @@ def inbox (args : List String) : IO UInt32 :=
     unless o.positional.isEmpty do return ← usageError inboxUsage
     let srv ← resolveServer o p
     let r ← p.withLock do
+      for l in ← updateContacts p srv do IO.println l
       flushOutbox p srv showPosted
-      receiveHeld p srv showFetched
+      let mut r ← receiveHeld p srv showFetched
+      for k in ← p.loadFormerSecrets do
+        let r' ← receiveHeld p srv showFetched (key := some k)
+        r := { delivered := r.delivered + r'.delivered, held := r.held + r'.held,
+               rejected := r.rejected + r'.rejected, waiting := r'.waiting }
+      pure r
     if r.delivered == 0 && r.rejected == 0 && r.held == 0 then IO.println "no new messages"
     for l in r.waiting do IO.eprintln l
     if r.rejected > 0 then
       IO.eprintln s!"{r.rejected} message(s) rejected; the server, or someone using it, sent messages that fail the checks"
       return 1
+    return 0
+
+/-! ## `revoke` and `rotate` -/
+
+def revokeUsage : String :=
+  "usage: lean-chat revoke [--reason compromised|superseded|retired|none] [--text TEXT] [-o FILE]\n" ++
+  "       lean-chat revoke --certificate FILE   (publish a certificate made ahead, for a lost key)"
+
+def reasonCode : String → Option UInt8
+  | "compromised" => some RevocationReason.compromised
+  | "superseded" => some RevocationReason.superseded
+  | "retired" => some RevocationReason.retired
+  | "none" => some RevocationReason.noReason
+  | _ => none
+
+/-- Publish to the server the profile registered with, if any: `post` with the registered name. -/
+def publish (o : Opts) (p : Profile) (what : String) (post : Remote.Server → String → IO String) :
+    IO Unit := do
+  let cfg ← p.loadServerConfig
+  let some name := cfg.name | IO.println s!"not registered with a server: give the {what} to your contacts"
+  try
+    let srv ← resolveServer o p
+    discard <| post srv name
+    IO.println s!"published the {what} for '{name}' on {srv.url}"
+  catch e =>
+    IO.eprintln s!"the {what} was not published: {e}; run the command again to retry"
+
+def «revoke» (args : List String) : IO UInt32 :=
+  command "revoke" revokeUsage args fun o p => do
+    unless o.positional.isEmpty do return ← usageError revokeUsage
+    let sig ← match o.certificate with
+      | some file => orFail file (readRevocation (← IO.FS.readBinFile file))
+      | none =>
+        let some code := reasonCode (o.reason.getD "compromised")
+          | throw (IO.userError "--reason must be compromised, superseded, retired or none")
+        p.withLock do
+          let me ← p.loadSecret
+          match revocationOf me.pub with
+          | some sig => pure sig
+          | none =>
+            let sig ← orFail "cannot revoke the key"
+              (me.revoke (← KeyGen.now) code (Bytes.toList (Bytes.ofString (o.text.getD ""))))
+            p.replaceSecret { me with pub := me.pub.addRevocation sig }
+            IO.println s!"this profile's key is {revocationLine sig}: nothing more is sent with it"
+            pure sig
+    let cert := armorRevocation sig
+    publish o p "revocation" fun srv name => Remote.postRevocation srv name cert
+    writeOut o.output cert
+    return 0
+
+def rotateUsage : String :=
+  "usage: lean-chat rotate [USERID] [-o FILE]   (a new key for this profile, named by the old one)"
+
+def «rotate» (args : List String) : IO UInt32 :=
+  command "rotate" rotateUsage args fun o p => do
+    let text ← p.withLock do
+      let old ← p.loadSecret
+      checkOwnKey old
+      let st ← p.loadState
+      unless st.outbox.isEmpty do
+        throw (IO.userError s!"the outbox holds {st.outbox.length} message(s) composed with the current key: send them first (lean-chat inbox)")
+      let userId ← match o.positional with
+        | [u] => pure (Bytes.toList (Bytes.ofString u))
+        | [] => match old.pub.userIds.head? with
+          | some (u, _) => pure u
+          | none => throw (IO.userError "the current key has no user ID: give one")
+        | _ => throw (IO.userError rotateUsage)
+      let new ← KeyGen.generateIO userId
+      let notice ← orFail "cannot sign the rotation notice" (old.rotateTo new.pub (← KeyGen.now))
+      let text := renderNoticeFile notice new.pub
+      p.saveFormerSecret old
+      p.replaceSecret new
+      p.saveSent { st with sent := {} }
+      IO.println s!"new key for profile '{p.name}'; the old one is kept in {p.formerDir} to read messages still on their way"
+      writeRevocationAhead p new
+      printIdentity p new
+      pure text
+    publish o p "rotation notice" fun srv name => Remote.postRotation srv name text
+    writeOut o.output text
     return 0
 
 end Commands

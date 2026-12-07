@@ -64,6 +64,8 @@ Use one profile per identity. Its files:
 | file | what it holds |
 |---|---|
 | `secret.asc` | your secret key (keep it private; never share it) |
+| `revocation.asc` | a revocation certificate for your key, made by `keygen`: to revoke the key if you lose it. Keep a copy somewhere safe, apart from the key; whoever has it can revoke your key |
+| `former/` | the secret keys you rotated away from (`lean-chat rotate`), to read messages still on their way to them |
 | `contacts.json` | your contacts: name, pinned fingerprint and key |
 | `inbox.jsonl` | every message received, in order (it is also the replay protection) |
 | `held.jsonl` | messages that arrived before an earlier one from the same contact |
@@ -106,6 +108,47 @@ lean-chat contact add bob bob.asc --fingerprint '7942 2CC6 05DE B256 …'
 ```
 
 `lean-chat contact list` shows your contacts and their fingerprints; `contact remove NAME` removes one.
+
+## Changing or revoking your key
+
+**Moving to a new key** (`rotate`): lean-chat makes a new key, and your old key signs a *rotation
+notice* naming it. Your contacts move to the new key without comparing fingerprints again, because
+the key they trust vouches for it.
+
+```bash
+lean-chat rotate                 # a new key; the notice is published to your server
+lean-chat rotate -o notice.asc   # also written to a file, for contacts without the server
+```
+
+The old secret key is kept in `former/`, so messages already on their way to it can still be read.
+Send what is in your outbox first (`lean-chat inbox`): `rotate` refuses while it holds messages.
+
+**Revoking your key** (`revoke`): from then on, nothing is sent with it, and contacts who learn of
+it accept nothing from it, whatever date a message carries.
+
+```bash
+lean-chat revoke                          # reason: compromised (the default)
+lean-chat revoke --reason superseded      # or retired, or none; --text adds a description
+lean-chat revoke --certificate revocation.asc   # publish the certificate keygen made, for a lost key
+```
+
+The revocation is published to your server and printed (or written with `-o FILE`): it is an
+ordinary OpenPGP revocation certificate, which gpg imports too. Running `revoke` again publishes it
+again.
+
+**Your contacts' changes** reach you by themselves: `send` checks the contact with the server first,
+`inbox` checks every contact you fetched from the server, and `contact fetch NAME` checks a contact
+you already have. Without a server, import the file they give you:
+
+```bash
+lean-chat contact import notice.asc   # a rotation notice, a revocation certificate, or a revoked key
+```
+
+`contact list` shows how each key was pinned, and which are no longer used. A message from a key that
+was revoked or rotated away is refused with the reason. **If a key a contact rotated from is later
+revoked as compromised** (or without a reason), lean-chat stops using the key it rotated to as well:
+whoever had the old key could have made the rotation. Compare fingerprints with that contact again
+and pin their key anew (`contact remove`, then `contact fetch` or `contact add`).
 
 ## Chatting
 
@@ -264,6 +307,10 @@ learn who talks to whom and when.
 | `no contact named '…'` | `lean-chat contact list`; add the contact first |
 | `… cannot be used: … expired` | the key has expired; the contact needs a new key, which you pin again |
 | `… does not have the fingerprint you gave` | the key is not the one your contact described. Do not pin it; check with them |
+| `…'s key was revoked on …` | your contact revoked that key. If they have a new one, they will rotate to it or give you its fingerprint |
+| `… claims to be from a former key of …` | a message from a key your contact rotated away from or revoked: refused, whatever its date |
+| `… was pinned by rotation from a key that was revoked as compromised …` | compare fingerprints with the contact again, then `contact remove` and pin the key anew |
+| `the outbox holds … message(s) composed with the current key` | run `lean-chat inbox` (it sends the outbox), then `rotate` |
 
 Exit codes: 0 success; 1 failure, or a rejected message; 2 wrong usage (the usage is printed).
 
@@ -277,6 +324,9 @@ Exit codes: 0 success; 1 failure, or a rejected message; 2 wrong usage (the usag
 | `contact add NAME FILE --fingerprint FPR` | pin a contact's key from a file |
 | `contact fetch NAME [--fingerprint FPR]` | pin a contact's key from the server |
 | `contact list` · `contact remove NAME` | list, remove contacts |
+| `contact import FILE` | apply a contact's rotation notice, revocation certificate, or revoked key |
+| `rotate [USERID] [-o FILE]` | a new key, named by your current one; published to your server |
+| `revoke [--reason R] [--text T] [-o FILE]` · `revoke --certificate FILE` | revoke your key, and publish the revocation |
 | `register NAME [--server URL] [--server-pin PIN \| --server-ca FILE]` | publish your key under NAME |
 | `chat NAME [--interval SECONDS]` | an interactive session |
 | `send NAME [TEXT…]` | send one message (TEXT, or standard input) |

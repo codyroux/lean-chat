@@ -29,6 +29,7 @@ import Test.Model.Symbolic
 import Test.Model.Reading
 import Test.Model.Abstraction
 import Test.Unit.Revocation
+import Test.Client.Rotation
 
 /-!
 # `lake test` driver
@@ -132,6 +133,10 @@ def allSuites : List Suite := [
   LeanChat.Test.Model.Abstraction.suite,
   LeanChat.Test.Unit.Revocation.revocationSuite,
   LeanChat.Test.Unit.Revocation.rotationSuite,
+  LeanChat.Test.Client.Rotation.contactsSuite,
+  LeanChat.Test.Client.Rotation.serverSuite,
+  LeanChat.Test.Client.Rotation.cliSuite,
+  LeanChat.Test.Client.Rotation.onlineSuite,
   LeanChat.Test.Unit.Packet.mpiSuite
 ]
 

@@ -1,4 +1,5 @@
 import LeanChat.Protocol.Concrete
+import LeanChat.Client.Contacts
 import LeanChat.OpenPGP.Armor
 
 /-!
@@ -39,18 +40,6 @@ The store checks the invariant when it loads the inbox.
 namespace LeanChat.Client
 
 open LeanChat.OpenPGP LeanChat.Protocol LeanChat.Protocol.Concrete
-
-/-- A contact: a name, and a key pinned under the fingerprint the user checked out of band. -/
-structure Contact where
-  name : String
-  fingerprint : List UInt8
-  key : KeyBlock
-
-/-- The contacts as `Concrete.receive` takes them. -/
-def pinned (cs : List Contact) : Contacts := cs.map fun c => (c.fingerprint, c.key)
-
-def senderName (cs : List Contact) (fpr : List UInt8) : String :=
-  ((cs.find? (·.fingerprint == fpr)).map (·.name)).getD "?"
 
 /-- A delivered message: the sender's contact name, the envelope, and the receiver's clock when it
     was accepted (check 7). -/
