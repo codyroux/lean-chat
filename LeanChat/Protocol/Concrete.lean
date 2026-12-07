@@ -27,6 +27,8 @@ Proved:
   (a consistent Ed25519 primary key; one consistent ECDH subkey, the one the public key offers for
   encryption). With `Core.receive_compose`: `receive_compose`, the recipient accepts what the sender
   composed.
+* `unsealParts_sealSigned`: the recipient unseals what was sealed to it, with the session key it
+  was sealed under (Stage 37; `unsealParts` is `unsealBytes` with that key, `unsealBytes_eq`).
 * `Counters.get_set`: what setting a counter does.
 -/
 
@@ -69,6 +71,16 @@ def sealSigned (to : KeyBlock) (rnd : EncryptionRandomness) (sm : SignedMessage)
 /-- Read a message strictly and decrypt it with our decryption subkeys. -/
 def unsealBytes (me : SecretKeyBlock) (w : List UInt8) : Except String SignedMessage :=
   (parseMessage w).bind (openMessage me.decryptionKeys)
+
+/-- `unsealBytes`, also returning the session key that opened the message (Stage 37: the security
+    proof reads it, `Security.Reading`). -/
+def unsealParts (me : SecretKeyBlock) (w : List UInt8) :
+    Except String (List UInt8 × SignedMessage) := do
+  let m ← parseMessage w
+  let (key, plain) ← decryptWithKey me.decryptionKeys m.packets
+  match readSignedMessage plain with
+  | .ok sm => .ok (key, sm)
+  | .error e => .error s!"inside the encrypted data: {e}"
 
 /-- The protocol's scheme over OpenPGP. -/
 def scheme : Scheme where
@@ -196,6 +208,21 @@ theorem decodeEnvelope_encodeEnvelope {e : ByteEnvelope} {p : List UInt8} (h : e
     simp [decodeEnvelope, decode_encode e hv]
   · cases h
 
+/-- `unsealBytes` is the signed message of `unsealParts`. -/
+theorem unsealBytes_eq (me : SecretKeyBlock) (w : List UInt8) :
+    unsealBytes me w = (unsealParts me w).map Prod.snd := by
+  unfold unsealBytes unsealParts openMessage
+  cases parseMessage w with
+  | error => rfl
+  | ok m =>
+    simp only [Except.bind, bind, decryptPackets_eq]
+    cases decryptWithKey me.decryptionKeys m.packets with
+    | error => rfl
+    | ok r =>
+      obtain ⟨key, plain⟩ := r
+      simp only [Except.map]
+      cases readSignedMessage plain <;> rfl
+
 /-- The signed message `k.signMessage` makes, from the Ed25519 seed behind a consistent key. -/
 theorem signMessage_of_consistent {k : SecretKey} (hk : k.consistent = true)
     (hm : k.pub.material matches .ed25519 _) {t : Nat} {data : List UInt8} {sm : SignedMessage}
@@ -227,6 +254,41 @@ def RecipientOk (b : SecretKeyBlock) (k : SecretKey) : Prop :=
   b.decryptionKeys = [k] ∧ k.consistent = true ∧ b.pub.encryptionKey = .ok k.pub ∧
     (k.pub.material matches .cv25519 ..)
 
+/-- **The recipient unseals what was sealed to it, with its session key.** -/
+theorem unsealParts_sealSigned (h : Trust.Contracts.Primitives) {b : SecretKeyBlock} {k : SecretKey}
+    (hb : RecipientOk b k) {r : EncryptionRandomness} {s : SignedMessage} {w : List UInt8}
+    (hw : sealSigned b.pub r s = .ok w) :
+    unsealParts b w = .ok (Bytes.toList r.sessionKey.val, s) := by
+  obtain ⟨hkeys, hcons, henc, hcv⟩ := hb
+  -- The scalar and point behind the consistent subkey.
+  unfold SecretKey.consistent at hcons
+  split at hcons
+  · rename_i _ _ hmat _; simp [hmat] at hcv
+  · rename_i R kh kc sc hmat hsc
+    simp only [Option.any_eq_true, beq_iff_eq] at hcons
+    obtain ⟨Rp, hR, hRv⟩ := hcons
+    have hsec : k.secret = Bytes.toList sc.val := by
+      rw [BytesN.val_of_ofBytes? hsc, Bytes.toList_ofList]
+    have hmat' : k.pub.material = .cv25519 (Bytes.toList Rp.val) kh kc := by rw [hmat, hRv]
+    unfold sealSigned at hw
+    split at hw
+    · cases hw
+    · rename_i hsv
+      rw [henc] at hw
+      simp only at hw
+      split at hw
+      · cases hw
+      · rename_i p body hep
+        split at hw
+        · rename_i hmv
+          cases hw
+          have hd := (decryptWithKey_encryptParts h sc Rp hR k hsec hmat' r hep).2
+          have hpk' : (⟨[p], body⟩ : Message).packets = [⟨1, p.serialize⟩, ⟨18, body⟩] := rfl
+          simp [unsealParts, parseMessage_serialize _ hmv, hkeys, hpk', hd,
+            readSignedMessage_serialize s (Classical.not_not.mp hsv), bind, Except.bind]
+        · cases hw
+  · cases hcons
+
 /-- **The OpenPGP scheme is correct** (under the primitive contracts), for keys as lean-chat makes them. -/
 theorem correct (h : Trust.Contracts.Primitives) {a b : SecretKeyBlock} {k : SecretKey}
     (ha : SenderOk a) (hb : RecipientOk b k) : scheme.Correct a b where
@@ -242,37 +304,9 @@ theorem correct (h : Trust.Contracts.Primitives) {a b : SecretKeyBlock} {k : Sec
     obtain ⟨seed, pk, hpk, hmat, hsm⟩ := signMessage_of_consistent ha.1 ha.2 hs
     exact (verifyChatMessage_eq_ok.mp (verifyChatMessage_signMessage h seed pk hpk _ hmat hsm)).2
   unseal_seal r s w hw := by
-    obtain ⟨hkeys, hcons, henc, hcv⟩ := hb
-    -- The scalar and point behind the consistent subkey.
-    unfold SecretKey.consistent at hcons
-    split at hcons
-    · rename_i _ _ hmat _; simp [hmat] at hcv
-    · rename_i R kh kc sc hmat hsc
-      simp only [Option.any_eq_true, beq_iff_eq] at hcons
-      obtain ⟨Rp, hR, hRv⟩ := hcons
-      have hsec : k.secret = Bytes.toList sc.val := by
-        rw [BytesN.val_of_ofBytes? hsc, Bytes.toList_ofList]
-      have hmat' : k.pub.material = .cv25519 (Bytes.toList Rp.val) kh kc := by rw [hmat, hRv]
-      change sealSigned b.pub r s = .ok w at hw
-      unfold sealSigned at hw
-      split at hw
-      · cases hw
-      · rename_i hsv
-        rw [henc] at hw
-        simp only at hw
-        split at hw
-        · cases hw
-        · rename_i p body hep
-          split at hw
-          · rename_i hmv
-            cases hw
-            have hd := (decryptPackets_encryptParts h sc Rp hR k hsec hmat' r hep).2
-            have hpk' : (⟨[p], body⟩ : Message).packets = [⟨1, p.serialize⟩, ⟨18, body⟩] := rfl
-            show unsealBytes b _ = .ok s
-            simp [unsealBytes, parseMessage_serialize _ hmv, openMessage, hkeys, hpk', hd,
-              readSignedMessage_serialize s (Classical.not_not.mp hsv), bind, Except.bind]
-          · cases hw
-    · cases hcons
+    have hu : unsealParts b w = .ok (Bytes.toList r.sessionKey.val, s) :=
+      unsealParts_sealSigned h hb hw
+    exact (unsealBytes_eq b w).trans (by rw [hu]; rfl)
 
 /-- **Honest runs work, over OpenPGP.** Under the primitive contracts, a recipient that has pinned the
     sender and expects the sequence number accepts what the sender composed, with exactly the envelope

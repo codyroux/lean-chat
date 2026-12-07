@@ -53,6 +53,10 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S34 Ordering on bytes, and release | ✅ done | §10.1 complete. On bytes: `Exec.sent_numbered`, `Exec.delivered_increasing`, `Exec.delivered_or_skipped` (no assumption), `delivered_prefix` and `delivered_except_skips` (under `Assumptions`, through `authenticity`). `send_exec`: the client's `State.prepareSend` is `Exec.send`, under the new `Environment.sendStateIntegrity`. `SECURITY_PROOF.md` and `PROTOCOL_MODEL.md` rewritten for stages 31–36 (23 diagrams) |
 | S35 Bounding the inbox | ✅ done | §10.2. `State.archived` (per sender, the number archived entries reached) is the base of the counters; `State.archive n` drops the first `n` entries. Proved: `archive_next` (no counter changes), `archive_inv`, `Security.archive_integrity`; `inbox_in_order` now covers `archived f` to `next f`. `lean-chat archive [--keep N \| --days D]`, and automatic archiving above 2000 entries (down to 1000); archived entries go to `archive.jsonl` first |
 | S36 Freshness cutoff | ✅ done | §10.2. Check 7: `Core.receive` takes a window (`window now`: at most `maxAge` = 30 days before the receiver's clock, at most `maxSkew` = 5 minutes after it), checked after 1–5 and before 6, so a message refused for its time is never held (`stale`, `fromTheFuture`). Delivery events record the receiver's clock. Proved: `delivered_fresh` (model and bytes, no assumption) and `delivered_within` (with authenticity: sent as is, at most 30 days before delivery). A held message stale by its turn is dropped. Evil-server demo: a month-old message refused, the next held, shown by `skip` |
+| S37 Reading a message as a term | ✅ done | Stretch goal: the simulation half of `DolevYaoSound` (§10.3). `Security.Reading`: fingerprints as agents (`agentOf`, `fprOf`), messages read as terms with the recipient's key (`readWire`, the tag read from the hashed area). Proved, under the primitive contracts only: `compose_read` (what `Concrete.compose` produces reads as exactly what `Core.compose Symbolic` produces) and `receive_read` (what `Concrete.receive` accepts reads as a term `Core.receive Symbolic` accepts, with the read envelope). Underneath: decryption that also gives the session key (`decryptWithKey`, `unsealParts`). `simulation-read` suite: refused messages are refused by the same check when read |
+| S38 The abstraction of a run | ⏳ planned | §10.3. `abstract`: a concrete run as a list of symbolic events, indices by position; its `Concretization`; `obs`, freshness, counters and sent sequences carried over |
+| S39 The narrower assumption; `DolevYaoSound` proved | ⏳ planned | §10.3. `DolevYao.ReadDerivable` (one accepted message reads as a term the attacker can build) replaces `DolevYaoSound`, which becomes a theorem; every concrete theorem keeps its statement |
+| S40 What the assumption still says | ⏳ planned | §10.3. `ReadDerivable` proved for replays and for leaked senders: what is left is unforgeability and the secrecy of session keys. Docs |
 
 ---
 
@@ -1207,7 +1211,7 @@ lake exe lean-chat --profile bob   chat alice          # interactive
 - Multi-device support: a seen-set synchronized between devices, or per-device subkeys.
 - Key rotation and revocation, and a theorem about accepting only non-revoked keys.
 - Proving more of `DolevYaoSound`'s simulation half for the concrete Scheme (functional correctness
-  of `open ∘ seal` from the primitive contracts).
+  of `open ∘ seal` from the primitive contracts). **Planned as S37–S40 (§10.3).**
 
 ### 10.1 Ordered delivery (S31–S34)
 
@@ -1448,3 +1452,108 @@ and a freshness bound on what a server can deliver late.
     instead of `Except.bind` to stay within Lean's recursion limit.
   - **Tests** composing at the fixture date (2026-01-01) and receiving through the store, at the
     real clock, now compose at the real clock: check 7 refuses the old date, as it should.
+
+### 10.3 The simulation half of `DolevYaoSound` (S37–S40)
+
+**Goal.** `DolevYaoSound` assumes, in one statement, that every run of the concrete code has a
+symbolic counterpart. It combines two kinds of claim:
+- **Honest steps simulate.** What the code composes is the symbolic message, and what it accepts,
+  the symbolic receiver accepts. This is functional correctness: parsers invert encoders, decryption
+  undoes encryption, verification accepts what was signed. It can be proved.
+- **The attacker's messages are symbolic ones.** Whatever bytes a client accepts can be built from
+  what the attacker has learned. This is cryptography (unforgeability, IND-CCA, fresh randomness), and
+  it cannot be proved in Lean.
+
+These stages prove the first kind and keep only the second as an assumption,
+`DolevYao.ReadDerivable`, which is about one message at a time. `DolevYaoSound` becomes a theorem.
+A bug in a codec, in decryption or in how `Core.receive` handles bytes then breaks a proof, instead
+of hiding inside an assumption.
+
+**Decisions.**
+
+| # | Decision | Alternative | Why |
+|---|---|---|---|
+| D14 | **The simulator reads bytes as terms, by parsing them with the recipient's key** (`readWire`). It decrypts, reads the signed message and the envelope, and builds `sealed B k (sign A ⦃tag, encodeEnv e⦄)`. | A relation "these bytes realise this term", defined from the term down to the primitives | Reading is a function of what the code itself computes. So "an accepted message reads as a term the symbolic receiver accepts" is functional correctness. With a relation, that direction would need facts about wrong keys (that AES key unwrapping under a wrong key fails, say), and those are cryptographic. Computational-soundness proofs use the same parsing simulator. |
+| D15 | **Indices by position.** The step at position *i* of a run owns nonce, text and session key *i*. A message reads with the indices of the honest send that composed its envelope, and with that send's session key index if its session key is that send's. Otherwise it reads with its own step's indices, which the abstraction `gen`s. γ maps each index back to its bytes and need not be injective. | Indices computed from the bytes (byte strings coded as numbers) | Texts are unguessable in the model, but bytes are not: the attacker can send "hello" too. Its "hello" must be a fresh text of its own, not the honest one. Positions also make freshness (`∉ used`) a counting argument. |
+| D16 | **The remaining assumption is about one message** (`ReadDerivable`). In every run the code can reach, whatever bytes an honest client would accept read as a term the attacker can build from the abstraction of the run so far (`synth (analz (spies …))`). | Keep `DolevYaoSound`; or assume unforgeability on bytes (an accepted message from an honest sender was sent) | This is the statement computational soundness justifies, and it says nothing about traces. Unforgeability on bytes would assume `authenticity` itself, and confidentiality has no statement on bytes to assume. Like `DolevYaoSound`, it is a plain implication where the cryptography gives "except with negligible probability". |
+| D17 | **Signatures made outside lean-chat stay in the abstraction**, as `oracle` signatures on a public datum (`sign A ⦃tag (other 0), number 0⦄`). | Leave them out, since no theorem observes them | Left out, the abstraction's attacker would know less than the real one, and the assumption would be stronger than it needs to be. |
+
+**S37 · Reading a message as a term** (one message, both directions)
+- Fingerprints as agents: `agentOf` (bijective base-256 numeration) and `fprOf`, with
+  `fprOf (agentOf f) = f`.
+- `decryptWithKey`, decryption that also returns the session key, and `Concrete.unsealParts`.
+  `decryptPackets` and `unsealBytes` are their second components.
+- `Security.Reading`: a `Reading` gives the indices of an envelope's id and body and of a session key.
+  `readWire ρ me w` is the term `w` reads as.
+- Proved, with no assumption beyond the primitive contracts:
+  - `compose_read`: for keys as lean-chat makes them, reading what `Concrete.compose` produced gives
+    exactly what `Core.compose Symbolic` produces, on the read agents and indices.
+  - `receive_read`: if `Concrete.receive` accepts `w` with `e`, then `w` reads as a term that
+    `Core.receive Symbolic` accepts, with the read envelope of `e`, for symbolic contacts and
+    counters that agree with the concrete ones.
+- Tests: a composed message reads as its term; tampered, re-addressed and outside-chat messages.
+- *As built:* as planned, with these details.
+  - **The tag is read, not assumed.** `readTag` gives `chat` exactly when the hashed area carries
+    the lean-chat tag. So a message signed outside chat reads as a non-chat signature, and the
+    symbolic receiver refuses it at check 3, as the client does. The signer is the sender the
+    envelope names: checks 2 and 4 make it the signer whenever the message is accepted, and the
+    simulation reads only accepted messages.
+  - **Decryption keeps its definition.** `decryptWithKey` and `Concrete.unsealParts` are new
+    functions, and `decryptPackets_eq` and `unsealBytes_eq` show the old ones are their second
+    components. `decryptPackets_encryptParts` is now a corollary of `decryptWithKey_encryptParts`,
+    and the unsealing part of `Concrete.correct` a corollary of `unsealParts_sealSigned`, so the
+    proofs are not duplicated.
+  - **`receive_read` takes the symbolic contacts and counters as parameters**, with hypotheses that
+    they agree with the concrete ones on the agents of fingerprints. S39 passes the run's counters
+    (`nextIn`), which agree there but say nothing about `spy`.
+  - The `simulation-read` suite (13 checks) runs both theorems on real messages, and checks that the
+    messages the client refuses are refused by the same check when read (5, 3, 6), or do not read
+    at all (a message to someone else, a tampered one).
+
+**S38 · The abstraction of a run**
+- `abstract w evs : List Model.Event`, by step:
+
+  | Concrete step | Symbolic events |
+  |---|---|
+  | `send` | `says A B X` and `sent`, with `X` the symbolic compose at the step's indices |
+  | `recv` | `gen` of the step's nonce, text and session key, then `delivered` with the read envelope |
+  | `skip` | `skipped` |
+  | `outside` | an `oracle` signature (D17) |
+  | `net` | nothing: what the attacker sends is accounted for where a client accepts it |
+
+  It uses the table of honest sends (envelope ↦ position, session key ↦ position), with each session
+  key read from the send's wire bytes with the recipient's key. `Concretization` of a run.
+- Proved:
+  - `obs` of the abstraction is `obs` of the run;
+  - every index in `used (abstract …)` is below the run's length, which gives freshness;
+  - `nextIn` and `sentSeq` of the abstraction are `nextOf` and `sentSeq` of the run, through
+    `agentOf`.
+
+**S39 · The narrower assumption; `DolevYaoSound` proved**
+- `DolevYao.ReadDerivable` in `Trust.Assumptions`. `Environment.wellFormedKeys`: honest users' keys
+  are as `compose_read` needs them (`SenderOk`, `RecipientOk`). `keygen` makes them so; what this asks
+  of imported gpg keys (one encryption subkey) is checked when the stage starts.
+- `dolevYaoSound`: the contracts, `wellFormedKeys` and `ReadDerivable` give `DolevYaoSound`, which
+  becomes a statement proved in `Security` rather than an assumption. The proof is by induction on
+  `Exec`: S37 for each step, S38 for the bookkeeping.
+- `Assumptions` takes `ReadDerivable`, the contracts and `wellFormedKeys` in place of
+  `DolevYaoSound`. Every concrete theorem keeps its statement. `trust-report` and `ASSUMPTIONS.md`
+  follow.
+
+**S40 · What the assumption still says**
+- Proved instances of `ReadDerivable`, which need no cryptography:
+  - a replay of an honest message's bytes reads as the term that send put in `spies`;
+  - a message whose signer's key is leaked, with an envelope no honest user composed, reads as a term
+    the attacker builds: it holds the signing key and `gen`s the rest.
+
+  What remains is exactly: for an honest sender, an envelope it did not compose (unforgeability), or
+  its envelope under a session key the attacker should not know (IND-CCA of the hybrid encryption).
+- Docs: `SECURITY_PROOF.md`, `ASSUMPTIONS.md` (what each part of the assumption rests on), and
+  `PROTOCOL_MODEL.md` (the simulation, as a diagram).
+
+**Risks.**
+- S39's induction is the largest proof of the four. S38 front-loads the bookkeeping lemmas so that
+  each step of the induction is one lemma.
+- `RecipientOk` asks for exactly one decryption subkey. A gpg key with several would need
+  `compose_read` for the subkey the sender chose (`encryptionKey`), which is a generalisation of
+  the same proof.

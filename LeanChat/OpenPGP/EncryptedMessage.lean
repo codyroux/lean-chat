@@ -28,7 +28,8 @@ packet, which returns its plaintext only after the MDC check passes. Refused, ea
 
 Proved:
 * `decryptPackets_encryptPackets`: under the primitive contracts, the holder of the recipient
-  subkey's secret decrypts exactly the plaintext that was encrypted.
+  subkey's secret decrypts exactly the plaintext that was encrypted;
+  `decryptWithKey_encryptParts`: also with the session key it was encrypted under (Stage 37).
 -/
 
 namespace LeanChat.OpenPGP
@@ -139,6 +140,16 @@ def decryptPackets (keys : List SecretKey) (ps : List Packet) : Except String (L
   | some k => Seipd.decrypt k body
   | none => .error sessionKeyError
 
+/-- `decryptPackets`, also returning the session key that opened the message (for the security
+    proof's reading of messages as terms, `Security.Reading`). -/
+def decryptWithKey (keys : List SecretKey) (ps : List Packet) :
+    Except String (List UInt8 × List UInt8) := do
+  let (pkesks, body) ← splitEncrypted ps
+  let (_, key) ← findSessionKey keys pkesks
+  match Aes.Key.ofBytes? (Bytes.ofList key) with
+  | some k => return (key, ← Seipd.decrypt k body)
+  | none => .error sessionKeyError
+
 /-- What an encrypted message may contain: literal data, or a signed message. -/
 inductive Content where
   | literal (l : Literal)
@@ -202,16 +213,38 @@ theorem encryptSessionKey_fields {recipient : PublicKey} {e : X25519.Scalar} {al
     show (Bytes.toList v.val).length = 32
     rw [← Bytes.size_eq_length]; exact v.property
 
-/-- **The recipient decrypts what was encrypted to it.** If `k` is a secret ECDH subkey whose point
-    is `R = X25519(s, 9)`, then for any randomness, `decryptPackets [k]` returns exactly the plaintext
-    that `encryptPackets` encrypted to `k`'s public key. -/
-theorem decryptPackets_encryptParts (h : Trust.Contracts.Primitives)
+/-- `decryptPackets` is the plaintext of `decryptWithKey`. -/
+theorem decryptPackets_eq (keys : List SecretKey) (ps : List Packet) :
+    decryptPackets keys ps = (decryptWithKey keys ps).map Prod.snd := by
+  unfold decryptPackets decryptWithKey
+  cases splitEncrypted ps with
+  | error => rfl
+  | ok r =>
+    obtain ⟨pkesks, body⟩ := r
+    simp only [bind, Except.bind]
+    cases findSessionKey keys pkesks with
+    | error => rfl
+    | ok r =>
+      obtain ⟨_, key⟩ := r
+      simp only
+      cases Aes.Key.ofBytes? (Bytes.ofList key) with
+      | none => rfl
+      | some k =>
+        simp only
+        cases Seipd.decrypt k body <;> rfl
+
+/-- **The recipient decrypts what was encrypted to it, with the session key it was encrypted
+    under.** If `k` is a secret ECDH subkey whose point is `R = X25519(s, 9)`, then for any
+    randomness, `decryptWithKey [k]` returns the session key of the randomness and exactly the
+    plaintext that `encryptParts` encrypted to `k`'s public key. -/
+theorem decryptWithKey_encryptParts (h : Trust.Contracts.Primitives)
     (s : X25519.Scalar) (R : X25519.Point) (hR : X25519.publicKey s = some R)
     (k : SecretKey) (hsec : k.secret = Bytes.toList s.val) {kh kc : UInt8}
     (hmat : k.pub.material = .cv25519 (Bytes.toList R.val) kh kc)
     (rnd : EncryptionRandomness) {plain : List UInt8} {p : Pkesk} {body : List UInt8}
     (he : encryptParts k.pub rnd plain = some (p, body)) :
-    p.Valid ∧ decryptPackets [k] [⟨1, p.serialize⟩, ⟨18, body⟩] = .ok plain := by
+    p.Valid ∧
+      decryptWithKey [k] [⟨1, p.serialize⟩, ⟨18, body⟩] = .ok (Bytes.toList rnd.sessionKey.val, plain) := by
   unfold encryptParts at he
   simp only [Option.bind_eq_bind] at he
   cases hp : encryptSessionKey k.pub rnd.ephemeral sessionCipher (Bytes.toList rnd.sessionKey.val) with
@@ -237,8 +270,21 @@ theorem decryptPackets_encryptParts (h : Trust.Contracts.Primitives)
           have hsk := decryptSessionKey_encryptSessionKey h s R hR k hsec hmat rnd.ephemeral hlen hp
           have hd := Seipd.decrypt_encrypt h kk rnd.prefixBlock plain body' hb
           refine ⟨hv, ?_⟩
-          simp [decryptPackets, splitEncrypted, findSessionKey, trySessionKey, pkeskKeyId?_serialize p' hkl,
-            hid, parsePkesk_serialize p' hv, hsk, firstOk, hk, hd, bind, Except.bind]
+          simp [decryptWithKey, splitEncrypted, findSessionKey, trySessionKey, pkeskKeyId?_serialize p' hkl,
+            hid, parsePkesk_serialize p' hv, hsk, firstOk, hk, hd, bind, Except.bind, pure, Except.pure]
+
+/-- **The recipient decrypts what was encrypted to it.** If `k` is a secret ECDH subkey whose point
+    is `R = X25519(s, 9)`, then for any randomness, `decryptPackets [k]` returns exactly the plaintext
+    that `encryptPackets` encrypted to `k`'s public key. -/
+theorem decryptPackets_encryptParts (h : Trust.Contracts.Primitives)
+    (s : X25519.Scalar) (R : X25519.Point) (hR : X25519.publicKey s = some R)
+    (k : SecretKey) (hsec : k.secret = Bytes.toList s.val) {kh kc : UInt8}
+    (hmat : k.pub.material = .cv25519 (Bytes.toList R.val) kh kc)
+    (rnd : EncryptionRandomness) {plain : List UInt8} {p : Pkesk} {body : List UInt8}
+    (he : encryptParts k.pub rnd plain = some (p, body)) :
+    p.Valid ∧ decryptPackets [k] [⟨1, p.serialize⟩, ⟨18, body⟩] = .ok plain := by
+  obtain ⟨hv, hd⟩ := decryptWithKey_encryptParts h s R hR k hsec hmat rnd he
+  exact ⟨hv, by rw [decryptPackets_eq, hd]; rfl⟩
 
 /-- The same for the packets of `encryptPackets`. -/
 theorem decryptPackets_encryptPackets (h : Trust.Contracts.Primitives)

@@ -66,6 +66,7 @@ import LeanChat.Model.Confidentiality
 import LeanChat.Model.Authenticity
 import LeanChat.Model.Ordering
 import LeanChat.Security.Execution
+import LeanChat.Security.Reading
 import LeanChat.Trust.Assumptions
 import LeanChat.Security
 
@@ -154,4 +155,7 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
   ordered delivery (`delivered_prefix`, `delivered_except_skips`), and the client's steps
   (`accept_exec`, `skip_exec`, `send_exec`, `archive_integrity`) (Stages 30–36;
   `docs/SECURITY_PROOF.md`, `docs/PROTOCOL_MODEL.md`).
+* `LeanChat.Security.Reading` — the simulation half of `DolevYaoSound`, one message at a time:
+  messages read as terms by the recipient's key, and the proofs that honest sending and receiving
+  simulate (`compose_read`, `receive_read`) (Stage 37, `docs/PLAN.md` §10.3).
 -/
