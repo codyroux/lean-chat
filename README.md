@@ -5,7 +5,7 @@ messages over HTTP/HTTPS, and comes with a machine-checked Dolev–Yao proof of 
 
 Status: all 30 stages of [docs/PLAN.md](docs/PLAN.md) are done, and two stretch goals: ordered delivery
 (stages 31–34, PLAN §10.1) and the bounded cutoff (stages 35–36, §10.2). A third is under way: proving
-the simulation half of the cryptographic assumption (stages 37–40, §10.3; stage 37 done).
+the simulation half of the cryptographic assumption (stages 37–40, §10.3; stages 37–38 done).
 
 - **OpenPGP in Lean.** Keys, signatures, encryption and the strict lean-chat message format,
   interoperating with gpg in every direction. C is used only for the primitives (Monocypher, BearSSL),

@@ -54,7 +54,7 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S35 Bounding the inbox | ✅ done | §10.2. `State.archived` (per sender, the number archived entries reached) is the base of the counters; `State.archive n` drops the first `n` entries. Proved: `archive_next` (no counter changes), `archive_inv`, `Security.archive_integrity`; `inbox_in_order` now covers `archived f` to `next f`. `lean-chat archive [--keep N \| --days D]`, and automatic archiving above 2000 entries (down to 1000); archived entries go to `archive.jsonl` first |
 | S36 Freshness cutoff | ✅ done | §10.2. Check 7: `Core.receive` takes a window (`window now`: at most `maxAge` = 30 days before the receiver's clock, at most `maxSkew` = 5 minutes after it), checked after 1–5 and before 6, so a message refused for its time is never held (`stale`, `fromTheFuture`). Delivery events record the receiver's clock. Proved: `delivered_fresh` (model and bytes, no assumption) and `delivered_within` (with authenticity: sent as is, at most 30 days before delivery). A held message stale by its turn is dropped. Evil-server demo: a month-old message refused, the next held, shown by `skip` |
 | S37 Reading a message as a term | ✅ done | Stretch goal: the simulation half of `DolevYaoSound` (§10.3). `Security.Reading`: fingerprints as agents (`agentOf`, `fprOf`), messages read as terms with the recipient's key (`readWire`, the tag read from the hashed area). Proved, under the primitive contracts only: `compose_read` (what `Concrete.compose` produces reads as exactly what `Core.compose Symbolic` produces) and `receive_read` (what `Concrete.receive` accepts reads as a term `Core.receive Symbolic` accepts, with the read envelope). Underneath: decryption that also gives the session key (`decryptWithKey`, `unsealParts`). `simulation-read` suite: refused messages are refused by the same check when read |
-| S38 The abstraction of a run | ⏳ planned | §10.3. `abstract`: a concrete run as a list of symbolic events, indices by position; its `Concretization`; `obs`, freshness, counters and sent sequences carried over |
+| S38 The abstraction of a run | ✅ done | §10.3. `Security.Abstraction`: `abstract`, a concrete run as symbolic events with indices by position (an envelope an honest user composed keeps its send's indices; anything else gets fresh ones its step `gen`s); `concretize`; `readingAt`, the Stage 37 reading of a step (session keys found by reading each send's bytes with its recipient's key). Proved, with no assumption: `obs_abstract` (same `sent`/`delivered`/`skipped` events), `used_abstract_below` (every index below the run's length: the next step's values are fresh), `nextIn_abstract`, `sentCount_abstract`, `abstract_delivered`. `simulation-abstract` suite on a real run |
 | S39 The narrower assumption; `DolevYaoSound` proved | ⏳ planned | §10.3. `DolevYao.ReadDerivable` (one accepted message reads as a term the attacker can build) replaces `DolevYaoSound`, which becomes a theorem; every concrete theorem keeps its statement |
 | S40 What the assumption still says | ⏳ planned | §10.3. `ReadDerivable` proved for replays and for leaked senders: what is left is unforgeability and the secrecy of session keys. Docs |
 
@@ -1528,6 +1528,28 @@ of hiding inside an assumption.
   - every index in `used (abstract …)` is below the run's length, which gives freshness;
   - `nextIn` and `sentSeq` of the abstraction are `nextOf` and `sentSeq` of the run, through
     `agentOf`.
+- *As built:* as planned, with these details.
+  - **The abstraction needs no keys.** A position is the number of events before it, so a send's
+    nonce, text and session key are all its `sent` event's position, and the `says` term
+    (`sentTerm`) is built without reading the wire. `abstract evs` is a function of the events
+    alone; the `World` enters only through `readingAt w evs`, the reading of the next step, whose
+    session-key table (`sessPos`) reads each send's bytes (the `wire` event just after its `sent`)
+    with the recipient's key.
+  - **A delivery always `gen`s** the nonce, text and session key of its step (`gens`), even when the
+    message reads with an honest send's indices. The values are fresh, so this is always a legal
+    `Run.gen`, and S39 does not need to know which case it is in.
+  - **The envelope is looked up with the receiver**, as `delivered` records it, not with the
+    envelope's `toFpr`. `abstract_delivered` takes `e.toFpr = b`, which check 5 gives in S39.
+  - **Freshness is a bound.** `msgBelow L x` says every nonce, text and session-key index in `x` is
+    below `L`; it is closed under `parts`, so `used_abstract_below` is an induction on the run, and
+    `nonce_fresh`, `text_fresh` and `sess_fresh` follow by irreflexivity.
+  - **Counters by length.** `sentCount_abstract` equates the lengths of the sent sequences, which is
+    what `Run.send` checks; the observations themselves are `obs_abstract`.
+  - **`obs_abstract` is proved for any concretization** that maps agents back and each position's
+    indices to its id and body (`obs_abstract_of`), and `concretize evs` is one.
+  - The `simulation-abstract` suite (15 checks) runs a real nine-event run: a send, its delivery,
+    the attacker's message from a leaked key with the same id and body (delivered with fresh
+    indices, concretized to the same bytes), a skip, an outside signature, a second send.
 
 **S39 · The narrower assumption; `DolevYaoSound` proved**
 - `DolevYao.ReadDerivable` in `Trust.Assumptions`. `Environment.wellFormedKeys`: honest users' keys

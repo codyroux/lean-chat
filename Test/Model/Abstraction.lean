@@ -1,0 +1,127 @@
+import LeanChat.Security.Abstraction
+import Test.Protocol.Attacks
+
+/-!
+The abstraction of a run (Stage 38, `Security.Abstraction`), on a real run.
+
+The run, oldest first: Alice sends Bob "hello Bob" (positions 0, 1: `sent`, `wire`); Bob accepts it
+(2); the attacker, who has Mallory's key, sends Bob its own "hello Bob" with the same id (3: `wire`);
+Bob accepts it (4); Bob skips Alice's messages up to number 3 (5); Alice's key signs a document
+outside lean-chat (6); Alice sends number 1 (7, 8). Every message is made by `Concrete.compose` and
+accepted by `Concrete.receive`, with the counters `Exec` gives.
+
+`simulation-abstract`:
+* `obs_abstract`: the abstraction, concretized by `concretize`, observes the run's events.
+* D15: Alice's message is delivered with the indices of her send; Mallory's, with the same id and
+  body bytes, with fresh indices of its own step, which the abstraction `gen`s just before.
+  `concretize` maps both texts to the same bytes.
+* `used_abstract_below`: for every prefix of the run, every index in its abstraction is below its
+  length.
+* `nextIn_abstract`, `sentCount_abstract`: the counters agree.
+* `readingAt`: Alice's bytes, read at Bob's step, are the term the abstraction's `says` holds (the
+  session key found by `sessPos`); Mallory's read with the indices of their own step.
+* `wire` adds nothing; `outside` adds an `oracle` signature.
+-/
+
+namespace LeanChat.Test.Model.Abstraction
+open LeanChat LeanChat.Test LeanChat.OpenPGP LeanChat.Protocol LeanChat.Protocol.Concrete LeanChat.Security
+open LeanChat.Test.Protocol.Attacks (alice mallory idOf text rnd orThrow)
+open LeanChat.Test.Unit.KeyGen (bob created)
+open LeanChat.Test.Unit.Message (seedOf)
+
+/-- A deployment of the keys `ks`, with `bad`'s key leaked and everyone else honest. -/
+def worldOf (ks : List SecretKeyBlock) (bad : Fpr) (contacts : Fpr → Contacts) : World where
+  secretKey f := ks.find? (fingerprint ·.pub == f)
+  named f sk h := by simpa using List.find?_some h
+  honest f := f ≠ bad
+  leaked f := f = bad
+  contacts := contacts
+
+/-- The nonce, text and session-key indices in a term. -/
+def indices : Model.Msg → List Nat
+  | .nonce n | .text n | .key (.sess n) => [n]
+  | .mpair x y => indices x ++ indices y
+  | .crypt (.sess n) x => n :: indices x
+  | .crypt _ x | .sign _ x => indices x
+  | _ => []
+
+def Model.Event.indices : Model.Event → List Nat
+  | .says _ _ x | .gen x => Abstraction.indices x
+  | .sent _ _ n _ _ t | .delivered _ _ n _ _ t _ => [n, t]
+  | .skipped .. => []
+
+def suite : Suite := .mk "simulation-abstract" do
+  let a ← alice
+  let b ← bob
+  let m ← mallory
+  let (fa, fb, fm) := (fingerprint a.pub, fingerprint b.pub, fingerprint m.pub)
+  let contacts : Fpr → Contacts := fun f =>
+    if f == fa then [pin b.pub] else if f == fb then [pin a.pub, pin m.pub] else []
+  let w := worldOf [a, b, m] fm contacts
+  let deliver (evs : List CEvent) (x : List UInt8) : IO (List CEvent) := do
+    match receive b (contacts fb) created (nextOf evs fb) x with
+    | .ok e => pure (.delivered fb e.fromFpr e.msgId e.seq e.timestamp e.body created :: evs)
+    | .error r => throw (IO.userError s!"Bob refused, check {r.check}")
+  -- 0, 1: Alice sends number 0.
+  let r0 ← rnd
+  let x0 ← orThrow "compose" (compose a b.pub (idOf 1) 0 created r0 (text "hello Bob"))
+  let evs1 : List CEvent := [.wire x0, .sent fa fb (idOf 1) 0 created (text "hello Bob")]
+  -- 2: Bob accepts it.
+  let evs2 ← deliver evs1 x0
+  -- 3, 4: the attacker's "hello Bob" from Mallory, same id; Bob accepts it.
+  let y ← orThrow "compose" (compose m b.pub (idOf 1) 0 created (← rnd) (text "hello Bob"))
+  let evs3 : List CEvent := .wire y :: evs2
+  let evs4 ← deliver evs3 y
+  -- 5: Bob skips Alice up to 3; 6: Alice's key signs outside lean-chat.
+  let some sig := OpenPGP.sign (← seedOf a) 0x00 8 [] [] (text "a document")
+    | throw (IO.userError "sign failed")
+  let evs6 : List CEvent := .outside fa sig :: .skipped fb fa 3 :: evs4
+  -- 7, 8: Alice sends number 1.
+  let x1 ← orThrow "compose" (compose a b.pub (idOf 2) 1 created (← rnd) (text "again"))
+  let evs : List CEvent := .wire x1 :: .sent fa fb (idOf 2) 1 created (text "again") :: evs6
+  let abs := abstract evs
+  let named (s : String) : String :=
+    [(fa, "Alice"), (fb, "Bob"), (fm, "Mallory")].foldl
+      (fun s (f, n) => s.replace s!"(user {fprCode f})" n |>.replace s!"user {fprCode f}" n) s
+  IO.println "    the abstraction, newest first (agents by name):"
+  for ev in abs do IO.println s!"      {named (toString ev)}"
+  let (A, B, M) := (agentOf fa, agentOf fb, agentOf fm)
+  let γ := concretize evs
+  check "obs_abstract: the abstraction observes the run's events"
+    (evs.filterMap CEvent.obs == abs.filterMap γ.obs)
+  check "the run has nine events, the abstraction the expected fourteen"
+    (evs.length == 9 && abs.length == 14)
+  -- D15.
+  check "Alice's message is delivered with the indices of her send (0)"
+    (abs.contains (.delivered B A 0 0 created 0 created) && abs.contains (.sent A B 0 0 created 0))
+  check "Mallory's message, same id and body, is delivered with fresh indices of its step (4)"
+    (abstract evs4 == .delivered B M 4 0 created 4 created :: (gens 4 ++ abstract evs3))
+  check "concretize maps both texts, and both nonces, to the same bytes"
+    (γ.text 0 == text "hello Bob" && γ.text 4 == text "hello Bob" && γ.nonce 0 == idOf 1 &&
+      γ.nonce 4 == idOf 1)
+  -- Freshness.
+  check "used_abstract_below: in every prefix, every index is below the prefix's length"
+    ((List.range (evs.length + 1)).all fun i => let p := evs.drop i; (abstract p).all fun ev => (Model.Event.indices ev).all (· < p.length))
+  -- Counters.
+  checkEq "nextIn_abstract: Bob expects 3 from Alice (after the skip), as the run says"
+    (Model.nextIn abs B A, nextOf evs fb fa) (3, 3)
+  checkEq "nextIn_abstract: Bob expects 1 from Mallory"
+    (Model.nextIn abs B M, nextOf evs fb fm) (1, 1)
+  checkEq "sentCount_abstract: Alice sent Bob two messages"
+    ((Model.sentSeq abs A B).length, sentCount evs fa fb) (2, 2)
+  -- Reading at a step.
+  checkEq "sessPos: Alice's session key is that of her send at 0"
+    ((sessionKeyOf w fb x0).bind fun k => sessPos w k evs1) (some 0)
+  checkEq "readingAt: Alice's bytes, read at Bob's step, are the term of her send"
+    (readWire (readingAt w evs1) b x0).toOption (some (sentTerm A B 0 0 created))
+  check "readingAt: the same bytes read at a later step are still that term (a replay)"
+    ((readWire (readingAt w evs) b x0).toOption == some (sentTerm A B 0 0 created))
+  checkEq "readingAt: Mallory's bytes read with the indices of their step"
+    (readWire (readingAt w evs3) b y).toOption
+    (some (Model.Sym.sealed B 4 (Model.Sym.chatSig M (Model.Sym.encodeEnv ⟨M, B, 4, 0, created, 4⟩))))
+  -- Steps without a message.
+  check "wire adds nothing" (abstract evs3 == abstract evs2)
+  check "outside adds an oracle signature"
+    (abstract evs6 == .says A .spy (oracleSig A) :: .skipped B A 3 :: abstract evs4)
+
+end LeanChat.Test.Model.Abstraction

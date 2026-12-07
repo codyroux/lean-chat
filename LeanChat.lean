@@ -67,6 +67,7 @@ import LeanChat.Model.Authenticity
 import LeanChat.Model.Ordering
 import LeanChat.Security.Execution
 import LeanChat.Security.Reading
+import LeanChat.Security.Abstraction
 import LeanChat.Trust.Assumptions
 import LeanChat.Security
 
@@ -157,5 +158,7 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
   `docs/SECURITY_PROOF.md`, `docs/PROTOCOL_MODEL.md`).
 * `LeanChat.Security.Reading` — the simulation half of `DolevYaoSound`, one message at a time:
   messages read as terms by the recipient's key, and the proofs that honest sending and receiving
-  simulate (`compose_read`, `receive_read`) (Stage 37, `docs/PLAN.md` §10.3).
+  simulate (`compose_read`, `receive_read`) (Stage 37, `docs/PLAN.md` §10.3);
+  `LeanChat.Security.Abstraction` — a run as symbolic events, indices by position (`abstract`,
+  `concretize`, `readingAt`), with the same observations, fresh values and counters (Stage 38).
 -/
