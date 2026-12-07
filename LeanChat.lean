@@ -36,6 +36,8 @@ import LeanChat.Protocol.Scheme
 import LeanChat.Protocol.Core
 import LeanChat.Protocol.Concrete
 import LeanChat.OpenPGP.KeyCheck
+import LeanChat.OpenPGP.Revocation
+import LeanChat.Protocol.Rotation
 import LeanChat.Client.State
 import LeanChat.Client.Store
 import LeanChat.Client.Commands
@@ -111,8 +113,12 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
   correctness of the OpenPGP scheme).
 * `LeanChat.OpenPGP.{SecretKey,KeyGen}` — unprotected secret keys (with roundtrip proofs) and key
   generation; `LeanChat.Client.Keygen` — the `lean-chat keygen` command.
-* `LeanChat.OpenPGP.KeyCheck` — whether a key may be used for chat at a given time (self-signatures,
-  expiration).
+* `LeanChat.OpenPGP.KeyCheck` — whether a key may be used for chat at a given time (not revoked,
+  self-signatures, expiration).
+* `LeanChat.OpenPGP.Revocation` — key revocations (type `0x20`): make, verify, read gpg's
+  certificates (with the sign/verify and read-back proofs); `LeanChat.Protocol.Rotation` — rotation
+  notices signed by the old key with their own tag (with the encoding, sign/verify and
+  domain-separation proofs) (Stage 41, `docs/PLAN.md` §10.4).
 * `LeanChat.Client.State` — the profile's state (inbox of messages and skips, held messages, sent
   counters, outbox, archived counters), `accept`, holding early messages and releasing them in order,
   `skip`, `archive` (with the

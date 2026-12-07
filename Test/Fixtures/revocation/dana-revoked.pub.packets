@@ -1,0 +1,49 @@
+# off=0 ctb=98 tag=6 hlen=2 plen=51
+:public key packet:
+	version 4, algo 22, created 1767225600, expires 0
+	pkey[0]: [80 bits] ed25519 (1.3.6.1.4.1.11591.15.1)
+	pkey[1]: [263 bits]
+	keyid: 71783A110E6BB7EF
+# off=53 ctb=88 tag=2 hlen=2 plen=143
+:signature packet: algo 22, keyid 71783A110E6BB7EF
+	version 4, created 1796649161, md5len 0, sigclass 0x20
+	digest algo 8, begin of digest 03 01
+	hashed subpkt 33 len 21 (issuer fpr v4 11041E5F2F3DEC9A2FC4747E71783A110E6BB7EF)
+	hashed subpkt 2 len 4 (sig created 2026-12-07)
+	hashed subpkt 29 len 24 (revocation reason 0x02 (Test revocation of Dana))
+	subpkt 16 len 8 (issuer key ID 71783A110E6BB7EF)
+	data: [253 bits]
+	data: [256 bits]
+# off=198 ctb=b4 tag=13 hlen=2 plen=31
+:user ID packet: "Dana Example <dana@example.org>"
+# off=231 ctb=88 tag=2 hlen=2 plen=133
+:signature packet: algo 22, keyid 71783A110E6BB7EF
+	version 4, created 1767225600, md5len 0, sigclass 0x13
+	digest algo 8, begin of digest 0e 34
+	hashed subpkt 33 len 21 (issuer fpr v4 11041E5F2F3DEC9A2FC4747E71783A110E6BB7EF)
+	hashed subpkt 2 len 4 (sig created 2026-01-01)
+	hashed subpkt 27 len 1 (key flags: 03)
+	hashed subpkt 11 len 1 (pref-sym-algos: 9)
+	hashed subpkt 21 len 2 (pref-hash-algos: 8 10)
+	hashed subpkt 22 len 1 (pref-zip-algos: 0)
+	hashed subpkt 30 len 1 (features: 01)
+	subpkt 16 len 8 (issuer key ID 71783A110E6BB7EF)
+	data: [256 bits]
+	data: [254 bits]
+# off=366 ctb=b8 tag=14 hlen=2 plen=56
+:public sub key packet:
+	version 4, algo 18, created 1767225600, expires 0
+	pkey[0]: [88 bits] cv25519 (1.3.6.1.4.1.3029.1.5.1)
+	pkey[1]: [263 bits]
+	pkey[2]: [32 bits]
+	keyid: 2286A09FB3EF49B3
+# off=424 ctb=88 tag=2 hlen=2 plen=120
+:signature packet: algo 22, keyid 71783A110E6BB7EF
+	version 4, created 1767225600, md5len 0, sigclass 0x18
+	digest algo 8, begin of digest 1f 8b
+	hashed subpkt 33 len 21 (issuer fpr v4 11041E5F2F3DEC9A2FC4747E71783A110E6BB7EF)
+	hashed subpkt 2 len 4 (sig created 2026-01-01)
+	hashed subpkt 27 len 1 (key flags: 0C)
+	subpkt 16 len 8 (issuer key ID 71783A110E6BB7EF)
+	data: [256 bits]
+	data: [253 bits]

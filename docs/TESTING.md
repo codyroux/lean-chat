@@ -120,6 +120,8 @@ and append it to `allSuites`.
 | `protocol-attacks` | `Test/Protocol/Attacks.lean` | Each attack rejected by its check (§2.2), with the reason printed: tampering, truncation and garbage (1); the wrong recipient (1); an unknown sender, Mallory signing as Alice, a signed non-envelope (2); no chat tag, the tag only in the unhashed area, gpg's signed envelope (3); Mallory's key pinned under Alice's fingerprint (4); Bob forwarding Alice's message to Carol (5); replays in the same session, re-encrypted, and an old number newly signed, and a number ahead of the one expected (`early`, checks 1–5 still holding) (6); received more than 30 days after signing, or signed more than 5 minutes ahead of the receiver's clock (7), and the two limits accepted. Controls: Alice's next number, and another sender's first number, are accepted; the counters' JSON form |
 | `model-symbolic` | `Test/Model/Symbolic.lean` | The same `Core.compose`/`Core.receive` at the symbolic instance (Stage 25): an honest message accepted as composed; as terms, each attack refused by its check: another session key on the body, sealed to Carol (1); an unknown sender, Mallory signing as Alice, a signed non-envelope (2); a signature made outside chat (3); Alice pinned to Mallory's key (4); forwarded to Carol (5); a replay, also with the counters read from a trace, and a number ahead (`early`) (6); Alice's next number accepted; after a skip, the next number accepted and the skipped one refused; without check 6, Alice's second message accepted first while the real receive finds it early, and the sequences sent and delivered in the reordering trace; check 7: stale and from the future refused, exactly 30 days accepted, a stale early message refused rather than held. The weakened receivers of `Model.Attacks` accept the three attack messages (forwarded, signed outside chat, delivered again), and the real receive refuses the second copy (6); the honest trace prints in paper notation |
 | `simulation-abstract` | `Test/Model/Abstraction.lean` | The abstraction of a run (Stage 38, `Security.Abstraction`), on a real nine-event run: Alice sends Bob a message, Bob accepts it; the attacker, holding Mallory's key, sends Bob a message with the same id and body, Bob accepts it; Bob skips; Alice's key signs outside lean-chat; Alice sends again. The abstraction observes the run's events (`obs_abstract`); Alice's message is delivered with her send's indices, Mallory's with fresh indices of its own step, `gen`ed just before, and both texts concretize to the same bytes (D15); in every prefix every index is below the prefix's length (`used_abstract_below`); counters agree (`nextIn_abstract`, `sentCount_abstract`); Alice's bytes read at Bob's step, and again later, as the term of her send (her session key found by `sendKeyAt`), and Mallory's with their step's indices (`readingAt`); Alice's envelope re-encrypted to Bob reads with her nonce and text and a fresh session key (Stage 40); each `sent` event occurs once and is followed by its bytes; `wire` adds nothing, `outside` an oracle signature. The abstraction prints with agents by name |
+| `revocation` | `Test/Unit/Revocation.lean` | Key revocations (Stage 41, `OpenPGP.Revocation`). Bob's key revokes itself: the revocation verifies, with its reason read back (superseded is not compromise, compromised is); tampered, under Alice's key, or a chat signature in its place, it does not. The certificate reads back armored and binary; two packets are refused. Bob's key with the revocation added: `KeyBlock.revocations` finds it and `checkKey` names it; Alice's revocation in Bob's key block revokes nothing. gpg (`Test/Fixtures/revocation/`): Dana's key revoked and exported by gpg (`checkKey`: revoked for compromise, with gpg's description); the revocation alone, binary, verifies under Dana's key; the certificate gpg wrote ahead for its own key Greg (text, `:` before `BEGIN`) verifies under Greg's key, not Dana's, and gives no reason, which counts as compromise; Greg's key itself is usable |
+| `rotation` | `Test/Unit/Revocation.lean` | Rotation notices (Stage 41, `Protocol.Rotation`). Alice's notice naming Carol's key verifies, with both fingerprints; checked against Mallory's key as the successor, under Mallory's key as the old one, or with its data changed to name Mallory, it is refused. The data decodes strictly (wrong magic, one byte short). Domain separation: the notice fails check 3; a chat message with a notice's data is not a notice; a signature with both tags is not a notice |
 | `simulation-read` | `Test/Model/Reading.lean` | Messages read as terms (Stage 37, `Security.Reading`), on real messages. An honest message from Alice to Bob reads as exactly what `Core.compose Symbolic` composes, with the session key Alice chose (`compose_read`); the client accepts it, and the symbolic receiver accepts its reading with the read envelope (`receive_read`). Messages the client refuses are refused by the same check when read, or do not read: a message to Carol and a tampered one do not decrypt (1); Alice's signed envelope forwarded to Carol (5); a signature without the chat tag reads with `tag (other 0)` (3); a number ahead, and a replay (6). `fprOf (agentOf f) = f` on the test keys, and distinct keys are distinct agents |
 
 Proofs checked by `lake build` (not runtime tests): `Hex.decode_encode`, `Base64.decode_encode`,
@@ -330,6 +332,11 @@ recipient's key, as what `Core.compose Symbolic` produces) and `receive_read` (w
 `Concrete.receive` accepts reads as a term `Core.receive Symbolic` accepts, with the read envelope).
 Underneath: `decryptPackets_eq` and `decryptWithKey_encryptParts` (decryption also gives the session
 key), `Concrete.unsealBytes_eq` and `unsealParts_sealSigned`, `fprDecode_fprCode`.
+
+Stage 41 (`OpenPGP/Revocation.lean`, `Protocol/Rotation.lean`): `verifyRevocation_makeRevocation`
+and `verifyRotation_signRotation` (under the primitive contracts), `readRevocationBytes_serialize`,
+`Rotation.decode_encode`, `Rotation.encode_injective`, `signRotation_not_chat` and
+`signMessage_not_rotation` (domain separation), `fingerprint_length`.
 
 Stage 40 (`Security/ReadCases.lean`): `readDerivable_leaked`, `readDerivable_replay`,
 `readDerivable_of_rest`; underneath, `Exec.send_at`, `Exec.count_sent_le_one`, `Exec.sent_seq_lt`,
@@ -554,6 +561,19 @@ and the sealed-message fixtures (Stage 12), between Bob and Dana, a second repro
 and the cross-context replay fixtures (Stage 13):
 - `envelope-dana-to-bob.bin`: a valid chat envelope (`lean-chat dev envelope`, fixed id and time);
 - `replay-untagged.gpg`: that envelope signed by Dana and encrypted to Bob by gpg, so without the chat tag.
+
+`Test/Fixtures/revocation/` holds gpg's revocations (Stage 41), made by
+`bash scripts/gen-revocation-fixtures.sh` with a throwaway `GNUPGHOME`:
+- `dana-revoked.pub.asc`: Dana's lean-chat key revoked by gpg (`--edit-key revkey`, reason
+  compromised, with a description) and exported, the revocation after the primary key;
+- `dana.rev.gpg`: that revocation alone, one binary packet;
+- `greg.pub.asc`, `greg.rev`: a key gpg made, and the certificate gpg wrote for it at the same time
+  (explanatory text, and a `:` before `BEGIN`);
+- `*.packets`: gpg's listings. The script fails unless each holds a `0x20` signature.
+
+gpg's `--gen-revoke` needs a terminal on Windows, so the script revokes Dana's key in the keyring
+instead. Regenerating makes a new Greg, so tests read Greg's key from the fixture, never from
+literals.
 
 `Test/Fixtures/rfc9580/` holds the RFC 9580 §A.1 sample key and §A.2 signature, copied from the RFC text.
 

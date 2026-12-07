@@ -1,4 +1,5 @@
 import LeanChat.OpenPGP.EncryptedMessage
+import LeanChat.OpenPGP.Revocation
 import LeanChat.Util.Time
 
 /-!
@@ -8,6 +9,8 @@ What lean-chat requires of a key before pinning it as a contact (`contact add`),
 it, and of its own key:
 
 * the primary key is an Ed25519 signing key (profile D1);
+* the key is not revoked: a revocation that verifies is named as such, with its date and reason
+  (Stage 41);
 * **every** signature in the key is a good self-signature. Revocations, third-party certifications,
   direct-key signatures and broken signatures are all refused (fail-closed: lean-chat does not
   interpret them);
@@ -50,6 +53,8 @@ def checkSelfSigTimes (what : String) (k : PublicKey) (sig : Signature) (now : N
 def checkKey (b : KeyBlock) (now : Nat) : Except String PublicKey := do
   unless b.primary.material matches .ed25519 _ do
     throw "the primary key is not an Ed25519 signing key (lean-chat's profile)"
+  if let some rev := b.revocations.head? then
+    throw s!"the key was revoked on {Time.utcDate (rev.creationTime?.getD 0)} ({rev.revocationText})"
   for r in selfSignatureReports b do
     if let .error e := r.result then throw s!"{r.target}: {e}"
   for (uid, sigs) in b.userIds do

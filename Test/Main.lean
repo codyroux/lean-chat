@@ -28,6 +28,7 @@ import Test.E2E.Scenarios
 import Test.Model.Symbolic
 import Test.Model.Reading
 import Test.Model.Abstraction
+import Test.Unit.Revocation
 
 /-!
 # `lake test` driver
@@ -129,6 +130,8 @@ def allSuites : List Suite := [
   LeanChat.Test.Model.Symbolic.suite,
   LeanChat.Test.Model.Reading.suite,
   LeanChat.Test.Model.Abstraction.suite,
+  LeanChat.Test.Unit.Revocation.revocationSuite,
+  LeanChat.Test.Unit.Revocation.rotationSuite,
   LeanChat.Test.Unit.Packet.mpiSuite
 ]
 

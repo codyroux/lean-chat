@@ -57,6 +57,11 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S38 The abstraction of a run | ✅ done | §10.3. `Security.Abstraction`: `abstract`, a concrete run as symbolic events with indices by position (an envelope an honest user composed keeps its send's indices; anything else gets fresh ones its step `gen`s); `concretize`; `readingAt`, the Stage 37 reading of a step (session keys found by reading each send's bytes with its recipient's key). Proved, with no assumption: `obs_abstract` (same `sent`/`delivered`/`skipped` events), `used_abstract_below` (every index below the run's length: the next step's values are fresh), `nextIn_abstract`, `sentCount_abstract`, `abstract_delivered`. `simulation-abstract` suite on a real run |
 | S39 The narrower assumption; `DolevYaoSound` proved | ✅ done | §10.3. `Trust.DolevYao.ReadDerivable`: what an honest client accepts reads (`readWire`, `readingAt`) as a term in `synth (analz (spies …))` of the abstraction plus the step's `gens`. `Security.Simulation`: `DolevYaoSound` moved there and proved, `dolevYaoSound : ReadDerivable → DolevYaoSound`, by `trace_abstract` (induction on `Exec`, one lemma per step). `Assumptions` takes `ReadDerivable` in place of `DolevYaoSound`; every concrete theorem keeps its statement. No primitive contract and no key assumption needed (they move to S40) |
 | S40 What the assumption still says | ✅ done | §10.3. `Security.ReadCases`: `readDerivable_leaked` (a leaked sender's message is the attacker's; only `localSecrecy`) and `readDerivable_replay` (an honest send's bytes, read by their recipient, are the term the send said; contracts and `Environment.wellFormedKeys`); `readDerivable_of_rest`: these and `ReadDerivableRest` (non-leaked sender, not a replay: unforgeability and IND-CCA) give `ReadDerivable`. A session key now reads with its send's index only with its send's envelope. `ReadDerivable` is per deployment. Docs: SECURITY_PROOF, ASSUMPTIONS, PROTOCOL_MODEL (the simulation, as a diagram and statements) |
+| S41 Revocation certificates and rotation notices | ✅ done | Stretch goal: key rotation and revocation (§10.4). Formats: OpenPGP key revocations (make, verify, read; gpg's certificates), and lean-chat rotation notices signed by the old key with their own tag; a rotation is never a chat message and the reverse |
+| S42 Rotation and revocation in the client and server | ⏳ planned | §10.4. Contacts with a status; `lean-chat revoke`, `rotate`, `contact import`; the server stores and serves revocations and notices; gpg interop rows |
+| S43 Rotation in the model | ⏳ planned | §10.4. A rotation tag and events; `rotation_authentic`: a rotation adopted from an honest key was made by it |
+| S44 Pins in the run | ⏳ planned | §10.4. `Exec` with pins that change; no delivery from a key after its revocation or rotation is recorded (no assumption); the bridge extended |
+| S45 Persons | ⏳ planned | §10.4. Keys have owners; pins obtained by rotation from unleaked keys belong to the contact's owner; authenticity per person. Docs |
 
 ---
 
@@ -1209,7 +1214,8 @@ lake exe lean-chat --profile bob   chat alice          # interactive
   than that cutoff. Needs a clock-monotonicity assumption and time in the model. (S31's counters
   replace the seen-set with one number per contact, which bounds the state without using time.) **Done as S35–S36 (§10.2).**
 - Multi-device support: a seen-set synchronized between devices, or per-device subkeys.
-- Key rotation and revocation, and a theorem about accepting only non-revoked keys.
+- Key rotation and revocation, and a theorem about accepting only non-revoked keys. **Planned as
+  S41–S45 (§10.4).**
 - Proving more of `DolevYaoSound`'s simulation half for the concrete Scheme (functional correctness
   of `open ∘ seal` from the primitive contracts). **Done as S37–S40 (§10.3).**
 
@@ -1626,3 +1632,92 @@ of hiding inside an assumption.
 - `RecipientOk` asks for exactly one decryption subkey. A gpg key with several would need
   `compose_read` for the subkey the sender chose (`encryptionKey`), which is a generalisation of
   the same proof.
+
+### 10.4 Key rotation and revocation (S41–S45)
+
+**Goal.** A user can retire a key and name its successor (**rotation**), or disown it
+(**revocation**), and their contacts follow. Rotation needs no new out-of-band fingerprint check: the
+old key vouches for the new one. Two theorems:
+- nothing is delivered from a key after its client recorded the key's revocation or rotation (no
+  assumption, like `no_replay`);
+- a pin obtained by rotation from a key that was not leaked belongs to the same person as the key
+  it replaces, so `keyBinding`, assumed for the pins made out of band, carries over to rotated pins
+  (Dolev–Yao, like `authenticity`).
+
+**Decisions.** (D20 and D22 were the user's choices.)
+
+| # | Decision | Alternative | Why |
+|---|---|---|---|
+| D18 | **Revocation is OpenPGP's key revocation signature** (type `0x20`, made by the key over its own primary key, with a reason). `keygen` writes one ahead, as gpg does, so a lost key can still be revoked. | A lean-chat format | gpg's revocation certificates then work in lean-chat and ours in gpg. A revocation needs no protection from forgery to be safe: anyone able to revoke a key can only stop it being used. |
+| D19 | **Rotation is a lean-chat notice signed by the old key**: a signed message whose literal data is `"LCr1" ‖ old fingerprint ‖ new fingerprint`, with its own notation `rotation@lean-chat=v1` in the hashed area. The new key travels with it. | An OpenPGP certification of the new key by the old one | Certifications are made in ordinary gpg use (key signing), so one cannot mean "this is my successor". A tag of its own keeps rotations apart from chat messages and from what keys sign elsewhere, as the chat tag does (§2.2). |
+| D20 | **Everything from a revoked or rotated-away key is refused** once the client has recorded it, whatever time the message is signed with. The contact stays, marked, so the refusal says why and the key cannot be pinned again. | Accept messages signed before the revocation | Signed times are the signer's claim: with a compromised key the attacker backdates. |
+| D21 | **Pins become part of the run.** `Exec` gets steps that change them (a rotation adopted, a revocation recorded); `keyBinding` is about the pins made out of band; keys get owners (`World.owner`), so that "the same person" can be stated. Agents stay keys. | Static `World.contacts` | Rotation changes what a client has pinned; a theorem about rotated pins must see that. |
+| D22 | **The server stores and serves revocations and rotation notices** next to registered keys, checking them as hygiene; clients look at contact fetch, inbox and send, and import them from files. | Files only | Contacts learn without being told. The server can withhold them; the theorems are about what holds once a client has recorded one. |
+| D23 | **A revocation for compromise also drops the pins rotated from that key**, with a warning: the rotation may have been the attacker's. Revocations saying the key was superseded or retired keep them. | Keep rotated pins always | With the old key leaked, a rotation proves nothing; the theorem's hypothesis (the old key not leaked) is what the user asserts by not revoking for compromise. |
+
+**S41 · Revocation certificates and rotation notices** (formats, no client change)
+- `OpenPGP.Revocation`: the reason subpacket (type 29), `makeRevocation`, `verifyRevocation`,
+  reading and armoring a certificate (a single signature packet, as gpg writes it), the revocations
+  of a key block. `checkKey` names a revocation as such. Proved: a revocation made by a key verifies
+  under it (contracts), and a certificate reads back as written.
+- `Protocol.Rotation`: the notice (`encode`, `decode`, with `decode_encode` and injectivity),
+  `signRotation`, `verifyRotation` (signed by the old key, rotation tag present, fingerprints as
+  stated). Proved: a notice made by a key verifies (contracts); a rotation notice never passes check
+  3 (it has no chat tag), and a chat message never passes `verifyRotation` (it has no rotation tag).
+- Tests: made and verified, tampered, wrong key, wrong tag; a revocation certificate made by gpg for
+  Dana (fixture, `scripts/gen-revocation-fixtures.sh`) verifies.
+- *As built:* as planned, with these details.
+  - **gpg's fixtures.** gpg's `--gen-revoke` needs a terminal on Windows, so
+    `scripts/gen-revocation-fixtures.sh` revokes Dana's key in a throwaway keyring
+    (`--edit-key revkey save`) and exports it, and cuts the revocation packet out of the export. It
+    also keeps the certificate gpg writes when it makes a key (Greg), with its explanatory text and
+    the `:` before `BEGIN`, which `readRevocation` strips.
+  - **Reasons.** `Signature.revokedForCompromise` is true for "compromised" and for no reason given
+    (gpg's certificates written ahead give none): only "superseded" and "retired" say the key was
+    given up rather than lost. That is what D23 will use.
+  - **`checkKey`** now names a revocation first ("the key was revoked on DATE (reason)"); any other
+    direct-key signature is still refused as unsupported.
+  - **The rotation tag is a known critical notation**, like the chat tag, so `checkSubpackets`
+    accepts it; check 3 still requires the chat tag, and `checkRotationTag` requires the rotation tag
+    and refuses a signature that carries both. Subpacket 29 is a known type.
+  - **Notices name lean-chat fingerprints**, so their encoding has fixed lengths; that they are 32
+    bytes comes from the hash-size contract (`fingerprint_length`).
+  - Suites `revocation` (23 checks) and `rotation` (10).
+
+**S42 · Rotation and revocation in the client and server**
+- Contacts: a status (pinned, revoked, rotated away) and where the pin came from (out of band, or
+  rotated from a key). `pinned` gives `Concrete.receive` only the live ones.
+- Commands: `lean-chat revoke` (publishes the certificate `keygen` wrote, or makes one), `rotate`
+  (new key, notice, publish; the profile keeps the old key to read messages in flight),
+  `contact import FILE`; `contact fetch`, `inbox` and `send` pick up what the server has.
+- Server: `POST /keys/{fpr}/revocation`, `POST /keys/{fpr}/rotation`, served with the key; log
+  events, replayed.
+- Interop rows: gpg imports our revocation and shows the key revoked; we import gpg's.
+
+**S43 · Rotation in the model**
+- `Tag.rotate`; events `rotated A A'` (honest `A` names `A'`) and `adopted B A A'` (honest `B`
+  accepted it); rules `rotate` and `adopt` (any derivable term signed by `A` with the rotation tag,
+  verified with `B`'s pin for `A`). The `oracle` rule keeps excluding lean-chat tags.
+- `rotation_authentic`: if `B` adopted `A → A'` and `A ∉ bad`, then `rotated A A'` is in the trace.
+  Non-vacuity.
+
+**S44 · Pins in the run**
+- `Exec` with pins read from the run (`pinsOf evs b`: the out-of-band pins, changed by adoption and
+  revocation steps); the steps `rotate`, `adopt`, `revoke`, `recordRevocation`. Every theorem of
+  Stages 30–40 re-proved; the abstraction, `ReadDerivable` and `dolevYaoSound` extended to the new
+  steps.
+- `no_delivery_after_revocation`, `no_delivery_after_rotation`: no assumption.
+
+**S45 · Persons**
+- `World.owner`; honest users rotate only to keys they own; `keyBinding` about the out-of-band pins.
+  `signatureDomain` also for the rotation tag.
+- `pins_genuine`: under `Assumptions`, every pin a client holds belongs to the person it was first
+  pinned for, as long as no key it was rotated from was leaked. Authenticity per person: a message
+  delivered as from a contact was sent by one of that person's keys.
+- Docs: SECURITY_PROOF, ASSUMPTIONS, PROTOCOL_MODEL, the user guide.
+
+**Risks.**
+- S44 changes `Exec`, as S32 did: every concrete proof is touched. The bridge of Stages 37–40 gets
+  three new steps.
+- A user who rotates while the old key is already compromised gets no guarantee; D23 is the
+  mitigation, and the docs say so.

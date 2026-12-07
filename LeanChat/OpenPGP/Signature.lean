@@ -325,13 +325,17 @@ def Signature.keyFlags? (sig : Signature) : Option UInt8 :=
 /-- Whether the signature carries the lean-chat tag in its **hashed** area (`docs/PLAN.md` §2.2). -/
 def Signature.hasChatTag (sig : Signature) : Bool := (notations sig.hashed).contains chatTag
 
+/-- Whether the signature carries the rotation tag in its hashed area (`docs/PLAN.md` §10.4). -/
+def Signature.hasRotationTag (sig : Signature) : Bool := (notations sig.hashed).contains rotationTag
+
 /-- Critical subpackets must be understood; a hashed creation time must be present. -/
 def checkSubpackets (sig : Signature) : Except String Unit := do
   for sp in sig.hashed ++ sig.unhashed do
     if sp.critical then
       if !Subpacket.knownTypes.contains sp.type then
         throw s!"critical subpacket of type {sp.type.toNat} is not understood"
-      if sp.type = Subpacket.notationType && Notation.decode? sp.data != some chatTag then
+      if sp.type = Subpacket.notationType && Notation.decode? sp.data != some chatTag &&
+          Notation.decode? sp.data != some rotationTag then
         throw "critical notation is not understood"
   if sig.creationTime?.isNone then throw "signature has no hashed creation time"
 

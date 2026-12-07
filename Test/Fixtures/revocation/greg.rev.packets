@@ -1,0 +1,10 @@
+# off=0 ctb=88 tag=2 hlen=2 plen=120
+:signature packet: algo 22, keyid 448F7A0CE7D14048
+	version 4, created 1796649161, md5len 0, sigclass 0x20
+	digest algo 8, begin of digest b7 cf
+	hashed subpkt 33 len 21 (issuer fpr v4 D1558A16706FC6B2B4ED66F9448F7A0CE7D14048)
+	hashed subpkt 2 len 4 (sig created 2026-12-07)
+	hashed subpkt 29 len 1 (revocation reason 0x00 ())
+	subpkt 16 len 8 (issuer key ID 448F7A0CE7D14048)
+	data: [255 bits]
+	data: [254 bits]

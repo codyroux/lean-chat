@@ -174,11 +174,12 @@ def prefHashType : UInt8 := 21
 def prefCompressionType : UInt8 := 22
 def keyServerPrefsType : UInt8 := 23
 def keyFlagsType : UInt8 := 27
+def reasonForRevocationType : UInt8 := 29
 def featuresType : UInt8 := 30
 def issuerFingerprintType : UInt8 := 33
 
 /-- The types whose meaning we know; a critical subpacket of any other type invalidates a signature. -/
-def knownTypes : List UInt8 := [2, 3, 9, 11, 16, 20, 21, 22, 23, 27, 30, 33]
+def knownTypes : List UInt8 := [2, 3, 9, 11, 16, 20, 21, 22, 23, 27, 29, 30, 33]
 
 /-- The data of the first subpacket of a type. -/
 def find? (l : List RawSubpacket) (type : UInt8) : Option (List UInt8) :=
@@ -194,6 +195,9 @@ def prefSymmetric (algos : List UInt8) : RawSubpacket := ⟨false, prefSymmetric
 def prefHash (algos : List UInt8) : RawSubpacket := ⟨false, prefHashType, algos⟩
 def prefCompression (algos : List UInt8) : RawSubpacket := ⟨false, prefCompressionType, algos⟩
 def features (flags : UInt8) : RawSubpacket := ⟨false, featuresType, [flags]⟩
+/-- Reason for revocation (RFC 9580 §5.2.3.31): a code, then a UTF-8 description. -/
+def reasonForRevocation (code : UInt8) (text : List UInt8) : RawSubpacket :=
+  ⟨false, reasonForRevocationType, code :: text⟩
 
 /-- Features (RFC 9580 §5.2.3.32): bit 0, version 1 SEIPD (with MDC). -/
 def featureSeipdV1 : UInt8 := 0x01
@@ -242,6 +246,12 @@ def Notation.subpacket (n : Notation) (critical : Bool := false) : RawSubpacket 
 /-- The lean-chat tag (`docs/PLAN.md` §2.2): notation `protocol@lean-chat` = `v1`. -/
 def chatTag : Notation :=
   ⟨true, Bytes.toList (Bytes.ofString "protocol@lean-chat"), Bytes.toList (Bytes.ofString "v1")⟩
+
+/-- The lean-chat rotation tag (`docs/PLAN.md` §10.4, D19): notation `rotation@lean-chat` = `v1`.
+    A signature carrying it names its key's successor; it is a third signing context, apart from
+    chat messages and from what keys sign elsewhere. -/
+def rotationTag : Notation :=
+  ⟨true, Bytes.toList (Bytes.ofString "rotation@lean-chat"), Bytes.toList (Bytes.ofString "v1")⟩
 
 /-- The notations in an area. Malformed notation data is skipped here; a signature carrying it is
     still rejected if it is critical. -/

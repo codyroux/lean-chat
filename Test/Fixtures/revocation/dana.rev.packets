@@ -1,0 +1,10 @@
+# off=0 ctb=88 tag=2 hlen=2 plen=143
+:signature packet: algo 22, keyid 71783A110E6BB7EF
+	version 4, created 1796649161, md5len 0, sigclass 0x20
+	digest algo 8, begin of digest 03 01
+	hashed subpkt 33 len 21 (issuer fpr v4 11041E5F2F3DEC9A2FC4747E71783A110E6BB7EF)
+	hashed subpkt 2 len 4 (sig created 2026-12-07)
+	hashed subpkt 29 len 24 (revocation reason 0x02 (Test revocation of Dana))
+	subpkt 16 len 8 (issuer key ID 71783A110E6BB7EF)
+	data: [253 bits]
+	data: [256 bits]
