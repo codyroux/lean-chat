@@ -140,4 +140,56 @@ def suite : Suite := .mk "simulation-abstract" do
   check "outside adds an oracle signature"
     (abstract evs6 == .says A .spy (oracleSig A) :: .skipped B A 3 :: abstract evs4)
 
+/-- Pins in the run (Stage 44): Alice sends; she rotates to a new key and Bob adopts it; her old key
+    is no longer pinned (a message from it is refused at check 2), her new one is (its first message
+    is delivered); Bob unpins Mallory, whose message is then refused. -/
+def pinsSuite : Suite := .mk "simulation-pins" do
+  let a ← alice
+  let b ← bob
+  let m ← mallory
+  let a2 ← KeyGen.generateIO (Bytes.toList (Bytes.ofString "Alice <alice@example.org>"))
+  let (fa, fa2, fb, fm) := (fingerprint a.pub, fingerprint a2.pub, fingerprint b.pub, fingerprint m.pub)
+  let contacts : Fpr → Contacts := fun f =>
+    if f == fa ∨ f == fa2 then [pin b.pub] else if f == fb then [pin a.pub, pin m.pub] else []
+  let w := worldOf [a, a2, b, m] fm contacts
+  let verdict (evs : List CEvent) (x : List UInt8) : Except Nat ByteEnvelope :=
+    (receive b (pinsOf w evs fb) created (nextOf evs fb) x).mapError (·.check)
+  let deliver (evs : List CEvent) (x : List UInt8) : IO (List CEvent) := do
+    match verdict evs x with
+    | .ok e => pure (.delivered fb e.fromFpr e.msgId e.seq e.timestamp e.body created :: evs)
+    | .error n => throw (IO.userError s!"Bob refused, check {n}")
+  let x0 ← orThrow "compose" (compose a b.pub (idOf 1) 0 created (← rnd) (text "from my first key"))
+  let evs2 ← deliver [.wire x0, .sent fa fb (idOf 1) 0 created (text "from my first key")] x0
+  -- Alice rotates; Bob adopts.
+  let n ← orThrow "rotate" (a.rotateTo a2.pub created)
+  let evs4 : List CEvent := .wire n.serialize :: .rotated fa fa2 :: evs2
+  check "the notice verifies under Bob's pin for Alice"
+    ((((pinsOf w evs4 fb).lookup fa).map fun k => (verifyRotation k a2.pub n).toBool) == some true)
+  let evs5 : List CEvent := .adopted fb fa fa2 :: evs4
+  check "after the adoption: Alice's old key is not pinned, her new one is"
+    (((pinsOf w evs5 fb).lookup fa).isNone && ((pinsOf w evs5 fb).lookup fa2).isSome)
+  check "every pin is the deployment's key of its fingerprint (pins_genuine)"
+    ((pinsOf w evs5 fb).all fun (f, k) => fingerprint k == f && (w.secretKey f).isSome)
+  let old ← orThrow "compose" (compose a b.pub (idOf 2) 1 created (← rnd) (text "old key, after"))
+  checkEq "a message from Alice's old key after the adoption: refused at check 2 (no_delivery_after_unpin)"
+    (verdict evs5 old |>.toOption.isSome, match verdict evs5 old with | .error k => k | _ => 0) (false, 2)
+  let x2 ← orThrow "compose" (compose a2 b.pub (idOf 3) 0 created (← rnd) (text "from my new key"))
+  let evs6 ← deliver evs5 x2
+  check "her first message with the new key (number 0) is delivered"
+    (match evs6.head? with | some (.delivered _ f _ 0 _ _ _) => f == fa2 | _ => false)
+  -- Bob unpins Mallory.
+  let evs7 : List CEvent := .unpinned fb fm :: evs6
+  let y ← orThrow "compose" (compose m b.pub (idOf 4) 0 created (← rnd) (text "Mallory"))
+  checkEq "after unpinning Mallory, his message is refused at check 2"
+    (match verdict evs7 y with | .error k => k | .ok _ => 0) 2
+  -- The bridge.
+  check "obs_abstract, with rotated and adopted observed"
+    (evs7.filterMap CEvent.obs == (abstract evs7).filterMap (concretize evs7).obs &&
+      (evs7.filterMap CEvent.obs).contains (.rotated fa fa2) &&
+      (evs7.filterMap CEvent.obs).contains (.adopted fb fa fa2))
+  check "the rotation is the notice term in the abstraction; the adoption is adopted; unpin is nothing"
+    ((abstract evs7).contains (.says (agentOf fa) .spy (Model.rotSig (agentOf fa) (agentOf fa2))) &&
+      (abstract evs7).contains (.adopted (agentOf fb) (agentOf fa) (agentOf fa2)) &&
+      abstract evs7 == abstract evs6)
+
 end LeanChat.Test.Model.Abstraction

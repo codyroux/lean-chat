@@ -132,6 +132,7 @@ def allSuites : List Suite := [
   LeanChat.Test.Model.Symbolic.suite,
   LeanChat.Test.Model.Reading.suite,
   LeanChat.Test.Model.Abstraction.suite,
+  LeanChat.Test.Model.Abstraction.pinsSuite,
   LeanChat.Test.Model.Rotation.suite,
   LeanChat.Test.Unit.Revocation.revocationSuite,
   LeanChat.Test.Unit.Revocation.rotationSuite,

@@ -184,6 +184,9 @@ def stepEvents (evs : List CEvent) : CEvent → List Model.Event
     .delivered (agentOf b) (agentOf a) (envIndex evs a b id q time body) q time
       (envIndex evs a b id q time body) now :: gens evs.length
   | .skipped b a j => [.skipped (agentOf b) (agentOf a) j]
+  | .rotated a a' => [.says (agentOf a) .spy (Model.rotSig (agentOf a) (agentOf a'))]
+  | .adopted b a a' => [.adopted (agentOf b) (agentOf a) (agentOf a')]
+  | .unpinned _ _ => []
 
 /-- **The abstraction of a run**: its steps' symbolic events, newest first. -/
 def abstract : List CEvent → List Model.Event
@@ -211,6 +214,18 @@ theorem abstract_outside (a : Fpr) (sig : Signature) (evs : List CEvent) :
 
 theorem abstract_skipped (b a : Fpr) (j : Nat) (evs : List CEvent) :
     abstract (.skipped b a j :: evs) = .skipped (agentOf b) (agentOf a) j :: abstract evs := rfl
+
+/-- An honest rotation's events: what `Run.rotate` adds (Stage 44). -/
+theorem abstract_rotate (x : List UInt8) (a a' : Fpr) (evs : List CEvent) :
+    abstract (.wire x :: .rotated a a' :: evs) =
+      .says (agentOf a) .spy (Model.rotSig (agentOf a) (agentOf a')) :: abstract evs := rfl
+
+theorem abstract_adopted (b a a' : Fpr) (evs : List CEvent) :
+    abstract (.adopted b a a' :: evs) = .adopted (agentOf b) (agentOf a) (agentOf a') :: abstract evs :=
+  rfl
+
+@[simp] theorem abstract_unpinned (b a : Fpr) (evs : List CEvent) :
+    abstract (.unpinned b a :: evs) = abstract evs := rfl
 
 /-! ## Reading at a step -/
 
@@ -263,7 +278,13 @@ theorem used_abstract_below : ∀ (evs : List CEvent), ∀ y ∈ Model.used (abs
       intro n h; simp only [List.length_cons]; omega
     cases ev with
     | wire => exact mono y hy
-    | skipped => exact mono y hy
+    | skipped | unpinned => exact mono y hy
+    | adopted => exact mono y hy
+    | rotated a a' =>
+      rcases hy with hy | hy
+      · refine msgBelow_parts_singleton ?_ y hy
+        simp [Model.rotSig, msgBelow]
+      · exact mono y hy
     | outside a sig =>
       rcases hy with hy | hy
       · exact msgBelow_parts_singleton (L := (CEvent.outside a sig :: evs).length)
@@ -352,6 +373,14 @@ def badAgents (w : World) : Model.Set Model.Agent := fun a => w.leaked (fprOf a)
 /-- The concretization's compromised agents are `badAgents`, whatever the run. -/
 theorem concretize_bad (w : World) (evs : List CEvent) : (concretize evs).bad w = badAgents w := rfl
 
+/-- What is said to a user is never observed: only rotation notices, said to `spy`, are. -/
+@[simp] theorem obs_says_agentOf (γ : Concretization) (a : Model.Agent) (b : Fpr) (x : Model.Msg) :
+    γ.obs (.says a (agentOf b) x) = none := rfl
+
+@[simp] theorem obs_sent (γ : Concretization) (a b : Model.Agent) (n q time t : Nat) :
+    γ.obs (.sent a b n q time t) = some (.sent (γ.agent a) (γ.agent b) (γ.nonce n) q time (γ.text t)) :=
+  rfl
+
 /-- The observations of the abstraction, under any concretization that maps agents back and the
     indices of the run's positions to their ids and bodies, are those of the run. -/
 theorem obs_abstract_of {γ : Concretization} (hγ : ∀ f, γ.agent (agentOf f) = f) :
@@ -365,11 +394,15 @@ theorem obs_abstract_of {γ : Concretization} (hγ : ∀ f, γ.agent (agentOf f)
     rw [idBodyAt_cons_length] at hL
     rw [abstract_cons, List.filterMap_append, List.filterMap_cons, ← ih]
     cases ev with
-    | wire | outside => simp [stepEvents, List.filterMap_cons, CEvent.obs, Concretization.obs]
+    | wire => simp [stepEvents, CEvent.obs]
+    | outside => simp [stepEvents, List.filterMap_cons, CEvent.obs, Concretization.obs, oracleSig]
     | skipped => simp [stepEvents, CEvent.obs, Concretization.obs, hγ]
+    | unpinned => simp [stepEvents, CEvent.obs]
+    | adopted => simp [stepEvents, CEvent.obs, Concretization.obs, hγ]
+    | rotated => simp [stepEvents, CEvent.obs, Concretization.obs, Model.rotSig, hγ]
     | sent a b id q time body =>
       simp only [CEvent.idBody, Prod.mk.injEq] at hL
-      simp [stepEvents, List.filterMap_cons, CEvent.obs, Concretization.obs, hγ, hL.1, hL.2]
+      simp [stepEvents, List.filterMap_cons, CEvent.obs, hγ, hL.1, hL.2]
     | delivered b a id q time body now =>
       have hj : (γ.nonce (envIndex evs a b id q time body), γ.text (envIndex evs a b id q time body)) =
           (id, body) := by

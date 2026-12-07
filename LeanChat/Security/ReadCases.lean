@@ -131,27 +131,36 @@ theorem Exec.count_sent_le_one {evs : List CEvent} (h : Exec w evs) (A B : Fpr) 
           omega
       omega
     · simp only [he, ↓reduceIte]; simpa using ih
-  | net _ ih | recv _ _ _ _ _ ih | outside _ _ _ _ _ ih | skip _ _ _ ih =>
+  | net _ ih | recv _ _ _ _ _ ih | outside _ _ _ _ _ ih | rotate _ _ _ _ _ _ ih | adopt _ _ _ _ _ _ ih | unpin _ _ ih | skip _ _ _ ih =>
     simpa [List.count_cons] using ih
 
 /-- **The send at a position**: an honest user composed its bytes, which are the next event, with
     a key it holds, to a key it pinned. -/
-theorem Exec.send_at {evs : List CEvent} (h : Exec w evs) {j : Nat} {A B : Fpr} {id : List UInt8}
-    {q time : Nat} {body : List UInt8} (hj : evs.reverse[j]? = some (.sent A B id q time body)) :
-    ∃ skA pkB rnd x, w.honest A ∧ w.secretKey A = some skA ∧ (w.contacts A).lookup B = some pkB ∧
+theorem Exec.send_at (kb : Environment.keyBinding w) {evs : List CEvent} (h : Exec w evs) {j : Nat}
+    {A B : Fpr} {id : List UInt8} {q time : Nat} {body : List UInt8}
+    (hj : evs.reverse[j]? = some (.sent A B id q time body)) :
+    ∃ skA pkB rnd x, w.honest A ∧ w.secretKey A = some skA ∧
+      (∃ skB, w.secretKey B = some skB ∧ skB.pub = pkB) ∧
       evs.reverse[j + 1]? = some (.wire x) ∧ Concrete.compose skA pkB id q time rnd body = .ok x := by
   induction h with
   | nil => simp at hj
-  | @send evs A' B' skA pkB id' seq time' rnd body' x _ hA hsk hpk _ hc ih =>
+  | @send evs A' B' skA pkB id' seq time' rnd body' x hx hA hsk hpk _ hc ih =>
     rcases getElem?_reverse_cons hj with ⟨_, hj'⟩ | ⟨_, he⟩
     · rcases getElem?_reverse_cons hj' with ⟨_, hj''⟩ | ⟨rfl, he⟩
       · obtain ⟨skA, pkB, rnd, x, h1, h2, h3, h4, h5⟩ := ih hj''
         exact ⟨skA, pkB, rnd, x, h1, h2, h3, getElem?_reverse_cons_of (getElem?_reverse_cons_of h4), h5⟩
       · simp only [CEvent.sent.injEq] at he
         obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ := he
-        exact ⟨skA, pkB, rnd, x, hA, hsk, hpk, by simp, hc⟩
+        exact ⟨skA, pkB, rnd, x, hA, hsk, Exec.pins_genuine kb hx (mem_of_lookup hpk), by simp, hc⟩
     · cases he
-  | net _ ih | recv _ _ _ _ _ ih | outside _ _ _ _ _ ih | skip _ _ _ ih =>
+  | rotate _ _ _ _ _ _ ih =>
+    rcases getElem?_reverse_cons hj with ⟨_, hj'⟩ | ⟨_, he⟩
+    · rcases getElem?_reverse_cons hj' with ⟨_, hj''⟩ | ⟨_, he⟩
+      · obtain ⟨skA, pkB, rnd, x, h1, h2, h3, h4, h5⟩ := ih hj''
+        exact ⟨skA, pkB, rnd, x, h1, h2, h3, getElem?_reverse_cons_of (getElem?_reverse_cons_of h4), h5⟩
+      · cases he
+    · cases he
+  | net _ ih | recv _ _ _ _ _ ih | outside _ _ _ _ _ ih | adopt _ _ _ _ _ _ ih | unpin _ _ ih | skip _ _ _ ih =>
     rcases getElem?_reverse_cons hj with ⟨_, hj'⟩ | ⟨_, he⟩
     · obtain ⟨skA, pkB, rnd, x, h1, h2, h3, h4, h5⟩ := ih hj'
       exact ⟨skA, pkB, rnd, x, h1, h2, h3, getElem?_reverse_cons_of h4, h5⟩
@@ -221,10 +230,9 @@ theorem readDerivable_replay (hp : Trust.Contracts.Primitives) (hk : Environment
     (hw : evs.reverse[j + 1]? = some (.wire x))
     (hX : readWire (readingAt w evs) skB x = .ok X) :
     X ∈ Model.synth (Model.analz (Model.spies (badAgents w) (gens evs.length ++ abstract evs))) := by
-  obtain ⟨skA, pkB, rnd, x', hA, hskA, hpk, hw', hc⟩ := Exec.send_at hx hj
+  obtain ⟨skA, pkB, rnd, x', hA, hskA, ⟨skB', hskB', hpub⟩, hw', hc⟩ := Exec.send_at kb hx hj
   rw [hw] at hw'
   cases hw'
-  obtain ⟨skB', hskB', hpub⟩ := kb A B pkB (mem_of_lookup hpk)
   rw [hsk] at hskB'
   cases hskB'
   subst hpub
@@ -258,7 +266,7 @@ def ReadDerivableRest (w : World) : Prop :=
     ∀ (B : Fpr) (skB : SecretKeyBlock) (now : Nat) (next : Fpr → Nat) (x : List UInt8)
       (e : ByteEnvelope) (X : Model.Msg),
       w.honest B → w.secretKey B = some skB → (∀ A, next A = nextOf evs B A) →
-      Concrete.receive skB (w.contacts B) now next x = .ok e →
+      Concrete.receive skB (pinsOf w evs B) now next x = .ok e →
       readWire (readingAt w evs) skB x = .ok X →
       ¬ w.leaked e.fromFpr →
       (∀ j A id q time body, evs.reverse[j]? = some (.sent A B id q time body) →
@@ -278,5 +286,53 @@ theorem readDerivable_of_rest (hp : Trust.Contracts.Primitives) (hk : Environmen
     exact readDerivable_replay hp hk kb hx hB hsk hj hw hX
   · exact hr evs kb ls sd hx B skB now next x e X hB hsk hnext hrecv hX hl
       fun j A id q time body hj hw => hrep ⟨j, A, id, q, time, body, hj, hw⟩
+
+/-! ## Rotation notices (Stage 44) -/
+
+/-- The abstraction says the notice of every honest rotation. -/
+theorem rotated_says_mem_abstract {A A' : Fpr} :
+    ∀ {evs : List CEvent}, CEvent.rotated A A' ∈ evs →
+      Model.Event.says (agentOf A) .spy (Model.rotSig (agentOf A) (agentOf A')) ∈ abstract evs
+  | [], h => by cases h
+  | ev :: evs, h => by
+    rw [abstract_cons]
+    rcases List.mem_cons.mp h with rfl | h
+    · exact List.mem_append_left _ (by simp [stepEvents])
+    · exact List.mem_append_right _ (rotated_says_mem_abstract h)
+
+/-- **A leaked key's notices are the attacker's**: with the key, it signs any notice. -/
+theorem rotationDerivable_leaked {evs : List CEvent} {A A' : Fpr} (hl : w.leaked A) :
+    Model.rotSig (agentOf A) (agentOf A') ∈
+      Model.synth (Model.analz (Model.spies (badAgents w) (abstract evs))) :=
+  .sign (.mpair (.tag _) (Model.rotPayload_synth _ _))
+    (.inj (Model.initSpies_subset_spies (Model.priSK_mem_initSpies.mpr ((mem_badAgents w A).mpr hl))))
+
+/-- **An honest rotation is something the attacker has seen.** -/
+theorem rotationDerivable_honest {evs : List CEvent} {A A' : Fpr} (hr : CEvent.rotated A A' ∈ evs) :
+    Model.rotSig (agentOf A) (agentOf A') ∈
+      Model.synth (Model.analz (Model.spies (badAgents w) (abstract evs))) :=
+  .inj (.inj (Model.mem_spies_of_says (rotated_says_mem_abstract hr)))
+
+/-- **What `RotationDerivable` still claims**: a notice adopted from a key that is not leaked, naming
+    a successor that key never named, is one the attacker can build. That is unforgeability: such a
+    notice is never adopted. (Not an assumption of any theorem.) -/
+def RotationDerivableRest (w : World) : Prop :=
+  ∀ (evs : List CEvent),
+    Environment.keyBinding w → Environment.localSecrecy w → Environment.signatureDomain evs →
+    Exec w evs →
+    ∀ (B A A' : Fpr) (kA : KeyBlock) (skA' : SecretKeyBlock) (m : SignedMessage) (r : Rotation),
+      w.honest B → (pinsOf w evs B).lookup A = some kA → w.secretKey A' = some skA' → A' ≠ A →
+      verifyRotation kA skA'.pub m = .ok r → ¬ w.leaked A → CEvent.rotated A A' ∉ evs →
+      Model.rotSig (agentOf A) (agentOf A') ∈
+        Model.synth (Model.analz (Model.spies (badAgents w) (abstract evs)))
+
+/-- **`RotationDerivable` is its proved cases and the rest**, with no other assumption. -/
+theorem rotationDerivable_of_rest (hr : RotationDerivableRest w) : DolevYao.RotationDerivable w := by
+  intro evs kb ls sd hx B A A' kA skA' m r hB hpin hsk' hne hv
+  by_cases hl : w.leaked A
+  · exact rotationDerivable_leaked hl
+  by_cases hrot : CEvent.rotated A A' ∈ evs
+  · exact rotationDerivable_honest hrot
+  · exact hr evs kb ls sd hx B A A' kA skA' m r hB hpin hsk' hne hv hl hrot
 
 end LeanChat.Security

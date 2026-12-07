@@ -23,6 +23,9 @@ need.
   Only the proved cases of `ReadDerivable` use it (Stage 40).
 
 **About cryptography** (`DolevYao`):
+* `RotationDerivable` (Stage 44): likewise for the rotation notices an honest client adopts: the
+  notice's term can be built by the attacker. Justified by the unforgeability of Ed25519, with the
+  rotation tag keeping notices apart from what keys sign elsewhere.
 * `ReadDerivable` (Stage 39): whatever bytes an honest client accepts read (`Security.readWire`,
   with the reading of that step, `Security.readingAt`) as a term the attacker can build from the
   symbolic abstraction of the run so far (`Security.abstract`), after inventing the step's fresh
@@ -99,15 +102,30 @@ def ReadDerivable (w : World) : Prop :=
     ∀ (B : Fpr) (skB : OpenPGP.SecretKeyBlock) (now : Nat) (next : Fpr → Nat) (x : List UInt8)
       (e : Protocol.ByteEnvelope) (X : Model.Msg),
       w.honest B → w.secretKey B = some skB → (∀ A, next A = nextOf evs B A) →
-      Protocol.Concrete.receive skB (w.contacts B) now next x = .ok e →
+      Protocol.Concrete.receive skB (pinsOf w evs B) now next x = .ok e →
       readWire (readingAt w evs) skB x = .ok X →
       X ∈ Model.synth (Model.analz (Model.spies (badAgents w) (gens evs.length ++ abstract evs)))
+
+/-- **RotationDerivable** (Stage 44): in every such run, a rotation notice that honest `B`'s client
+    adopts, moving its pin of `A` to `A'`, is one the attacker could hand it: the term
+    `rotSig A A'` can be built from what the attacker has seen in the abstraction of the run. -/
+def RotationDerivable (w : World) : Prop :=
+  ∀ (evs : List CEvent),
+    Environment.keyBinding w → Environment.localSecrecy w → Environment.signatureDomain evs →
+    Exec w evs →
+    ∀ (B A A' : Fpr) (kA : OpenPGP.KeyBlock) (skA' : OpenPGP.SecretKeyBlock)
+      (m : OpenPGP.SignedMessage) (r : Protocol.Rotation),
+      w.honest B → (pinsOf w evs B).lookup A = some kA → w.secretKey A' = some skA' → A' ≠ A →
+      Protocol.verifyRotation kA skA'.pub m = .ok r →
+      Model.rotSig (agentOf A) (agentOf A') ∈
+        Model.synth (Model.analz (Model.spies (badAgents w) (abstract evs)))
 
 end DolevYao
 
 /-- **The assumptions of the concrete security theorems**, for a deployment `w` and a run `evs`. -/
 structure Assumptions (w : World) (evs : List CEvent) : Prop where
   readDerivable : DolevYao.ReadDerivable w
+  rotationDerivable : DolevYao.RotationDerivable w
   keyBinding : Environment.keyBinding w
   localSecrecy : Environment.localSecrecy w
   signatureDomain : Environment.signatureDomain evs

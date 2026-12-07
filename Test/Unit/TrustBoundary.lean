@@ -38,7 +38,8 @@ def suite : Suite := .mk "trust-boundary" do
   checkEq "LeanChat: no violations" (r.violations.map (·.decl.toString)) #[]
   check "LeanChat: contracts are listed as assumptions"
     (r.assumptions.any (·.decl == `LeanChat.Trust.Contracts.Primitives))
-  let expected := [`LeanChat.Trust.DolevYao.ReadDerivable, `LeanChat.Trust.Environment.keyBinding,
+  let expected := [`LeanChat.Trust.DolevYao.ReadDerivable, `LeanChat.Trust.DolevYao.RotationDerivable,
+    `LeanChat.Trust.Environment.keyBinding,
     `LeanChat.Trust.Environment.localSecrecy, `LeanChat.Trust.Environment.rngFresh,
     `LeanChat.Trust.Environment.signatureDomain, `LeanChat.Trust.Environment.localStateIntegrity,
     `LeanChat.Trust.Assumptions]

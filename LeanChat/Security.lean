@@ -91,22 +91,38 @@ theorem mem_of_mem_obs {ev : CEvent} (h : ev ∈ evs.filterMap CEvent.obs) : ev 
   obtain ⟨e, he, ho⟩ := List.mem_filterMap.mp h
   cases e <;> simp only [CEvent.obs, Option.some.injEq, reduceCtorEq] at ho <;> (subst ho; exact he)
 
+/-- What a `says` event is observed as, if anything: a rotation. -/
+theorem Concretization.obs_says {γ : Concretization} {a b : Model.Agent} {x : Model.Msg} {c : CEvent}
+    (h : γ.obs (.says a b x) = some c) : ∃ f f', c = .rotated f f' := by
+  unfold Concretization.obs at h
+  split at h <;> try (simp_all; done)
+  split at h
+  · cases h; exact ⟨_, _, rfl⟩
+  · cases h
+
 theorem obs_eq_sent {γ : Concretization} {sev : Model.Event} {a b : Fpr} {n : List UInt8}
     {q time : Nat} {t : List UInt8} (h : γ.obs sev = some (.sent a b n q time t)) :
     ∃ a' b' n' t', sev = .sent a' b' n' q time t' ∧ γ.agent a' = a ∧ γ.agent b' = b ∧
       γ.nonce n' = n ∧ γ.text t' = t := by
-  cases sev <;> simp only [Concretization.obs, Option.some.injEq, reduceCtorEq, CEvent.sent.injEq] at h
-  obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ := h
-  exact ⟨_, _, _, _, rfl, rfl, rfl, rfl, rfl⟩
+  cases sev with
+  | sent =>
+    simp only [Concretization.obs, Option.some.injEq, CEvent.sent.injEq] at h
+    obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ := h
+    exact ⟨_, _, _, _, rfl, rfl, rfl, rfl, rfl⟩
+  | says => obtain ⟨_, _, e⟩ := Concretization.obs_says h; cases e
+  | _ => simp [Concretization.obs] at h
 
 theorem obs_eq_delivered {γ : Concretization} {sev : Model.Event} {b a : Fpr} {n : List UInt8}
     {q time now : Nat} {t : List UInt8} (h : γ.obs sev = some (.delivered b a n q time t now)) :
     ∃ b' a' n' t', sev = .delivered b' a' n' q time t' now ∧ γ.agent b' = b ∧ γ.agent a' = a ∧
       γ.nonce n' = n ∧ γ.text t' = t := by
-  cases sev <;> simp only [Concretization.obs, Option.some.injEq, reduceCtorEq,
-    CEvent.delivered.injEq] at h
-  obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ := h
-  exact ⟨_, _, _, _, rfl, rfl, rfl, rfl, rfl⟩
+  cases sev with
+  | delivered =>
+    simp only [Concretization.obs, Option.some.injEq, CEvent.delivered.injEq] at h
+    obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ := h
+    exact ⟨_, _, _, _, rfl, rfl, rfl, rfl, rfl⟩
+  | says => obtain ⟨_, _, e⟩ := Concretization.obs_says h; cases e
+  | _ => simp [Concretization.obs] at h
 
 /-- Only honest users send. -/
 theorem Exec.sent_honest (h : Exec w evs) {A B : Fpr} {n : List UInt8} {q time : Nat}
@@ -118,7 +134,7 @@ theorem Exec.sent_honest (h : Exec w evs) {A B : Fpr} {n : List UInt8} {q time :
     rcases hs with ⟨rfl, -⟩ | hs
     · exact hA
     · exact ih hs
-  | net _ ih | recv _ _ _ _ _ ih | outside _ _ _ _ _ ih | skip _ _ _ ih =>
+  | net _ ih | recv _ _ _ _ _ ih | outside _ _ _ _ _ ih | rotate _ _ _ _ _ _ ih | adopt _ _ _ _ _ _ ih | unpin _ _ ih | skip _ _ _ ih =>
     simp only [List.mem_cons, reduceCtorEq, false_or] at hs
     exact ih hs
 
@@ -227,7 +243,7 @@ theorem Exec.delivered_seq_lt (h : Exec w evs) {B A : Fpr} {n : List UInt8} {q t
   | send _ _ _ _ _ _ ih =>
     simp only [List.mem_cons, reduceCtorEq, false_or] at hd
     simpa [nextOf, CEvent.nextStep] using ih hd
-  | net _ ih | outside _ _ _ _ _ ih =>
+  | net _ ih | outside _ _ _ _ _ ih | rotate _ _ _ _ _ _ ih | adopt _ _ _ _ _ _ ih | unpin _ _ ih =>
     simp only [List.mem_cons, reduceCtorEq, false_or] at hd
     simpa [nextOf, CEvent.nextStep] using ih hd
 
@@ -257,7 +273,7 @@ theorem deliveries_le_one (h : Exec w evs) (B A : Fpr) (q : Nat) :
         | _ => simp [CEvent.isDeliveryOf] at hev
       simp [h0, CEvent.isDeliveryOf]
     · simpa [hp] using ih
-  | send _ _ _ _ _ _ ih | net _ ih | outside _ _ _ _ _ ih | skip _ _ _ ih =>
+  | send _ _ _ _ _ _ ih | net _ ih | outside _ _ _ _ _ ih | rotate _ _ _ _ _ _ ih | adopt _ _ _ _ _ _ ih | unpin _ _ ih | skip _ _ _ ih =>
     simpa [List.countP_cons, CEvent.isDeliveryOf] using ih
 
 /-- **No replay** (concrete): no delivery event occurs twice. -/
@@ -284,7 +300,7 @@ theorem Exec.delivered_fresh (h : Exec w evs) {B A : Fpr} {n : List UInt8} {q ti
     · exact ih hd
   | send _ _ _ _ _ _ ih =>
     simp only [List.mem_cons, reduceCtorEq, false_or] at hd; exact ih hd
-  | net _ ih | outside _ _ _ _ _ ih | skip _ _ _ ih =>
+  | net _ ih | outside _ _ _ _ _ ih | rotate _ _ _ _ _ _ ih | adopt _ _ _ _ _ _ ih | unpin _ _ ih | skip _ _ _ ih =>
     simp only [List.mem_cons, reduceCtorEq, false_or] at hd; exact ih hd
 
 /-- **Timely authenticity** (concrete): a message an honest user's client delivers as from honest
@@ -365,7 +381,9 @@ theorem Exec.sent_numbered (h : Exec w evs) (A B : Fpr) :
     · obtain ⟨rfl, rfl⟩ := hab
       simp [ih, List.range_succ, hq, sentCount]
     · simp [hab, ih]
-  | net _ ih | recv _ _ _ _ _ ih | outside _ _ _ _ _ ih | skip _ _ _ ih =>
+  | rotate _ _ _ _ _ _ ih =>
+    rw [sentSeq_cons, sentSeq_cons]; simpa [CEvent.sentBy] using ih
+  | net _ ih | recv _ _ _ _ _ ih | outside _ _ _ _ _ ih | adopt _ _ _ _ _ _ ih | unpin _ _ ih | skip _ _ _ ih =>
     rw [sentSeq_cons]; simpa [CEvent.sentBy] using ih
 
 /-- **The numbers a client delivers from a sender strictly increase** (check 6; no assumption). -/
@@ -391,7 +409,9 @@ theorem Exec.delivered_increasing (h : Exec w evs) (B A : Fpr) :
     · simpa [hb] using ih
   | send _ _ _ _ _ _ ih =>
     rw [deliveredSeq_cons, deliveredSeq_cons]; simpa [CEvent.deliveredFrom] using ih
-  | net _ ih | outside _ _ _ _ _ ih | skip _ _ _ ih =>
+  | rotate _ _ _ _ _ _ ih =>
+    rw [deliveredSeq_cons, deliveredSeq_cons]; simpa [CEvent.deliveredFrom] using ih
+  | net _ ih | outside _ _ _ _ _ ih | adopt _ _ _ _ _ _ ih | unpin _ _ ih | skip _ _ _ ih =>
     rw [deliveredSeq_cons]; simpa [CEvent.deliveredFrom] using ih
 
 /-- Without skips, the number a client expects from a sender is how many it delivered. -/
@@ -431,7 +451,11 @@ theorem Exec.delivered_numbered (h : Exec w evs) {B A : Fpr} (hs : ∀ j, CEvent
     rw [deliveredSeq_cons, deliveredSeq_cons]
     simpa [CEvent.deliveredFrom] using
       ih (fun j hj => hs j (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ hj)))
-  | net _ ih | outside _ _ _ _ _ ih | skip _ _ _ ih =>
+  | rotate _ _ _ _ _ _ ih =>
+    rw [deliveredSeq_cons, deliveredSeq_cons]
+    simpa [CEvent.deliveredFrom] using
+      ih (fun j hj => hs j (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ hj)))
+  | net _ ih | outside _ _ _ _ _ ih | adopt _ _ _ _ _ _ ih | unpin _ _ ih | skip _ _ _ ih =>
     rw [deliveredSeq_cons]
     simpa [CEvent.deliveredFrom] using ih (fun j hj => hs j (List.mem_cons_of_mem _ hj))
 
@@ -489,7 +513,10 @@ theorem Exec.delivered_or_skipped (h : Exec w evs) {B A : Fpr} {i : Nat} (hi : i
   | send _ _ _ _ _ _ ih =>
     simp only [nextOf_cons, CEvent.nextStep] at hi
     exact lift _ _ (lift _ _ (ih hi))
-  | net _ ih | outside _ _ _ _ _ ih =>
+  | rotate _ _ _ _ _ _ ih =>
+    simp only [nextOf_cons, CEvent.nextStep] at hi
+    exact lift _ _ (lift _ _ (ih hi))
+  | net _ ih | outside _ _ _ _ _ ih | adopt _ _ _ _ _ _ ih | unpin _ _ ih =>
     simp only [nextOf_cons, CEvent.nextStep] at hi
     exact lift _ _ (ih hi)
 
@@ -504,6 +531,134 @@ theorem delivered_except_skips (asm : Assumptions w evs) (h : Exec w evs) {B A :
   · exact .inl ⟨x, hx, hq, delivered_mem_sent asm h hA hx⟩
   · exact .inr hskip
 
+/-! ## Pins in the run (Stage 44) -/
+
+/-- **Every pin is the key of its fingerprint**: the out-of-band pins by `keyBinding`, the adopted
+    ones because `adopt` pins a key of the deployment. -/
+theorem Exec.pins_genuine (kb : Environment.keyBinding w) (h : Exec w evs) {b f : Fpr}
+    {k : OpenPGP.KeyBlock} (hm : (f, k) ∈ pinsOf w evs b) : ∃ sk, w.secretKey f = some sk ∧ sk.pub = k := by
+  induction h with
+  | nil => exact kb b f k hm
+  | @adopt evs B A A' kA skA' m r _ _ _ hsk' _ _ ih =>
+    simp only [pinsOf, CEvent.pinStep] at hm
+    split at hm
+    · rcases List.mem_append.mp hm with hm | hm
+      · exact ih (List.mem_filter.mp hm).1
+      · simp only [World.pin, hsk', List.mem_singleton, Prod.mk.injEq] at hm
+        obtain ⟨rfl, rfl⟩ := hm
+        exact ⟨_, hsk', rfl⟩
+    · exact ih hm
+  | unpin _ _ ih =>
+    simp only [pinsOf, CEvent.pinStep] at hm
+    split at hm
+    · exact ih (List.mem_filter.mp hm).1
+    · exact ih hm
+  | net _ ih | send _ _ _ _ _ _ ih | recv _ _ _ _ _ ih | outside _ _ _ _ _ ih | skip _ _ _ ih
+  | rotate _ _ _ _ _ _ ih =>
+    exact ih (by simpa [pinsOf, CEvent.pinStep] using hm)
+
+theorem Contacts.lookup_eq_none {cs : Contacts} {a : Fpr} :
+    cs.lookup a = none ↔ ∀ p ∈ cs, p.1 ≠ a := by
+  simp [Contacts.lookup, List.find?_eq_none]
+
+/-- What `Concrete.receive` accepts is from a pinned key (check 2). -/
+theorem receive_pinned {me : OpenPGP.SecretKeyBlock} {cs : Contacts} {now : Nat} {next : Fpr → Nat}
+    {x : List UInt8} {e : ByteEnvelope} (h : Concrete.receive me cs now next x = .ok e) :
+    (cs.lookup e.fromFpr).isSome := by
+  obtain ⟨ha, _, _⟩ := Core.receive_eq_ok_iff_authenticate.mp h
+  obtain ⟨_, c, _, _, hcon, _⟩ := Core.authenticate_eq_ok.mp ha
+  rw [hcon]; rfl
+
+/-- **A client delivers only from keys it has pinned at that point.** -/
+theorem Exec.delivered_pinned (h : Exec w evs) {B A : Fpr} {n : List UInt8} {q time now : Nat}
+    {t : List UInt8} {l : List CEvent} (hs : CEvent.delivered B A n q time t now :: l <:+ evs) :
+    ((pinsOf w l B).lookup A).isSome := by
+  induction h with
+  | nil => exact absurd hs.length_le (by simp)
+  | @recv evs B' skB next x e now' _ _ _ _ hrecv ih =>
+    rcases List.suffix_cons_iff.mp hs with e' | hs
+    · simp only [List.cons.injEq, CEvent.delivered.injEq] at e'
+      obtain ⟨⟨rfl, rfl, -⟩, rfl⟩ := e'
+      exact receive_pinned hrecv
+    · exact ih hs
+  | net _ ih | outside _ _ _ _ _ ih | skip _ _ _ ih | adopt _ _ _ _ _ _ ih | unpin _ _ ih =>
+    rcases List.suffix_cons_iff.mp hs with e' | hs
+    · simp at e'
+    · exact ih hs
+  | send _ _ _ _ _ _ ih | rotate _ _ _ _ _ _ ih =>
+    rcases List.suffix_cons_iff.mp hs with e' | hs
+    · simp at e'
+    rcases List.suffix_cons_iff.mp hs with e' | hs
+    · simp at e'
+    · exact ih hs
+
+/-- A pin removed stays removed, unless the run pins that key again by an adoption. -/
+theorem pinsOf_lookup_none {b a : Fpr} :
+    ∀ (later : List CEvent) {l : List CEvent}, (pinsOf w l b).lookup a = none →
+      (∀ a₀, CEvent.adopted b a₀ a ∉ later) → (pinsOf w (later ++ l) b).lookup a = none
+  | [], _, h, _ => h
+  | ev :: later, l, h, hre => by
+    have ih := pinsOf_lookup_none later h fun a₀ hm => hre a₀ (List.mem_cons_of_mem _ hm)
+    rw [Contacts.lookup_eq_none] at ih ⊢
+    intro p hp
+    simp only [List.cons_append, pinsOf] at hp
+    cases ev with
+    | adopted b' a₀ a' =>
+      simp only [CEvent.pinStep] at hp
+      split at hp
+      · rename_i hb
+        subst hb
+        rcases List.mem_append.mp hp with hp | hp
+        · exact ih p (List.mem_filter.mp hp).1
+        · have ha' : a' ≠ a := fun e => hre a₀ (by rw [e]; exact List.mem_cons_self ..)
+          unfold World.pin at hp
+          split at hp
+          · simp only [List.mem_singleton] at hp; subst hp; exact ha'
+          · cases hp
+      · exact ih p hp
+    | unpinned b' a₀ =>
+      simp only [CEvent.pinStep] at hp
+      split at hp
+      · exact ih p (List.mem_filter.mp hp).1
+      · exact ih p hp
+    | _ => exact ih p hp
+
+/-- After an unpin or an adoption away from `a`, `b` has no pin for `a`. -/
+theorem pinsOf_lookup_removed {b a : Fpr} {ev : CEvent} (l : List CEvent)
+    (hev : ev = CEvent.unpinned b a ∨ ∃ a', ev = CEvent.adopted b a a' ∧ a' ≠ a) :
+    (pinsOf w (ev :: l) b).lookup a = none := by
+  rw [Contacts.lookup_eq_none]
+  intro p hp
+  rcases hev with rfl | ⟨a', rfl, ha'⟩
+  · simp only [pinsOf, CEvent.pinStep, ↓reduceIte, List.mem_filter, bne_iff_ne, ne_eq] at hp
+    exact hp.2
+  · simp only [pinsOf, CEvent.pinStep, ↓reduceIte, List.mem_append, List.mem_filter, bne_iff_ne,
+      ne_eq] at hp
+    rcases hp with hp | hp
+    · exact hp.2
+    · unfold World.pin at hp
+      split at hp
+      · simp only [List.mem_singleton] at hp; subst hp; exact ha'
+      · cases hp
+
+/-- **No delivery after a revocation is recorded, or a rotation adopted** (no assumption): once
+    honest `B`'s client has unpinned `A` (a revocation recorded, a suspension, a contact removed),
+    or moved its pin of `A` to a successor, it delivers nothing as from `A`, whatever time it is
+    signed with, until a later adoption pins `A` again. -/
+theorem no_delivery_after_unpin {later : List CEvent} {ev : CEvent} (h : Exec w (later ++ ev :: evs))
+    {B A : Fpr}
+    (hev : ev = CEvent.unpinned B A ∨ ∃ A', ev = CEvent.adopted B A A' ∧ A' ≠ A)
+    (hre : ∀ A₀, CEvent.adopted B A₀ A ∉ later) {n : List UInt8} {q time now : Nat} {t : List UInt8} :
+    CEvent.delivered B A n q time t now ∉ later := by
+  intro hd
+  obtain ⟨l1, l2, rfl⟩ := List.append_of_mem hd
+  have hp := Exec.delivered_pinned h (B := B) (A := A) (n := n) (q := q) (time := time) (now := now)
+    (t := t) (l := l2 ++ ev :: evs) ⟨l1, by simp only [List.append_assoc, List.cons_append]⟩
+  have hnone := pinsOf_lookup_none (w := w) l2 (pinsOf_lookup_removed evs hev)
+    fun a₀ hm => hre a₀ (by simp [hm])
+  rw [hnone] at hp
+  cases hp
+
 /-! ## The client is the `recv` and `skip` steps -/
 
 /-- **`Client.accept` is the `recv` step of `Exec`**: a message the client delivers, from a state
@@ -513,7 +668,7 @@ theorem delivered_except_skips (asm : Assumptions w evs) (h : Exec w evs) {B A :
 theorem accept_exec (h : Exec w evs) {B : Fpr} {skB : OpenPGP.SecretKeyBlock}
     {contacts : List Client.Contact} {now : Nat} {st : Client.State} {x : List UInt8}
     {d : Client.Delivered}
-    (hB : w.honest B) (hsk : w.secretKey B = some skB) (hc : Client.pinned contacts = w.contacts B)
+    (hB : w.honest B) (hsk : w.secretKey B = some skB) (hc : Client.pinned contacts = pinsOf w evs B)
     (hint : Environment.localStateIntegrity evs B st)
     (hacc : (Client.accept skB contacts now st x).2 = .delivered d) :
     Exec w (.delivered B d.env.fromFpr d.env.msgId d.env.seq d.env.timestamp d.env.body now :: evs) ∧
@@ -553,7 +708,7 @@ theorem send_exec (h : Exec w evs) {A : Fpr} {skA : OpenPGP.SecretKeyBlock} {c :
     {st st' : Client.State} {o : Client.Outgoing} {x id : List UInt8} {time : Nat}
     {rnd : OpenPGP.EncryptionRandomness} {body : List UInt8}
     (hA : w.honest A) (hsk : w.secretKey A = some skA)
-    (hc : (w.contacts A).lookup c.fingerprint = some c.key)
+    (hc : (pinsOf w evs A).lookup c.fingerprint = some c.key)
     (hint : Environment.sendStateIntegrity evs A st)
     (hp : st.prepareSend skA c id time rnd body = .ok (st', o, x)) :
     Exec w (.wire x :: .sent A c.fingerprint id o.seq time body :: evs) ∧

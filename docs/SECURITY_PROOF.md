@@ -201,6 +201,10 @@ from the real one:
 - **Ordered delivery** (`Security.delivered_prefix`, `Security.delivered_except_skips`, under
   `Assumptions`). The same statements as in the model, about the deployed code's runs.
 - **With no assumption at all:**
+  - **Nothing from a key given up** (`Security.no_delivery_after_unpin`, Stage 44). Once a client
+    has recorded a revocation of a contact's key, suspended it, removed the contact, or moved the
+    contact to the successor a rotation notice names, it delivers nothing from that key, whatever
+    date a message carries, until the key is pinned again.
   - **No replay** (`Security.no_replay`, `Security.deliveries_le_one`). An honest client never
     delivers a given number from a given sender twice.
   - **Increasing numbers** (`Security.Exec.delivered_increasing`). The numbers an honest client
@@ -227,6 +231,7 @@ register, with justifications, is [ASSUMPTIONS.md](ASSUMPTIONS.md). In short:
 | `localStateIntegrity` | A client's inbox is never rolled back, and a key receives in one profile only. |
 | `sendStateIntegrity` | A client's sent counters are never rolled back, and a key sends from one profile only. |
 | `wellFormedKeys` | Honest keys are as `lean-chat keygen` makes them (one encryption subkey). Used only to prove the replay case of `ReadDerivable`. |
+| `RotationDerivable` | A rotation notice an honest client adopts could have been built by the symbolic attacker: an unrevoked key's notices cannot be forged (Ed25519). |
 | `ReadDerivable` | The cryptography (Ed25519, X25519/ECDH with AES key wrap, OpenPGP's SEIPD with MDC) behaves like its symbolic model, given fresh randomness: a message an honest client accepts could have been built by the symbolic attacker. |
 | `Contracts.*` | The C primitives compute the right functions. These are used by the correctness proofs of the codecs and of encryption, not by the security theorems above. |
 

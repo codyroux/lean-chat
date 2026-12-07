@@ -8,8 +8,9 @@ delivery (stages 31–34, PLAN §10.1), the bounded cutoff (stages 35–36, §10
 of the cryptographic assumption (stages 37–40, §10.3). What is still assumed about the cryptography
 is that the attacker cannot make a client accept a message it could not build symbolically, which
 comes down to unforgeability and IND-CCA. A fourth is under way: key rotation and revocation
-(stages 41–45, §10.4; stages 41–43 done: `lean-chat rotate`, `revoke` and `contact import` work,
-with the server and with gpg, and rotation is authentic in the model).
+(stages 41–45, §10.4; stages 41–44 done: `lean-chat rotate`, `revoke` and `contact import` work,
+with the server and with gpg; rotation is authentic in the model; on bytes, nothing is delivered
+from a key a client has given up).
 
 - **OpenPGP in Lean.** Keys, signatures, encryption and the strict lean-chat message format,
   interoperating with gpg in every direction. C is used only for the primitives (Monocypher, BearSSL),

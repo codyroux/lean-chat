@@ -575,6 +575,12 @@ inductive CEvent where
   | sent (a b : Fpr) (id : List UInt8) (seq : Nat) (time : Nat) (body : List UInt8)
   | delivered (b a : Fpr) (id : List UInt8) (seq : Nat) (time : Nat) (body : List UInt8) (at : Nat)
   | skipped (b a : Fpr) (upto : Nat)
+  | rotated (a a' : Fpr)                       -- Stage 44: a's key named its successor a'
+  | adopted (b a a' : Fpr)                     -- b's client moved its pin of a to a'
+  | unpinned (b a : Fpr)                       -- b's client stopped using its pin of a
+
+-- What b has pinned after evs: its out-of-band pins, changed by adoptions and unpins (Stage 44).
+def pinsOf (w : World) : List CEvent → Fpr → Contacts
 
 def nextOf : List CEvent → Fpr → Fpr → Nat               -- as nextIn: deliveries count, skips set
 def sentSeq (evs : List CEvent) (a b : Fpr) : List Item  -- Item = id × seq × time × body
@@ -584,22 +590,35 @@ def sentCount (evs : List CEvent) (a b : Fpr) : Nat := (sentSeq evs a b).length
 inductive Exec (w : World) : List CEvent → Prop
   | nil : Exec w []
   | net : Exec w evs → Exec w (.wire x :: evs)
-  | send : Exec w evs → w.honest A → w.secretKey A = some skA → (w.contacts A).lookup B = some pkB →
+  | send : Exec w evs → w.honest A → w.secretKey A = some skA → (pinsOf w evs A).lookup B = some pkB →
       seq = sentCount evs A B →
       Concrete.compose skA pkB id seq time rnd body = .ok x →
       Exec w (.wire x :: .sent A B id seq time body :: evs)
   | recv : Exec w evs → w.honest B → w.secretKey B = some skB →
       (∀ A, next A = nextOf evs B A) →
-      Concrete.receive skB (w.contacts B) now next x = .ok e →
+      Concrete.receive skB (pinsOf w evs B) now next x = .ok e →
       Exec w (.delivered B e.fromFpr e.msgId e.seq e.timestamp e.body now :: evs)
   | outside : Exec w evs → w.honest A → w.secretKey A = some sk →
       (BytesN.ofBytes? (Bytes.ofList sk.primarySecret) : Option Ed25519.Seed) = some seed →
       OpenPGP.sign seed sigType hashAlgo hashed unhashed data = some sig →
       Exec w (.outside A sig :: evs)
   | skip : Exec w evs → w.honest B → nextOf evs B A < j → Exec w (.skipped B A j :: evs)
+  | rotate : Exec w evs → w.honest A → w.secretKey A = some skA → w.secretKey A' = some skA' →
+      A' ≠ A → skA.rotateTo skA'.pub time = .ok m →
+      Exec w (.wire m.serialize :: .rotated A A' :: evs)
+  | adopt : Exec w evs → w.honest B → (pinsOf w evs B).lookup A = some kA →
+      w.secretKey A' = some skA' → A' ≠ A → verifyRotation kA skA'.pub m = .ok r →
+      Exec w (.adopted B A A' :: evs)
+  | unpin : Exec w evs → w.honest B → Exec w (.unpinned B A :: evs)
 ```
 
-`Exec` states no assumption. `Concrete.compose` and `Concrete.receive` are `Core.compose` and
+`Exec` states no assumption.
+
+**Pins are part of the run** (Stage 44). `send` and `recv` use `pinsOf w evs`, which starts from the
+out-of-band pins and changes as `adopt` moves a pin to a successor and `unpin` drops one (a revocation
+recorded, a suspension under D23, a contact removed). Every key is a key of the deployment (the
+attacker's are those of leaked users), so a successor is `skA'.pub` for some user `A'`, and every pin
+is the key of its fingerprint (`Exec.pins_genuine`). `Concrete.compose` and `Concrete.receive` are `Core.compose` and
 `Core.receive` at the OpenPGP scheme (`receive` with the window `window now`), the code the
 executables run. The `net` rule lets the attacker put any bytes on the wire. Receiving is not
 restricted to bytes seen on the wire: `recv` takes any `x`.
@@ -1137,6 +1156,14 @@ def Environment.wellFormedKeys (w : World) : Prop :=   -- only for the proved ca
   ∀ f sk, w.honest f → w.secretKey f = some sk →
     Protocol.Concrete.SenderOk sk ∧ ∃ k, Protocol.Concrete.RecipientOk sk k
 
+def DolevYao.RotationDerivable (w : World) : Prop :=   -- Stage 44
+  ∀ (evs : List CEvent), Environment.keyBinding w → Environment.localSecrecy w →
+    Environment.signatureDomain evs → Exec w evs →
+    ∀ B A A' kA skA' m r, w.honest B → (pinsOf w evs B).lookup A = some kA →
+      w.secretKey A' = some skA' → A' ≠ A → verifyRotation kA skA'.pub m = .ok r →
+      Model.rotSig (agentOf A) (agentOf A') ∈
+        Model.synth (Model.analz (Model.spies (badAgents w) (abstract evs)))
+
 def DolevYao.ReadDerivable (w : World) : Prop :=
   ∀ (evs : List CEvent),
     Environment.keyBinding w → Environment.localSecrecy w → Environment.signatureDomain evs →
@@ -1150,6 +1177,7 @@ def DolevYao.ReadDerivable (w : World) : Prop :=
 
 structure Assumptions (w : World) (evs : List CEvent) : Prop where
   readDerivable : DolevYao.ReadDerivable w
+  rotationDerivable : DolevYao.RotationDerivable w
   keyBinding : Environment.keyBinding w
   localSecrecy : Environment.localSecrecy w
   signatureDomain : Environment.signatureDomain evs

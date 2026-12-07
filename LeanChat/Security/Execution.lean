@@ -22,7 +22,17 @@ assumptions that connect the two worlds are in `LeanChat.Trust.Assumptions`.
     what `Client.State.next` reads from the inbox, see `Security.accept_exec`);
   - `outside`: an honest user's key signs anything, in any context, outside lean-chat (as with gpg);
   - `skip`: an honest user gives up on messages from a sender that never arrived, moving the number
-    it expects forward (what `lean-chat skip` does, see `Security.skip_exec`).
+    it expects forward (what `lean-chat skip` does, see `Security.skip_exec`);
+  - `rotate`: an honest user's key names its successor, another key of the deployment, in a
+    rotation notice (`rotateTo`), whose bytes go on the wire (Stage 44, `docs/PLAN.md` §10.4);
+  - `adopt`: an honest user's client moves its pin of a key to the successor a rotation notice
+    names, the notice verifying under the pinned key (`verifyRotation`);
+  - `unpin`: an honest user's client stops using a pin: a revocation recorded, a suspension (D23),
+    or a contact removed.
+* **Pins are part of the run** (Stage 44): `pinsOf w evs b` is what `b` has pinned after `evs`, the
+  pins made out of band (`w.contacts b`) as `adopt` and `unpin` steps changed them. `send` and `recv`
+  use it. Every key is a key of the deployment (the attacker's keys belong to leaked users), so an
+  adopted pin is the key of its fingerprint.
 * A `Concretization` maps the symbolic model's agents, ids and texts to fingerprints and bytes.
   Several symbolic texts may map to the same bytes: two messages saying "hello" are distinct
   messages.
@@ -60,6 +70,12 @@ inductive CEvent where
   | delivered (b a : Fpr) (id : List UInt8) (seq : Nat) (time : Nat) (body : List UInt8) («at» : Nat)
   /-- Honest `b` gave up on the messages from `a` numbered below `upto` that never arrived. -/
   | skipped (b a : Fpr) (upto : Nat)
+  /-- Honest `a`'s key named its successor `a'` in a rotation notice. -/
+  | rotated (a a' : Fpr)
+  /-- Honest `b`'s client moved its pin of `a` to `a'`, by a rotation notice. -/
+  | adopted (b a a' : Fpr)
+  /-- Honest `b`'s client stopped using its pin of `a`. -/
+  | unpinned (b a : Fpr)
   deriving DecidableEq
 
 /-- How an event changes the number `b` expects next from `a` (as `Model.nextStep`). -/
@@ -97,13 +113,30 @@ def deliveredSeq (evs : List CEvent) (b a : Fpr) : List Item :=
 /-- How many messages `a` has sent to `b` in the run: the number its next one carries (D8). -/
 def sentCount (evs : List CEvent) (a b : Fpr) : Nat := (sentSeq evs a b).length
 
+/-- The key of `f` in the deployment, as a pin: none if `f` is no user's key. -/
+def World.pin (w : World) (f : Fpr) : Contacts :=
+  match w.secretKey f with
+  | some sk => [(f, sk.pub)]
+  | none => []
+
+/-- How an event changes what `b` has pinned. -/
+def CEvent.pinStep (w : World) (b : Fpr) (cs : Contacts) : CEvent → Contacts
+  | .adopted b' a a' => if b' = b then cs.filter (·.1 != a) ++ w.pin a' else cs
+  | .unpinned b' a => if b' = b then cs.filter (·.1 != a) else cs
+  | _ => cs
+
+/-- What `b` has pinned after the run `evs`: its out-of-band pins, as the run changed them. -/
+def pinsOf (w : World) : List CEvent → Fpr → Contacts
+  | [], b => w.contacts b
+  | ev :: evs, b => ev.pinStep w b (pinsOf w evs b)
+
 /-- The runs of a deployment. -/
 inductive Exec (w : World) : List CEvent → Prop
   | nil : Exec w []
   | net {evs : List CEvent} {x : List UInt8} : Exec w evs → Exec w (.wire x :: evs)
   | send {evs : List CEvent} {A B : Fpr} {skA : SecretKeyBlock} {pkB : KeyBlock} {id : List UInt8}
       {seq time : Nat} {rnd : EncryptionRandomness} {body x : List UInt8} :
-      Exec w evs → w.honest A → w.secretKey A = some skA → (w.contacts A).lookup B = some pkB →
+      Exec w evs → w.honest A → w.secretKey A = some skA → (pinsOf w evs A).lookup B = some pkB →
       seq = sentCount evs A B →
       Concrete.compose skA pkB id seq time rnd body = .ok x →
       Exec w (.wire x :: .sent A B id seq time body :: evs)
@@ -111,7 +144,7 @@ inductive Exec (w : World) : List CEvent → Prop
       {e : ByteEnvelope} {now : Nat} :
       Exec w evs → w.honest B → w.secretKey B = some skB →
       (∀ A, next A = nextOf evs B A) →
-      Concrete.receive skB (w.contacts B) now next x = .ok e →
+      Concrete.receive skB (pinsOf w evs B) now next x = .ok e →
       Exec w (.delivered B e.fromFpr e.msgId e.seq e.timestamp e.body now :: evs)
   | outside {evs : List CEvent} {A : Fpr} {sk : SecretKeyBlock} {seed : Crypto.Ed25519.Seed}
       {sigType hashAlgo : UInt8} {hashed unhashed : List RawSubpacket} {data : List UInt8}
@@ -122,12 +155,25 @@ inductive Exec (w : World) : List CEvent → Prop
       Exec w (.outside A sig :: evs)
   | skip {evs : List CEvent} {B A : Fpr} {j : Nat} :
       Exec w evs → w.honest B → nextOf evs B A < j → Exec w (.skipped B A j :: evs)
+  | rotate {evs : List CEvent} {A A' : Fpr} {skA skA' : SecretKeyBlock} {time : Nat} {m : SignedMessage} :
+      Exec w evs → w.honest A → w.secretKey A = some skA → w.secretKey A' = some skA' → A' ≠ A →
+      skA.rotateTo skA'.pub time = .ok m →
+      Exec w (.wire m.serialize :: .rotated A A' :: evs)
+  | adopt {evs : List CEvent} {B A A' : Fpr} {kA : KeyBlock} {skA' : SecretKeyBlock} {m : SignedMessage}
+      {r : Rotation} :
+      Exec w evs → w.honest B → (pinsOf w evs B).lookup A = some kA → w.secretKey A' = some skA' →
+      A' ≠ A → verifyRotation kA skA'.pub m = .ok r →
+      Exec w (.adopted B A A' :: evs)
+  | unpin {evs : List CEvent} {B A : Fpr} :
+      Exec w evs → w.honest B → Exec w (.unpinned B A :: evs)
 
-/-- The events the theorems are about: `sent`, `delivered` and `skipped`. -/
+/-- The events the theorems are about: `sent`, `delivered`, `skipped`, `rotated` and `adopted`. -/
 def CEvent.obs : CEvent → Option CEvent
   | .sent a b n q time t => some (.sent a b n q time t)
   | .delivered b a n q time t now => some (.delivered b a n q time t now)
   | .skipped b a j => some (.skipped b a j)
+  | .rotated a a' => some (.rotated a a')
+  | .adopted b a a' => some (.adopted b a a')
   | _ => none
 
 /-- The sender and id of a `sent` event. -/
@@ -151,12 +197,16 @@ structure Concretization where
 def Concretization.bad (γ : Concretization) (w : World) : Model.Set Model.Agent :=
   fun a => w.leaked (γ.agent a)
 
-/-- A symbolic `sent`, `delivered` or `skipped` event, on bytes. -/
+/-- A symbolic `sent`, `delivered`, `skipped` or `adopted` event, or an honest agent's rotation
+    notice (`says a spy (rotSig a a')`), on bytes. -/
 def Concretization.obs (γ : Concretization) : Model.Event → Option CEvent
   | .sent a b n q time t => some (.sent (γ.agent a) (γ.agent b) (γ.nonce n) q time (γ.text t))
   | .delivered b a n q time t now =>
     some (.delivered (γ.agent b) (γ.agent a) (γ.nonce n) q time (γ.text t) now)
   | .skipped b a j => some (.skipped (γ.agent b) (γ.agent a) j)
+  | .adopted b a a' => some (.adopted (γ.agent b) (γ.agent a) (γ.agent a'))
+  | .says a .spy (.sign s ⦃.tag .rotate, ⦃.agent a₁, .agent a'⦄⦄) =>
+    if s = a ∧ a₁ = a then some (.rotated (γ.agent a) (γ.agent a')) else none
   | _ => none
 
 end LeanChat.Security

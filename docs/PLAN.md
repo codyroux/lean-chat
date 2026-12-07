@@ -60,7 +60,7 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S41 Revocation certificates and rotation notices | ✅ done | Stretch goal: key rotation and revocation (§10.4). Formats: OpenPGP key revocations (make, verify, read; gpg's certificates), and lean-chat rotation notices signed by the old key with their own tag; a rotation is never a chat message and the reverse |
 | S42 Rotation and revocation in the client and server | ✅ done | §10.4. Contacts with a status; `lean-chat revoke`, `rotate`, `contact import`; the server stores and serves revocations and notices; gpg interop rows |
 | S43 Rotation in the model | ✅ done | §10.4. A rotation tag and events; `rotation_authentic`: a rotation adopted from an honest key was made by it |
-| S44 Pins in the run | ⏳ planned | §10.4. `Exec` with pins that change; no delivery from a key after its revocation or rotation is recorded (no assumption); the bridge extended |
+| S44 Pins in the run | ✅ done | §10.4. `Exec` with pins that change; no delivery from a key after its revocation or rotation is recorded (no assumption); the bridge extended |
 | S45 Persons | ⏳ planned | §10.4. Keys have owners; pins obtained by rotation from unleaked keys belong to the contact's owner; authenticity per person. Docs |
 
 ---
@@ -1753,6 +1753,28 @@ old key vouches for the new one. Two theorems:
   Stages 30–40 re-proved; the abstraction, `ReadDerivable` and `dolevYaoSound` extended to the new
   steps.
 - `no_delivery_after_revocation`, `no_delivery_after_rotation`: no assumption.
+- *As built:* with these details.
+  - **Three steps**: `rotate` (honest `A`'s key signs a notice naming `A'`; its bytes go on the
+    wire), `adopt` (honest `B` moves its pin of `A` to `A'`, the notice verifying under the pin), and
+    `unpin`, which stands for every way a client stops using a pin: a revocation recorded, a
+    suspension (D23), a contact removed. A client dropping a pin can only refuse more, so `unpin`
+    needs no condition, and no separate step is needed for recording a revocation.
+  - **Successors are keys of the deployment**: `rotate` and `adopt` take `w.secretKey A' = some skA'`
+    (the attacker's keys belong to leaked users). So events hold fingerprints only, `CEvent` keeps
+    decidable equality, and `Exec.pins_genuine` (every pin is the key of its fingerprint) follows from
+    `keyBinding` by induction, with no cryptography. The replay case of Stage 40 now uses it.
+  - **One theorem for both**: `no_delivery_after_unpin` covers an `unpinned B A` and an
+    `adopted B A A'` with `A' ≠ A`: after it, nothing is delivered from `A` until an adoption pins
+    `A` again. It rests on `Exec.delivered_pinned` (a delivery needs a pin, check 2) and on how
+    `pinsOf` evolves.
+  - **The bridge**: `rotated` abstracts to the symbolic notice, `adopted` to the symbolic `adopted`,
+    `unpinned` to nothing. The `adopt` case needs the attacker to be able to build the notice's term:
+    a new assumption, `DolevYao.RotationDerivable`, beside `ReadDerivable` (and in `Assumptions`).
+    Its cases with no cryptography are proved (a leaked key, an honest notice); what remains,
+    `RotationDerivableRest`, is unforgeability.
+  - **Rotations and adoptions are observed** (`CEvent.obs`, `Concretization.obs`: a symbolic
+    `says a spy (rotSig a a')` is a `rotated`), so S45 can carry `rotation_authentic` to bytes.
+  - The `simulation-pins` suite (8 checks) runs it on a real run.
 
 **S45 · Persons**
 - `World.owner`; honest users rotate only to keys they own; `keyBinding` about the out-of-band pins.

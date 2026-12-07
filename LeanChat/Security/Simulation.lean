@@ -80,7 +80,7 @@ theorem not_badAgents (ls : Environment.localSecrecy w) {f : Fpr} (hf : w.honest
   fun hb => ls f hf ((mem_badAgents w f).mp hb)
 
 /-- **The abstraction of a run is a trace**, given `ReadDerivable` for the messages it accepts. -/
-theorem trace_abstract (hrd : DolevYao.ReadDerivable w) (kb : Environment.keyBinding w)
+theorem trace_abstract (hrd : DolevYao.ReadDerivable w) (hrr : DolevYao.RotationDerivable w) (kb : Environment.keyBinding w)
     (ls : Environment.localSecrecy w) {evs : List CEvent} (h : Exec w evs)
     (sd : Environment.signatureDomain evs) : Model.Trace (badAgents w) (abstract evs) := by
   induction h with
@@ -96,7 +96,7 @@ theorem trace_abstract (hrd : DolevYao.ReadDerivable w) (kb : Environment.keyBin
     have hfpr : fingerprint skB.pub = B := w.named B skB hsk
     rw [abstract_delivered w ((receive_toFpr hrecv).trans hfpr) now evs]
     obtain ⟨X, hX, hacc⟩ := receive_read hrecv (readingAt w evs)
-      (contacts := fun a => if ((w.contacts B).lookup (fprOf a)).isSome then some a else none)
+      (contacts := fun a => if ((pinsOf w evs B).lookup (fprOf a)).isSome then some a else none)
       (fun f hf => by simp [hf])
       (next' := Model.nextIn (gens evs.length ++ abstract evs) (agentOf B))
       (fun f => by rw [nextIn_gens, nextIn_abstract, hnext])
@@ -110,25 +110,38 @@ theorem trace_abstract (hrd : DolevYao.ReadDerivable w) (kb : Environment.keyBin
     rw [abstract_skipped]
     exact .skip (ih (signatureDomain_tail sd)) (not_badAgents ls hB)
       (by rw [nextIn_abstract]; exact hlt)
+  | rotate _ hA _ _ _ _ ih =>
+    rw [abstract_rotate]
+    exact .rotate (ih (signatureDomain_tail (signatureDomain_tail sd))) (not_badAgents ls hA)
+  | @adopt evs B A A' kA skA' m r hx hB hpin hsk' hne hv ih =>
+    have sd' := signatureDomain_tail sd
+    rw [abstract_adopted]
+    exact .adopt (ih sd') (not_badAgents ls hB) (hrr evs kb ls sd' hx B A A' kA skA' m r hB hpin hsk' hne hv)
+  | unpin _ _ ih =>
+    rw [abstract_unpinned]
+    exact ih (signatureDomain_tail sd)
 
 /-- **The symbolic counterpart of a run**, in a deployment where `ReadDerivable` holds: its
     abstraction, concretized by `concretize`. -/
-theorem counterpart (hrd : DolevYao.ReadDerivable w) (kb : Environment.keyBinding w)
+theorem counterpart (hrd : DolevYao.ReadDerivable w) (hrr : DolevYao.RotationDerivable w) (kb : Environment.keyBinding w)
     (ls : Environment.localSecrecy w) {evs : List CEvent} (sd : Environment.signatureDomain evs)
     (h : Exec w evs) :
     ∃ (γ : Concretization) (sevs : List Model.Event),
       Model.Trace (γ.bad w) sevs ∧ evs.filterMap CEvent.obs = sevs.filterMap γ.obs :=
-  ⟨concretize evs, abstract evs, trace_abstract hrd kb ls h sd, obs_abstract evs⟩
+  ⟨concretize evs, abstract evs, trace_abstract hrd hrr kb ls h sd, obs_abstract evs⟩
 
-/-- **`DolevYaoSound` holds** in every deployment where `ReadDerivable` holds. -/
-theorem dolevYaoSound (hrd : ∀ w, DolevYao.ReadDerivable w) : DolevYaoSound :=
-  fun w _ kb ls sd h => counterpart (hrd w) kb ls sd h
+/-- **`DolevYaoSound` holds** in every deployment where `ReadDerivable` and `RotationDerivable`
+    hold. -/
+theorem dolevYaoSound (hrd : ∀ w, DolevYao.ReadDerivable w) (hrr : ∀ w, DolevYao.RotationDerivable w) :
+    DolevYaoSound :=
+  fun w _ kb ls sd h => counterpart (hrd w) (hrr w) kb ls sd h
 
 /-- The counterpart of a run under the assumptions of the concrete theorems. -/
 theorem _root_.LeanChat.Trust.Assumptions.counterpart {evs : List CEvent} (asm : Assumptions w evs)
     (h : Exec w evs) :
     ∃ (γ : Concretization) (sevs : List Model.Event),
       Model.Trace (γ.bad w) sevs ∧ evs.filterMap CEvent.obs = sevs.filterMap γ.obs :=
-  Security.counterpart asm.readDerivable asm.keyBinding asm.localSecrecy asm.signatureDomain h
+  Security.counterpart asm.readDerivable asm.rotationDerivable asm.keyBinding asm.localSecrecy
+    asm.signatureDomain h
 
 end LeanChat.Security
