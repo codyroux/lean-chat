@@ -18,8 +18,13 @@ accepted by `Concrete.receive`, with the counters `Exec` gives.
 * `used_abstract_below`: for every prefix of the run, every index in its abstraction is below its
   length.
 * `nextIn_abstract`, `sentCount_abstract`: the counters agree.
-* `readingAt`: Alice's bytes, read at Bob's step, are the term the abstraction's `says` holds (the
-  session key found by `sessPos`); Mallory's read with the indices of their own step.
+* `readingAt`: Alice's bytes, read at Bob's step and again later (a replay), are the term the
+  abstraction's `says` holds (her session key found by `sendKeyAt`); Mallory's read with the indices
+  of their own step; Alice's signed envelope re-encrypted to Bob under a new session key reads with
+  her send's nonce and text but a fresh session key (Stage 40: a session key is a send's only with
+  that send's envelope).
+* Each `sent` event occurs once, and a send's bytes are the next event (`Exec.count_sent_le_one`,
+  `Exec.send_at`).
 * `wire` adds nothing; `outside` adds an `oracle` signature.
 -/
 
@@ -110,8 +115,9 @@ def suite : Suite := .mk "simulation-abstract" do
   checkEq "sentCount_abstract: Alice sent Bob two messages"
     ((Model.sentSeq abs A B).length, sentCount evs fa fb) (2, 2)
   -- Reading at a step.
-  checkEq "sessPos: Alice's session key is that of her send at 0"
-    ((sessionKeyOf w fb x0).bind fun k => sessPos w k evs1) (some 0)
+  checkEq "sendKeyAt: the session key of the send at 0, read from its bytes, is the one Alice chose"
+    (sendKeyAt w evs fb 0) (some (Bytes.toList r0.sessionKey.val))
+  checkEq "sendKeyAt: no bytes after the last position" (sendKeyAt w evs fb 8) none
   checkEq "readingAt: Alice's bytes, read at Bob's step, are the term of her send"
     (readWire (readingAt w evs1) b x0).toOption (some (sentTerm A B 0 0 created))
   check "readingAt: the same bytes read at a later step are still that term (a replay)"
@@ -119,6 +125,16 @@ def suite : Suite := .mk "simulation-abstract" do
   checkEq "readingAt: Mallory's bytes read with the indices of their step"
     (readWire (readingAt w evs3) b y).toOption
     (some (Model.Sym.sealed B 4 (Model.Sym.chatSig M (Model.Sym.encodeEnv ⟨M, B, 4, 0, created, 4⟩))))
+  let s0 ← orThrow "open" (unsealBytes b x0)
+  let reenc ← orThrow "re-seal" (sealSigned b.pub (← rnd) s0)
+  checkEq "readingAt: Alice's envelope re-encrypted to Bob reads with her indices, a fresh session key"
+    (readWire (readingAt w evs) b reenc).toOption
+    (some (Model.Sym.sealed B 9 (Model.Sym.chatSig A (Model.Sym.encodeEnv ⟨A, B, 0, 0, created, 0⟩))))
+  -- Each send once, and its bytes next.
+  check "Exec.count_sent_le_one: each sent event occurs once"
+    (evs.all fun ev => match ev with | .sent .. => evs.count ev == 1 | _ => true)
+  check "Exec.send_at: the bytes after each sent event are a wire event"
+    ([0, 7].all fun j => match evs.reverse[j + 1]? with | some (CEvent.wire _) => true | _ => false)
   -- Steps without a message.
   check "wire adds nothing" (abstract evs3 == abstract evs2)
   check "outside adds an oracle signature"

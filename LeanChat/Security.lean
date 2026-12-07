@@ -152,8 +152,7 @@ theorem sent_unique (hf : Environment.rngFresh evs) {A B B' : Fpr} {n : List UIn
 theorem authenticity (asm : Assumptions w evs) (h : Exec w evs) {A B : Fpr} {n : List UInt8}
     {q time now : Nat} {t : List UInt8} (hd : CEvent.delivered B A n q time t now ∈ evs) (hA : w.honest A) :
     CEvent.sent A B n q time t ∈ evs := by
-  obtain ⟨γ, sevs, htr, hc⟩ :=
-    asm.dolevYao w evs asm.keyBinding asm.localSecrecy asm.signatureDomain h
+  obtain ⟨γ, sevs, htr, hc⟩ := asm.counterpart h
   have h1 : CEvent.delivered B A n q time t now ∈ sevs.filterMap γ.obs := by
     rw [← hc]; exact List.mem_filterMap.mpr ⟨_, hd, rfl⟩
   obtain ⟨sev, hsev, ho⟩ := List.mem_filterMap.mp h1
@@ -183,8 +182,7 @@ theorem confidentiality (asm : Assumptions w evs) (h : Exec w evs) :
           γ.nonce n' = n ∧ γ.text t' = t ∧
           Model.Msg.text t' ∉ Model.analz (Model.spies (γ.bad w) sevs) ∧
           ∀ C a'' m r time' now, Model.Event.delivered C a'' m r time' t' now ∈ sevs → C = b := by
-  obtain ⟨γ, sevs, htr, hc⟩ :=
-    asm.dolevYao w evs asm.keyBinding asm.localSecrecy asm.signatureDomain h
+  obtain ⟨γ, sevs, htr, hc⟩ := asm.counterpart h
   refine ⟨γ, sevs, htr, hc, fun A B n q time t hs hB => ?_⟩
   have h1 : CEvent.sent A B n q time t ∈ sevs.filterMap γ.obs := by
     rw [← hc]; exact List.mem_filterMap.mpr ⟨_, hs, rfl⟩

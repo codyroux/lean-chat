@@ -19,6 +19,8 @@ need.
   a key is used from one profile only.
 * `sendStateIntegrity`: an honest client's sent counters are the run's: `sent.json` is never rolled
   back, and a key sends from one profile only (Stage 34).
+* `wellFormedKeys`: honest users' keys are as `lean-chat keygen` makes them (one decryption subkey).
+  Only the proved cases of `ReadDerivable` use it (Stage 40).
 
 **About cryptography** (`DolevYao`):
 * `ReadDerivable` (Stage 39): whatever bytes an honest client accepts read (`Security.readWire`,
@@ -73,17 +75,25 @@ def localStateIntegrity (evs : List CEvent) (b : Fpr) (st : Client.State) : Prop
 def sendStateIntegrity (evs : List CEvent) (a : Fpr) (st : Client.State) : Prop :=
   ∀ b, st.nextSent b = sentCount evs a b
 
+/-- **wellFormedKeys**: honest users' keys are as `lean-chat keygen` makes them: a consistent
+    Ed25519 primary key, and exactly one decryption subkey, a consistent Cv25519 key that the public
+    key offers for encryption (`Concrete.SenderOk`, `Concrete.RecipientOk`). Used only to prove
+    cases of `ReadDerivable` (Stage 40). -/
+def wellFormedKeys (w : World) : Prop :=
+  ∀ f sk, w.honest f → w.secretKey f = some sk →
+    Protocol.Concrete.SenderOk sk ∧ ∃ k, Protocol.Concrete.RecipientOk sk k
+
 end Environment
 
 namespace DolevYao
 
-/-- **ReadDerivable**: in every run of the concrete code, in a deployment where pinned keys are
+/-- **ReadDerivable**: in every run of the concrete code in deployment `w`, where pinned keys are
     genuine, honest keys are not leaked and stay out of chat elsewhere, whatever bytes `x` honest
     `B`'s client accepts at the next step read, with `B`'s key and the reading of that step, as a
     term the attacker can build from what it has seen in the abstraction of the run, once it has
     invented the step's fresh values (`gens`). -/
-def ReadDerivable : Prop :=
-  ∀ (w : World) (evs : List CEvent),
+def ReadDerivable (w : World) : Prop :=
+  ∀ (evs : List CEvent),
     Environment.keyBinding w → Environment.localSecrecy w → Environment.signatureDomain evs →
     Exec w evs →
     ∀ (B : Fpr) (skB : OpenPGP.SecretKeyBlock) (now : Nat) (next : Fpr → Nat) (x : List UInt8)
@@ -97,7 +107,7 @@ end DolevYao
 
 /-- **The assumptions of the concrete security theorems**, for a deployment `w` and a run `evs`. -/
 structure Assumptions (w : World) (evs : List CEvent) : Prop where
-  readDerivable : DolevYao.ReadDerivable
+  readDerivable : DolevYao.ReadDerivable w
   keyBinding : Environment.keyBinding w
   localSecrecy : Environment.localSecrecy w
   signatureDomain : Environment.signatureDomain evs

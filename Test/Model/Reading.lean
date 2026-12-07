@@ -26,7 +26,7 @@ open LeanChat.Test.Unit.KeyGen (bob created)
 /-- A reading for the tests that keeps something of each value: the first byte of the id, the length
     of the body, the first byte of the session key. -/
 def ρ : Reading :=
-  ⟨fun e => (e.msgId.headD 0).toNat, fun e => e.body.length, fun k => (k.headD 0).toNat⟩
+  ⟨fun e => (e.msgId.headD 0).toNat, fun e => e.body.length, fun k _ => (k.headD 0).toNat⟩
 
 /-- The symbolic contacts of concrete contacts: each pinned fingerprint's agent, pinned to itself. -/
 def symContacts (cs : Contacts) (a : Model.Agent) : Option Model.Agent :=
@@ -67,7 +67,7 @@ def suite : Suite := .mk "simulation-read" do
   checkEq "compose_read: Alice's message reads as the symbolic compose"
     (readWire ρ b w).toOption
     (Core.compose Model.Symbolic (agentOf e.fromFpr) (agentOf e.toFpr) (ρ.nonce e) 0 created
-      (ρ.sess (Bytes.toList r.sessionKey.val)) (ρ.text e)).toOption
+      (ρ.sess (Bytes.toList r.sessionKey.val) e) (ρ.text e)).toOption
   checkEq "the session key read is the one Alice chose"
     ((unsealParts b w).toOption.map (·.1)) (some (Bytes.toList r.sessionKey.val))
   -- receive_read: accepted on both sides, with the same (read) envelope.

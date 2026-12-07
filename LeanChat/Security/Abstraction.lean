@@ -27,8 +27,9 @@ composed is delivered with that send's indices, and anything else with fresh one
 invented: the attacker's "hello" is its own text, not an honest one.
 
 `readingAt w evs` is the `Reading` (Stage 37) of the step at position `evs.length`: envelopes read
-with `envIndex`, and a session key with the position of the honest send that chose it, found by
-reading each send's bytes with its recipient's key (`sessPos`), or `evs.length`.
+with `envIndex`, and a session key with the position of the honest send that composed the envelope,
+if reading that send's bytes with its recipient's key gives the same session key (`sendKeyAt`), or
+`evs.length`.
 
 `concretize evs` maps the indices back: agents to fingerprints (`fprOf`), and nonce and text `i` to
 the id and body of the event at position `i`. Several indices may map to the same bytes.
@@ -217,28 +218,24 @@ theorem abstract_skipped (b a : Fpr) (j : Nat) (evs : List CEvent) :
 def sessionKeyOf (w : World) (b : Fpr) (x : List UInt8) : Option (List UInt8) :=
   (w.secretKey b).bind fun sk => (unsealParts sk x).toOption.map Prod.fst
 
-/-- The position of the newest honest send whose bytes, read with its recipient's key, have session
-    key `key`. (A send's bytes are the `wire` event just after its `sent` event.) -/
-def sessPos (w : World) (key : List UInt8) : List CEvent → Option Nat
-  | [] => none
-  | ev :: evs =>
-    match ev, evs with
-    | .wire x, .sent _ b _ _ _ _ :: rest =>
-      if sessionKeyOf w b x = some key then some rest.length else sessPos w key evs
-    | _, _ => sessPos w key evs
-
-theorem sessPos_send {w : World} {key x : List UInt8} {a b : Fpr} {id : List UInt8} {q time : Nat}
-    {body : List UInt8} {evs : List CEvent} (h : sessionKeyOf w b x = some key) :
-    sessPos w key (.wire x :: .sent a b id q time body :: evs) = some evs.length := by
-  simp [sessPos, h]
+/-- The session key of the send at position `j`, read from its bytes (the `wire` event at position
+    `j + 1`, just after the `sent` event) with the key of recipient `b`. -/
+def sendKeyAt (w : World) (evs : List CEvent) (b : Fpr) (j : Nat) : Option (List UInt8) :=
+  match evs.reverse[j + 1]? with
+  | some (.wire x) => sessionKeyOf w b x
+  | _ => none
 
 /-- **The reading at a step**: of the step at position `evs.length`. An envelope reads with
-    `envIndex`, a session key with the position of the honest send that chose it (`sessPos`); what
-    no honest step made reads with `evs.length`. -/
+    `envIndex`. A session key reads with the position of the honest send that composed the envelope
+    it opened, if it is that send's session key (`sendKeyAt`); what no honest step made reads with
+    `evs.length`. -/
 def readingAt (w : World) (evs : List CEvent) : Reading where
   nonce e := envIndex evs e.fromFpr e.toFpr e.msgId e.seq e.timestamp e.body
   text e := envIndex evs e.fromFpr e.toFpr e.msgId e.seq e.timestamp e.body
-  sess key := (sessPos w key evs).getD evs.length
+  sess key e :=
+    match posOf (.sent e.fromFpr e.toFpr e.msgId e.seq e.timestamp e.body) evs with
+    | some j => if sendKeyAt w evs e.toFpr j = some key then j else evs.length
+    | none => evs.length
 
 /-- A delivery's events: the `gens` of its step, then the `delivered` event `Run.recv` adds for
     envelope `e` read with `readingAt`. -/

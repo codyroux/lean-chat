@@ -767,7 +767,7 @@ flowchart LR
     SY["symbolic theorems<br/>about sevs"]
     C["authenticity, delivered_only_to,<br/>confidentiality on evs"]
     O["delivered_prefix,<br/>delivered_except_skips on evs"]
-    E -- "DolevYaoSound<br/>under keyBinding w, localSecrecy w,<br/>signatureDomain evs" --> T
+    E -- "dolevYaoSound (proved, Stages 37–40)<br/>from ReadDerivable w, under keyBinding w,<br/>localSecrecy w, signatureDomain evs" --> T
     T --> SY
     SY -- "transport along obs and γ<br/>(and rngFresh for delivered_only_to)" --> C
     C -- "authenticity, with the numbering<br/>of Exec.send and check 6" --> O
@@ -780,6 +780,38 @@ strings. It need not be injective: two different messages may both say "hello". 
 `wire`, `outside`, `says` and `gen` events are not compared. Because `γ` need not be injective on
 agents, the ordering theorems on bytes are proved on `Exec` directly, with `authenticity` (through
 `DolevYaoSound`) as their only use of the symbolic model.
+
+**The simulation** (Stages 37–40, `Security.Reading`, `Security.Abstraction`, `Security.Simulation`,
+`Security.ReadCases`). The counterpart of a run `evs` is built from it: `sevs = abstract evs`, and
+`γ = concretize evs`. Each step owns the indices of its position `L` (the number of events before
+it), and messages are read as terms by decrypting them with the recipient's key (`readWire`).
+
+```mermaid
+flowchart TB
+    subgraph run["a step of Exec, at position L"]
+      S["send: Concrete.compose"]
+      R["recv: Concrete.receive accepts x"]
+      O["outside, skip, net"]
+    end
+    subgraph abs["abstract evs (Model.Trace)"]
+      SS["says A B (sentTerm A B L q time),<br/>sent A B L q time L"]
+      RR["gen nonce/text/sess L,<br/>delivered B A j q time j now"]
+      OO["oracle signature, skipped, nothing"]
+    end
+    S --> SS
+    R --> RR
+    O --> OO
+    R -- "readWire (readingAt w evs) skB x = X" --> X["X: the term x reads as"]
+    X -- "receive_read (proved):<br/>Core.receive Symbolic accepts X" --> RR
+    X -- "ReadDerivable (assumed):<br/>X ∈ synth (analz (spies …))" --> RR
+    X -. "proved cases: replay (compose_read),<br/>leaked sender" .-> RR
+```
+
+`j` is the position of the honest send with the same envelope, or `L` if there is none. A session
+key reads with its send's index only together with its send's envelope (`readingAt`), so a replay
+reads as exactly the term its send said, and a re-encryption with a fresh session key. The run's
+counters are the abstraction's (`nextIn_abstract`, `sentCount_abstract`), its indices are fresh
+(`used_abstract_below`), and its observations are the run's (`obs_abstract`).
 
 ## 7. Theorem statements
 
@@ -1065,22 +1097,30 @@ def Environment.localStateIntegrity (evs : List CEvent) (b : Fpr) (st : Client.S
 def Environment.sendStateIntegrity (evs : List CEvent) (a : Fpr) (st : Client.State) : Prop :=
   ∀ b, st.nextSent b = sentCount evs a b
 
-def DolevYao.DolevYaoSound : Prop :=
-  ∀ (w : World) (evs : List CEvent),
+def Environment.wellFormedKeys (w : World) : Prop :=   -- only for the proved cases, Stage 40
+  ∀ f sk, w.honest f → w.secretKey f = some sk →
+    Protocol.Concrete.SenderOk sk ∧ ∃ k, Protocol.Concrete.RecipientOk sk k
+
+def DolevYao.ReadDerivable (w : World) : Prop :=
+  ∀ (evs : List CEvent),
     Environment.keyBinding w → Environment.localSecrecy w → Environment.signatureDomain evs →
     Exec w evs →
-    ∃ (γ : Concretization) (sevs : List Model.Event),
-      Model.Trace (γ.bad w) sevs ∧ evs.filterMap CEvent.obs = sevs.filterMap γ.obs
+    ∀ (B : Fpr) (skB : SecretKeyBlock) (now : Nat) (next : Fpr → Nat) (x : List UInt8)
+      (e : ByteEnvelope) (X : Model.Msg),
+      w.honest B → w.secretKey B = some skB → (∀ A, next A = nextOf evs B A) →
+      Protocol.Concrete.receive skB (w.contacts B) now next x = .ok e →
+      readWire (readingAt w evs) skB x = .ok X →
+      X ∈ Model.synth (Model.analz (Model.spies (badAgents w) (gens evs.length ++ abstract evs)))
 
 structure Assumptions (w : World) (evs : List CEvent) : Prop where
-  dolevYao : DolevYao.DolevYaoSound
+  readDerivable : DolevYao.ReadDerivable w
   keyBinding : Environment.keyBinding w
   localSecrecy : Environment.localSecrecy w
   signatureDomain : Environment.signatureDomain evs
   rngFresh : Environment.rngFresh evs
 ```
 
-`DolevYaoSound` is the computational-soundness step, and it cannot be proved in Lean. Its
+`ReadDerivable` is the computational-soundness step, and it cannot be proved in Lean. Its
 justification is:
 
 * EUF-CMA security of Ed25519;
@@ -1089,9 +1129,8 @@ justification is:
 * fresh, unpredictable randomness for session keys;
 * soundness results for Dolev–Yao models.
 
-The proved codec facts (strict parsing, injective encodings, the envelope inside the signature)
-discharge the parts of it that are about formats. It is satisfiable as stated only because honest
-sends are numbered alike in `Exec` and in the model. Clocks are not an assumption of any theorem.
+From it, `DolevYaoSound` is proved (§7.14), and so are its cases that need no cryptography.
+Clocks are not an assumption of any theorem.
 
 ### 7.13 The concrete theorems (`LeanChat.Security`, Stages 30–36)
 
@@ -1160,11 +1199,64 @@ Notes on the statements:
 * Concrete `delivered_only_to` identifies a message by sender and id, not by body as in §7.8,
   because bodies on bytes can repeat. Uniqueness of `(A, id)` is `rngFresh`.
 * Concrete confidentiality is stated of the symbolic counterpart. What derivability of `text t'`
-  means for bytes is exactly what `DolevYaoSound` asserts, and nothing more is claimed.
+  means for bytes is exactly what `ReadDerivable` asserts, and nothing more is claimed.
 * The ordering theorems on bytes are proved on `Exec` directly: the numbering comes from
   `Exec.send`'s premise and check 6, and only "a delivery is one of the sends" uses `authenticity`.
 
-### 7.14 How the results depend on each other
+### 7.14 The simulation (`Security.Reading`, `Abstraction`, `Simulation`, `ReadCases`, Stages 37–40)
+
+```lean
+-- one message (Stage 37), under the primitive contracts only
+theorem compose_read (h : Trust.Contracts.Primitives) (ha : SenderOk a) (hb : RecipientOk b k)
+    (hw : Concrete.compose a b.pub id seq time rnd body = .ok w) (ρ : Reading) :
+    readWire ρ b w =
+      Core.compose Model.Symbolic (agentOf (fingerprint a.pub)) (agentOf (fingerprint b.pub))
+        (ρ.nonce env) seq time (ρ.sess (Bytes.toList rnd.sessionKey.val) env) (ρ.text env)
+  -- where env = ⟨fingerprint a.pub, fingerprint b.pub, id, seq, time, body⟩
+theorem receive_read (h : Concrete.receive me cs now next w = .ok e) (ρ : Reading)
+    (hc : ∀ f, (cs.lookup f).isSome → contacts (agentOf f) = some (agentOf f))
+    (hn : ∀ f, next' (agentOf f) = next f) :
+    ∃ X, readWire ρ me w = .ok X ∧
+      Core.receive Model.Symbolic (agentOf (fingerprint me.pub)) contacts (window now) next' X =
+        .ok (ρ.env e)
+
+-- a run (Stage 38), no assumption
+theorem obs_abstract (evs : List CEvent) :
+    evs.filterMap CEvent.obs = (abstract evs).filterMap (concretize evs).obs
+theorem used_abstract_below : ∀ (evs : List CEvent), ∀ y ∈ Model.used (abstract evs),
+    msgBelow evs.length y
+theorem nextIn_abstract (b a : Fpr) (evs : List CEvent) :
+    Model.nextIn (abstract evs) (agentOf b) (agentOf a) = nextOf evs b a
+theorem sentCount_abstract (a b : Fpr) (evs : List CEvent) :
+    (Model.sentSeq (abstract evs) (agentOf a) (agentOf b)).length = sentCount evs a b
+
+-- the bridge (Stage 39)
+theorem trace_abstract (hrd : DolevYao.ReadDerivable w) (kb : Environment.keyBinding w)
+    (ls : Environment.localSecrecy w) (h : Exec w evs) (sd : Environment.signatureDomain evs) :
+    Model.Trace (badAgents w) (abstract evs)
+theorem dolevYaoSound (hrd : ∀ w, DolevYao.ReadDerivable w) : DolevYaoSound
+
+-- what the assumption still says (Stage 40)
+theorem readDerivable_leaked (ls : Environment.localSecrecy w) (hx : Exec w evs)
+    (hrecv : Concrete.receive skB cs now next x = .ok e)
+    (hX : readWire (readingAt w evs) skB x = .ok X) (hl : w.leaked e.fromFpr) :
+    X ∈ Model.synth (Model.analz (Model.spies (badAgents w) (gens evs.length ++ abstract evs)))
+theorem readDerivable_replay (hp : Trust.Contracts.Primitives) (hk : Environment.wellFormedKeys w)
+    (kb : Environment.keyBinding w) (hx : Exec w evs) (hB : w.honest B)
+    (hsk : w.secretKey B = some skB)
+    (hj : evs.reverse[j]? = some (.sent A B id q time body))
+    (hw : evs.reverse[j + 1]? = some (.wire x))
+    (hX : readWire (readingAt w evs) skB x = .ok X) :
+    X ∈ Model.synth (Model.analz (Model.spies (badAgents w) (gens evs.length ++ abstract evs)))
+theorem readDerivable_of_rest (hp : Trust.Contracts.Primitives)
+    (hk : Environment.wellFormedKeys w) (hr : ReadDerivableRest w) : DolevYao.ReadDerivable w
+```
+
+`DolevYaoSound` is the statement Stages 30–38 assumed; it is now a definition in `Security.Simulation`
+with the same body. `ReadDerivableRest` is `ReadDerivable` with two more hypotheses: the sender is
+not leaked, and the bytes are not those of an honest send to the receiver.
+
+### 7.15 How the results depend on each other
 
 ```mermaid
 flowchart TD
@@ -1200,7 +1292,7 @@ flowchart TD
     AUTH --> PRE
     DOS["delivered_or_skipped"] --> DES["delivered_except_skips"]
     AUTH --> DES
-    DYS["DolevYaoSound + Assumptions"] --> CAUTH["Security.authenticity"]
+    DYS["dolevYaoSound (from ReadDerivable) + Assumptions"] --> CAUTH["Security.authenticity"]
     AUTH --> CAUTH
     CAUTH --> CDOT["Security.delivered_only_to"]
     RF["sent_unique (rngFresh)"] --> CDOT

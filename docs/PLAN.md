@@ -56,7 +56,7 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S37 Reading a message as a term | ✅ done | Stretch goal: the simulation half of `DolevYaoSound` (§10.3). `Security.Reading`: fingerprints as agents (`agentOf`, `fprOf`), messages read as terms with the recipient's key (`readWire`, the tag read from the hashed area). Proved, under the primitive contracts only: `compose_read` (what `Concrete.compose` produces reads as exactly what `Core.compose Symbolic` produces) and `receive_read` (what `Concrete.receive` accepts reads as a term `Core.receive Symbolic` accepts, with the read envelope). Underneath: decryption that also gives the session key (`decryptWithKey`, `unsealParts`). `simulation-read` suite: refused messages are refused by the same check when read |
 | S38 The abstraction of a run | ✅ done | §10.3. `Security.Abstraction`: `abstract`, a concrete run as symbolic events with indices by position (an envelope an honest user composed keeps its send's indices; anything else gets fresh ones its step `gen`s); `concretize`; `readingAt`, the Stage 37 reading of a step (session keys found by reading each send's bytes with its recipient's key). Proved, with no assumption: `obs_abstract` (same `sent`/`delivered`/`skipped` events), `used_abstract_below` (every index below the run's length: the next step's values are fresh), `nextIn_abstract`, `sentCount_abstract`, `abstract_delivered`. `simulation-abstract` suite on a real run |
 | S39 The narrower assumption; `DolevYaoSound` proved | ✅ done | §10.3. `Trust.DolevYao.ReadDerivable`: what an honest client accepts reads (`readWire`, `readingAt`) as a term in `synth (analz (spies …))` of the abstraction plus the step's `gens`. `Security.Simulation`: `DolevYaoSound` moved there and proved, `dolevYaoSound : ReadDerivable → DolevYaoSound`, by `trace_abstract` (induction on `Exec`, one lemma per step). `Assumptions` takes `ReadDerivable` in place of `DolevYaoSound`; every concrete theorem keeps its statement. No primitive contract and no key assumption needed (they move to S40) |
-| S40 What the assumption still says | ⏳ planned | §10.3. `ReadDerivable` proved for replays and for leaked senders: what is left is unforgeability and the secrecy of session keys. Docs |
+| S40 What the assumption still says | ✅ done | §10.3. `Security.ReadCases`: `readDerivable_leaked` (a leaked sender's message is the attacker's; only `localSecrecy`) and `readDerivable_replay` (an honest send's bytes, read by their recipient, are the term the send said; contracts and `Environment.wellFormedKeys`); `readDerivable_of_rest`: these and `ReadDerivableRest` (non-leaked sender, not a replay: unforgeability and IND-CCA) give `ReadDerivable`. A session key now reads with its send's index only with its send's envelope. `ReadDerivable` is per deployment. Docs: SECURITY_PROOF, ASSUMPTIONS, PROTOCOL_MODEL (the simulation, as a diagram and statements) |
 
 ---
 
@@ -1204,14 +1204,14 @@ lake exe lean-chat --profile bob   chat alice          # interactive
 - Authenticated mailbox access (signed requests) and server-side deletion.
 - Group messages (multi-recipient PKESK) with a corresponding multi-party theorem.
 - Detecting dropped or reordered messages: per-conversation sequence numbers or a hash chain, with a
-  theorem that the delivered sequence is a prefix of the sent one. **Planned as S31–S34 (§10.1).**
+  theorem that the delivered sequence is a prefix of the sent one. **Done as S31–S34 (§10.1).**
 - Bounded seen-set: reject messages whose signed timestamp is older than a cutoff, and prune ids older
   than that cutoff. Needs a clock-monotonicity assumption and time in the model. (S31's counters
-  replace the seen-set with one number per contact, which bounds the state without using time.) **Planned as S35–S36 (§10.2).**
+  replace the seen-set with one number per contact, which bounds the state without using time.) **Done as S35–S36 (§10.2).**
 - Multi-device support: a seen-set synchronized between devices, or per-device subkeys.
 - Key rotation and revocation, and a theorem about accepting only non-revoked keys.
 - Proving more of `DolevYaoSound`'s simulation half for the concrete Scheme (functional correctness
-  of `open ∘ seal` from the primitive contracts). **Planned as S37–S40 (§10.3).**
+  of `open ∘ seal` from the primitive contracts). **Done as S37–S40 (§10.3).**
 
 ### 10.1 Ordered delivery (S31–S34)
 
@@ -1534,7 +1534,7 @@ of hiding inside an assumption.
     (`sentTerm`) is built without reading the wire. `abstract evs` is a function of the events
     alone; the `World` enters only through `readingAt w evs`, the reading of the next step, whose
     session-key table (`sessPos`) reads each send's bytes (the `wire` event just after its `sent`)
-    with the recipient's key.
+    with the recipient's key. (S40 replaced `sessPos` by `sendKeyAt`, see there.)
   - **A delivery always `gen`s** the nonce, text and session key of its step (`gens`), even when the
     message reads with an honest send's indices. The values are fresh, so this is always a legal
     `Run.gen`, and S39 does not need to know which case it is in.
@@ -1591,6 +1591,32 @@ of hiding inside an assumption.
 
   What remains is exactly: for an honest sender, an envelope it did not compose (unforgeability), or
   its envelope under a session key the attacker should not know (IND-CCA of the hybrid encryption).
+- *As built:* as planned, with these details.
+  - **A session key is a send's only with its envelope.** As built in S38, `readingAt` gave a
+    session key the position of the newest send that chose the same bytes. Had two sends ever drawn
+    the same session key, a replay of the older one would have read with the newer one's index, and
+    the replay case would have needed session keys never to repeat. `Reading.sess` now also takes the
+    envelope, and `readingAt` gives a session key its send's index only if the envelope is that
+    send's and reading that send's bytes (`sendKeyAt`: the `wire` event after its `sent`) gives the
+    same key. A re-encryption of an honest envelope under a new key reads with the send's nonce and
+    text but a fresh session key. This is D15 as written.
+  - **`ReadDerivable` is per deployment** (`ReadDerivable w`), so that the decomposition can take
+    `wellFormedKeys w`. `dolevYaoSound` takes it for every deployment; the concrete theorems get
+    their counterpart from `Assumptions.counterpart`, under `ReadDerivable w` for their own `w`.
+  - **The leaked case needs no extra hypothesis.** Only honest users send (`Exec.sent_honest`), and
+    honest users are not leaked, so a leaked sender's envelope always reads with the step's fresh
+    indices. The attacker builds the term from `pubEK`, the leaked `priSK`, and its `gens`.
+  - **The replay case** uses `Exec.send_at` (the event after a `sent` is its bytes, composed by an
+    honest user with a key it holds, to a key it pinned), `keyBinding` (that key is the
+    recipient's), `Exec.count_sent_le_one` (each `sent` event occurs once, from the numbering, so
+    `posOf` finds that send) and `compose_unsealParts`.
+  - **`ReadDerivableRest` is a definition in `Security.ReadCases`, not an assumption**: no theorem
+    takes it except `readDerivable_of_rest`. `Assumptions` still takes `ReadDerivable`, which needs
+    neither the contracts nor `wellFormedKeys`; taking `ReadDerivableRest` instead would add both to
+    every concrete theorem. `Environment.wellFormedKeys` is in the register, used only here.
+  - The `simulation-abstract` suite gained five checks (19): `sendKeyAt`, a re-encryption of
+    Alice's envelope reading with a fresh session key, each `sent` event occurring once, and the
+    bytes after each send.
 - Docs: `SECURITY_PROOF.md`, `ASSUMPTIONS.md` (what each part of the assumption rests on), and
   `PROTOCOL_MODEL.md` (the simulation, as a diagram).
 

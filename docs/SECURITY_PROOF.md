@@ -24,7 +24,8 @@ attacker, if Alice and Bob are not compromised:
 
 These are proved first for a symbolic (Dolev–Yao) model that runs lean-chat's own protocol code. They
 are then carried over to the deployed code on bytes, under a short list of named assumptions. The
-main one says the cryptography behaves like its symbolic model.
+main one (`ReadDerivable`) says the cryptography behaves like its symbolic model: whatever an
+honest client accepts, the symbolic attacker could have built.
 
 ## 1. The symbolic model (`LeanChat/Model/`)
 
@@ -158,10 +159,27 @@ This model contains no assumption.
 
 **The bridge** is `DolevYaoSound`. Every run of the deployed code has a symbolic run
 with the same sends, deliveries and skips, in the same order, in which the attacker holds exactly the
-compromised keys. Since Stage 39 it is a theorem (`Security.dolevYaoSound`), proved from the
-narrower assumption `ReadDerivable`: each message an honest client accepts, read as a term, could
-have been built by the attacker. The symbolic run's ids and texts stand for byte strings. Two messages that both
+compromised keys. The symbolic run's ids and texts stand for byte strings. Two messages that both
 say "hello" are still two different symbolic texts.
+
+The bridge is a theorem (`Security.dolevYaoSound`, Stages 37–40), proved by building the symbolic run
+from the real one:
+- **Reading bytes as terms** (`Security.readWire`). The simulator reads a message the way its
+  recipient's client does: it decrypts it with the recipient's key, reads the signed envelope, and
+  builds `sealed B k (sign A ⦃tag, envelope⦄)`. Each step of a run owns the indices of its position,
+  so a message an honest user composed reads with that send's indices, and anything else with fresh
+  ones (`Security.abstract`, `Security.readingAt`).
+- **Honest steps simulate** (proved, from the primitive contracts). What `Concrete.compose` produces
+  reads as what the symbolic `Core.compose` produces (`compose_read`), and whatever
+  `Concrete.receive` accepts reads as a term the symbolic `Core.receive` accepts, with the same
+  envelope (`receive_read`). Counters, freshness and the observed events carry over.
+- **The attacker's messages** are the one part that is assumed: `ReadDerivable`, each message an
+  honest client accepts reads as a term the attacker could have built. Two cases of it are proved:
+  a message whose sender's key is leaked (`readDerivable_leaked`), and a replay of an honest message
+  to its recipient (`readDerivable_replay`). What is left (`ReadDerivableRest`) is a message from an
+  honest sender that is not a replay. Accepting a new envelope from Alice would be a forgery of her
+  Ed25519 signature; reading a re-encryption of her envelope would need its plaintext or session
+  key. These are exactly the unforgeability and IND-CCA security of the primitives.
 
 **The theorems about the deployed code** (`LeanChat/Security.lean`):
 
@@ -174,7 +192,7 @@ say "hello" are still two different symbolic texts.
 - **Confidentiality** (`Security.confidentiality`, under `Assumptions`). The run's symbolic
   counterpart keeps the text of every message to an honest recipient secret, and only that
   recipient delivers it.
-  - What this means for the bytes is exactly what `DolevYaoSound` asserts. Section 5 discusses
+  - What this means for the bytes is exactly what `ReadDerivable` asserts. Section 5 discusses
     this.
 - **Ordered delivery** (`Security.delivered_prefix`, `Security.delivered_except_skips`, under
   `Assumptions`). The same statements as in the model, about the deployed code's runs.
@@ -204,6 +222,7 @@ register, with justifications, is [ASSUMPTIONS.md](ASSUMPTIONS.md). In short:
 | `signatureDomain` | Honest keys never make chat-tagged signatures outside lean-chat. |
 | `localStateIntegrity` | A client's inbox is never rolled back, and a key receives in one profile only. |
 | `sendStateIntegrity` | A client's sent counters are never rolled back, and a key sends from one profile only. |
+| `wellFormedKeys` | Honest keys are as `lean-chat keygen` makes them (one encryption subkey). Used only to prove the replay case of `ReadDerivable`. |
 | `ReadDerivable` | The cryptography (Ed25519, X25519/ECDH with AES key wrap, OpenPGP's SEIPD with MDC) behaves like its symbolic model, given fresh randomness: a message an honest client accepts could have been built by the symbolic attacker. |
 | `Contracts.*` | The C primitives compute the right functions. These are used by the correctness proofs of the codecs and of encryption, not by the security theorems above. |
 
@@ -236,13 +255,15 @@ register"). It covers:
   after), but within that window a message can arrive late.
 - **Confidentiality is about learning, not guessing.** The symbolic statement says the attacker
   cannot derive the text from what it sees. It does not measure how guessable a text like "yes" is.
-  For bytes, the claim rests on `DolevYaoSound`, which is justified computationally only for
+  For bytes, the claim rests on `ReadDerivable`, which is justified computationally only for
   standard notions: an attacker cannot tell which of two equal-length texts was sent. Message length
   is visible.
-- **The bridge is an assumption.** The symbolic proofs run the client's own `Core.compose` and
-  `Core.receive`. The OpenPGP encoding and the cryptography are related to the symbolic terms only
-  through `DolevYaoSound`. It is not proved in Lean, and it covers neither side channels (timing,
-  power) nor bugs in the C libraries.
+- **The cryptography is an assumption.** The symbolic proofs run the client's own `Core.compose`
+  and `Core.receive`, and the bridge to the OpenPGP code is proved, except for `ReadDerivable`: that
+  the attacker cannot make an honest client accept anything it could not build symbolically. That
+  part (unforgeability and IND-CCA, beyond the replay and leaked-key cases that are proved) is not
+  proved in Lean. It is a plain implication where cryptography gives "except with negligible
+  probability", and it covers neither side channels (timing, power) nor bugs in the C libraries.
 - **Pinning must be done right.** If you accept a key without checking its fingerprint with the
   contact (`keyBinding` fails), the server can impersonate the contact.
 - **One device per key.** Using a key from two profiles, or restoring an old backup of a profile,

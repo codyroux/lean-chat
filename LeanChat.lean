@@ -71,6 +71,7 @@ import LeanChat.Security.Abstraction
 import LeanChat.Trust.Assumptions
 import LeanChat.Security.Simulation
 import LeanChat.Security
+import LeanChat.Security.ReadCases
 
 /-!
 # LeanChat
@@ -163,5 +164,6 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
   `LeanChat.Security.Abstraction` — a run as symbolic events, indices by position (`abstract`,
   `concretize`, `readingAt`), with the same observations, fresh values and counters (Stage 38);
   `LeanChat.Security.Simulation` — `DolevYaoSound`, proved from `ReadDerivable` (`dolevYaoSound`,
-  Stage 39).
+  Stage 39); `LeanChat.Security.ReadCases` — the cases of `ReadDerivable` that need no cryptography
+  (a leaked sender, a replay) and what is left, `ReadDerivableRest` (Stage 40).
 -/

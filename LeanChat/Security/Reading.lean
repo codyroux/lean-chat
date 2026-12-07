@@ -87,11 +87,12 @@ theorem agentOf_injective {f g : Fpr} (h : agentOf f = agentOf g) : f = g := by
 
 /-- How the simulator names the unguessable values of a message: the nonce standing for an
     envelope's id, the text standing for its body, and the session key standing for the bytes of a
-    session key. -/
+    session key that opened that envelope. (The envelope is an argument of `sess` so that a session
+    key is an honest send's only together with that send's envelope, Stage 40.) -/
 structure Reading where
   nonce : ByteEnvelope → Nat
   text : ByteEnvelope → Nat
-  sess : List UInt8 → Nat
+  sess : List UInt8 → ByteEnvelope → Nat
 
 /-- An envelope, read: its fingerprints as agents, its id and body as indices, its number and time
     as they are. -/
@@ -107,13 +108,13 @@ def readTag (sig : Signature) : Model.Tag := if sig.hasChatTag then .chat else .
 def readWire (ρ : Reading) (me : SecretKeyBlock) (w : List UInt8) : Except String Model.Msg := do
   let (key, sm) ← unsealParts me w
   let e ← decodeEnvelope sm.literal.data
-  return Model.Sym.sealed (agentOf (fingerprint me.pub)) (ρ.sess key)
+  return Model.Sym.sealed (agentOf (fingerprint me.pub)) (ρ.sess key e)
     (.sign (agentOf e.fromFpr) ⦃.tag (readTag sm.sig), Model.Sym.encodeEnv (ρ.env e)⦄)
 
 theorem readWire_eq (ρ : Reading) {me : SecretKeyBlock} {w key : List UInt8} {sm : SignedMessage}
     {e : ByteEnvelope} (hu : unsealParts me w = .ok (key, sm))
     (hd : decodeEnvelope sm.literal.data = .ok e) :
-    readWire ρ me w = .ok (Model.Sym.sealed (agentOf (fingerprint me.pub)) (ρ.sess key)
+    readWire ρ me w = .ok (Model.Sym.sealed (agentOf (fingerprint me.pub)) (ρ.sess key e)
       (.sign (agentOf e.fromFpr) ⦃.tag (readTag sm.sig), Model.Sym.encodeEnv (ρ.env e)⦄)) := by
   simp only [readWire, hu, hd, bind, Except.bind, pure, Except.pure]
 
@@ -138,7 +139,7 @@ theorem compose_read (h : Trust.Contracts.Primitives) {a b : SecretKeyBlock} {k 
     readWire ρ b w =
       Core.compose Model.Symbolic (agentOf (fingerprint a.pub)) (agentOf (fingerprint b.pub))
         (ρ.nonce ⟨fingerprint a.pub, fingerprint b.pub, id, seq, time, body⟩) seq time
-        (ρ.sess (Bytes.toList rnd.sessionKey.val))
+        (ρ.sess (Bytes.toList rnd.sessionKey.val) ⟨fingerprint a.pub, fingerprint b.pub, id, seq, time, body⟩)
         (ρ.text ⟨fingerprint a.pub, fingerprint b.pub, id, seq, time, body⟩) := by
   have hc := correct h ha hb
   unfold Concrete.compose Core.compose at hw
@@ -158,20 +159,29 @@ theorem compose_read (h : Trust.Contracts.Primitives) {a b : SecretKeyBlock} {k 
       rw [readWire_eq ρ hu hd, htag, Model.Sym.compose_eq]
       rfl
 
-/-- **Honest receiving simulates.** If `Concrete.receive` accepts `w` with envelope `e`, then `w`
-    reads as a term that `Core.receive Symbolic` accepts, with the read envelope of `e`, at the same
-    clock reading, for any symbolic contacts that pin the agent of every pinned fingerprint and any
-    symbolic counters that agree with the concrete ones. -/
-theorem receive_read {me : SecretKeyBlock} {cs : Contacts} {now : Nat} {next : Fpr → Nat}
-    {w : List UInt8} {e : ByteEnvelope} (h : Concrete.receive me cs now next w = .ok e) (ρ : Reading)
-    {contacts : Model.Agent → Option Model.Agent}
-    (hc : ∀ f, (cs.lookup f).isSome → contacts (agentOf f) = some (agentOf f))
-    {next' : Model.Agent → Nat} (hn : ∀ f, next' (agentOf f) = next f) :
-    ∃ X, readWire ρ me w = .ok X ∧
-      Core.receive Model.Symbolic (agentOf (fingerprint me.pub)) contacts (window now) next' X =
-        .ok (ρ.env e) := by
-  obtain ⟨ha, hclock, hseq⟩ := Core.receive_eq_ok_iff_authenticate.mp h
-  obtain ⟨s, c, hs, hd, hcon, _, ht, _, h5⟩ := Core.authenticate_eq_ok.mp ha
+/-- The recipient of an honest message opens it with the session key the sender chose. -/
+theorem compose_unsealParts (h : Trust.Contracts.Primitives) {a b : SecretKeyBlock} {k : SecretKey}
+    (hb : RecipientOk b k) {id : List UInt8} {seq time : Nat} {rnd : EncryptionRandomness}
+    {body w : List UInt8} (hw : Concrete.compose a b.pub id seq time rnd body = .ok w) :
+    ∃ s, unsealParts b w = .ok (Bytes.toList rnd.sessionKey.val, s) := by
+  unfold Concrete.compose Core.compose at hw
+  cases hp : scheme.encode (Core.envelope scheme a b.pub id seq time body) with
+  | error d => simp [hp, bind, Except.bind] at hw
+  | ok p =>
+    cases hs : scheme.sign a time p with
+    | error d => simp [hp, hs, bind, Except.bind] at hw
+    | ok s =>
+      simp only [hp, hs, bind, Except.bind] at hw
+      exact ⟨s, unsealParts_sealSigned h hb hw⟩
+
+/-- **What an accepted message reads as**: the chat signature, by the sender its envelope names, on
+    the read envelope, sealed to the receiver with the session key that opened it. -/
+theorem receive_readWire {me : SecretKeyBlock} {cs : Contacts} {now : Nat} {next : Fpr → Nat}
+    {w : List UInt8} {e : ByteEnvelope} (h : Concrete.receive me cs now next w = .ok e) (ρ : Reading) :
+    ∃ key, readWire ρ me w = .ok (Model.Sym.sealed (agentOf (fingerprint me.pub)) (ρ.sess key e)
+      (Model.Sym.chatSig (agentOf e.fromFpr) (Model.Sym.encodeEnv (ρ.env e)))) := by
+  obtain ⟨ha, _, _⟩ := Core.receive_eq_ok_iff_authenticate.mp h
+  obtain ⟨s, _, hs, hd, _, _, ht, _, _⟩ := Core.authenticate_eq_ok.mp ha
   -- The session key that opened it.
   have hs' : unsealBytes me w = .ok s := hs
   rw [unsealBytes_eq] at hs'
@@ -185,9 +195,27 @@ theorem receive_read {me : SecretKeyBlock} {cs : Contacts} {now : Nat} {next : F
       exact ⟨key, rfl⟩
   have hd' : decodeEnvelope s.literal.data = .ok e := hd
   have htag : readTag s.sig = .chat := readTag_of_checkChatTag ht
-  refine ⟨_, readWire_eq ρ hu hd', ?_⟩
-  rw [htag]
-  refine Model.Sym.receive_eq_ok.mpr ⟨⟨ρ.sess key, rfl⟩, ?_, ?_, hclock, ?_⟩
+  refine ⟨key, ?_⟩
+  rw [readWire_eq ρ hu hd', htag]
+  rfl
+
+/-- **Honest receiving simulates.** If `Concrete.receive` accepts `w` with envelope `e`, then `w`
+    reads as a term that `Core.receive Symbolic` accepts, with the read envelope of `e`, at the same
+    clock reading, for any symbolic contacts that pin the agent of every pinned fingerprint and any
+    symbolic counters that agree with the concrete ones. -/
+theorem receive_read {me : SecretKeyBlock} {cs : Contacts} {now : Nat} {next : Fpr → Nat}
+    {w : List UInt8} {e : ByteEnvelope} (h : Concrete.receive me cs now next w = .ok e) (ρ : Reading)
+    {contacts : Model.Agent → Option Model.Agent}
+    (hc : ∀ f, (cs.lookup f).isSome → contacts (agentOf f) = some (agentOf f))
+    {next' : Model.Agent → Nat} (hn : ∀ f, next' (agentOf f) = next f) :
+    ∃ X, readWire ρ me w = .ok X ∧
+      Core.receive Model.Symbolic (agentOf (fingerprint me.pub)) contacts (window now) next' X =
+        .ok (ρ.env e) := by
+  obtain ⟨ha, hclock, hseq⟩ := Core.receive_eq_ok_iff_authenticate.mp h
+  obtain ⟨_, c, _, _, hcon, _, _, _, h5⟩ := Core.authenticate_eq_ok.mp ha
+  obtain ⟨key, hr⟩ := receive_readWire h ρ
+  refine ⟨_, hr, ?_⟩
+  refine Model.Sym.receive_eq_ok.mpr ⟨⟨ρ.sess key e, rfl⟩, ?_, ?_, hclock, ?_⟩
   · show agentOf e.toFpr = agentOf (fingerprint me.pub)
     rw [h5]; rfl
   · exact hc _ (by rw [show cs.lookup e.fromFpr = some c from hcon]; rfl)
