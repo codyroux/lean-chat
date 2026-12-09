@@ -62,6 +62,13 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S43 Rotation in the model | ✅ done | §10.4. A rotation tag and events; `rotation_authentic`: a rotation adopted from an honest key was made by it |
 | S44 Pins in the run | ✅ done | §10.4. `Exec` with pins that change; no delivery from a key after its revocation or rotation is recorded (no assumption); the bridge extended |
 | S45 Persons | ✅ done | §10.4. Keys have owners; pins obtained by rotation from unleaked keys belong to the contact's owner; authenticity per person. Docs |
+| S46 Safe output | ⏳ planned | §10.5, red-team F1. All client output through `Client.Out`; untrusted text cannot pass for a message (proved); audit rule |
+| S47 Counters per receiving key | ⏳ planned | §10.5, F2. Inbox streams per (sender, our key); the multi-key `inbox` is a run of `Exec`; no held message lost unreported (proved) |
+| S48 One way to make a lean-chat signature | ⏳ planned | §10.5, F3, F7. Tags only from `compose`/`rotateTo` (audited); binary signatures, AES-256, `Crypto.Random` |
+| S49 Mailbox access | ⏳ planned | §10.5, F4a/b. Signed reads and deletes, no eviction, per-mailbox ids (proved on `handle`) |
+| S50 Server resources | ⏳ planned | §10.5, F4c/d. Parsing outside the lock (proved equivalent); limits |
+| S51 Rotation hygiene | ⏳ planned | §10.5, F5, F6. One successor per key (two successors ⇒ leaked, proved); republish; former keys expire; operator rebind |
+| S52 Re-test and close | ⏳ planned | §10.5. Red-team reproductions as regression tests; resolution table; docs |
 
 ---
 
@@ -1206,7 +1213,8 @@ lake exe lean-chat --profile bob   chat alice          # interactive
 - RFC 9580 v6 profile (Ed25519/X25519 algorithms 27/25, SEIPDv2 with AES‑OCB, OCB mode in Lean), which
   makes `DolevYaoSound` cleaner.
 - Passphrase-protected secret keys (S2K iterated+salted, or Argon2 via Monocypher).
-- Authenticated mailbox access (signed requests) and server-side deletion.
+- Authenticated mailbox access (signed requests) and server-side deletion. **Planned as S49
+  (§10.5), with the red-team findings.**
 - Group messages (multi-recipient PKESK) with a corresponding multi-party theorem.
 - Detecting dropped or reordered messages: per-conversation sequence numbers or a hash chain, with a
   theorem that the delivered sequence is a prefix of the sent one. **Done as S31–S34 (§10.1).**
@@ -1802,3 +1810,191 @@ old key vouches for the new one. Two theorems:
   three new steps.
 - A user who rotates while the old key is already compromised gets no guarantee; D23 is the
   mitigation, and the docs say so.
+
+### 10.5 Red-team findings (S46–S52)
+
+**Source.** `red-team-report/` (audit of `206ec22`, Stage 45): seven findings, F1–F7. All were
+checked against the code before this plan was written. Each is real as described, with the root
+causes below.
+
+| # | Root cause in the code | Why the proofs missed it |
+|---|---|---|
+| F1 | `displayLines` is applied only to message text. Server errors (`Remote.refusal`), user IDs (`contactFetch`, `printIdentity`, `contact list`), revocation texts (`revocationLine`) and echoed parse errors reach `IO.println`/`eprintln` raw. About 80 print sites outside `Dev` and `Dump`. | The theorems are about what `receive` accepts, not about what the terminal shows. |
+| F2 | `State.next f` and `Held` are keyed by the sender only. `inbox` runs `receiveHeld` for the current key and every `former/` key against one `State`. `release` erases a held message before retrying it, and drops it on any failure. | `Exec` counts per (receiving key, sender) (`nextOf evs b a`). `localStateIntegrity evs B st` cannot hold for two keys sharing one state, so the deployed `inbox` falls outside `accept_exec`. |
+| F3 | `dev pgp-sign` and `dev seal` call `signMessage` (chat tag) on any bytes. | `signatureDomain` is an assumption, justified by "ordinary gpg signing never adds the tag", which is not true of lean-chat's own tools. |
+| F4 | `Server.Api.handle` has no authentication. `keepLast maxMailbox` evicts the oldest messages, `nextId` is global, and `handle` (parsing, `checkKey`) runs inside `h.state.atomically`. | The server is the adversary in the model, so an honest server's properties were never stated. |
+| F5 | `former/` keys are kept forever and stay rotation authorities for contacts who have not moved. Re-running `rotate` after a failed publish rotates a second time. | `pins_owned` assumes the keys rotated from are not leaked, and a retired key that is stolen later is leaked. |
+| F6 | The server refuses `rotate` and `register` for a revoked name. A certificate made ahead (`noReason`) counts as compromise (D23). | Availability only; not in scope of any theorem. |
+| F7 | (a) `Concrete.freshId` uses `IO.getRandomBytes`. (b) `verifyDocument` accepts text signatures (`0x01`) for chat and rotation. (c) `findSessionKey`'s cipher algorithm is ignored. | (a) is a false statement in ASSUMPTIONS. (b) and (c) are looser than the model's correspondence needs. |
+
+**Goal.** Each finding ends as one of the following.
+- **Eliminated, with a proof.** A theorem about the pure function the deployed code runs, plus, where
+  the property is "all code goes through X", an audit rule checked by `trust-report`.
+- **Mitigated.** The remaining exposure is stated in SECURITY_PROOF or ASSUMPTIONS, with a test.
+
+A new kind of audit rule makes the "all code goes through X" properties mechanical. **Reference
+rules** (`Audit/References.lean`) walk every constant of the `LeanChat` environment and check
+which constants mention a given constant directly. Examples: only `Client.Out` may mention
+`IO.println`; only `Concrete.compose` may mention `signEnvelope`; nothing may mention
+`IO.getRandomBytes`. `trust-report` lists violations as it does for the trust boundary, and a test
+suite runs the rules on a fixture that breaks each one.
+
+**Decisions.** D30 is marked **to confirm**: it trades metadata for availability, which is the
+user's call.
+
+| # | Decision | Alternative | Why |
+|---|---|---|---|
+| D24 | **All client output goes through `Client.Out`.** A line is a list of pieces: trusted literals, and `Untrusted` strings (from the server, a key, a signature subpacket, a file, an error that echoes input). An untrusted piece renders on one line, quoted, escaped with `escapeChar`. Server errors render as `server said: "…"`. A reference rule keeps `IO.println`, `eprintln`, `print`, `eprint` and `putStrLn` out of every other `Client` constant. | Escape at each of the ~80 call sites | One function to prove, and one rule makes the next print site safe too. |
+| D25 | **`contact fetch` without `--fingerprint`** shows the user IDs first, escaped, and the fingerprint last. It asks the user to type the fingerprint's last group, not `yes`. | `yes` | The user must read the fingerprint to type it, and nothing untrusted comes after it. |
+| D26 | **Receive counters, held messages and skips are per (sender key, our receiving key)**, as `Exec` has them. Inbox entries record `toFpr`. A contact's messages to our old key and to our new key are two streams, each in order. The inbox notes where a contact's stream moves to our new key. | Carry the sender's numbering across our rotation | This matches the model, so `accept_exec` covers the deployed client with all its keys. A rotation already starts a new stream on the sender's side (S42). |
+| D27 | **`release` never drops a message silently.** A held message that fails on release (wrong key, or stale after a long hold) is reported as rejected, with its reason. The user can then skip its number. Held messages for another receiving key are not touched. | Keep retrying it | A message that failed once fails again. The user must be told, and D10's skip is the remedy. |
+| D28 | **Only the protocol path makes lean-chat tags.** `signEnvelope` takes a `ByteEnvelope` and is the only signer that adds the chat tag. A reference rule allows it only in `Concrete.compose`, and likewise `signRotation` only in `rotateTo`. `dev pgp-sign` and `dev seal` sign without tags by default. With `--chat-tag` (kept so the fixtures stay reproducible), they refuse data that decodes as an envelope or a notice, or starts with `LCv2` or `LCr1`. `dev compose` builds a real message from fields, as `send` does. | Remove the dev tools from release builds | The fixtures and interop rows use them. The guard plus the rule leaves no way, within lean-chat, to tag attacker-chosen envelope bytes. |
+| D29 | **Chat and rotation signatures must be binary** (`0x00`), and **a chat message's PKESK must name AES-256** (algorithm 9). `freshId` uses `Crypto.Random`. | Status quo | They narrow what is accepted to what lean-chat and its key preferences make. |
+| D30 | **Mailbox reads and deletions are signed by the mailbox key** over a one-time server challenge. This is a new signature kind (`"LCa1" ‖ nonce ‖ mailbox ‖ action`, notation `access@lean-chat=v1`). **Posts stay anonymous.** A full mailbox refuses new posts (`507`) instead of evicting old ones. The sender's outbox keeps the message (D11) and says why. Message ids are per mailbox. **To confirm.** | Signed posts with a quota per sender: strangers could no longer fill a mailbox, but the server would learn who writes to whom, which today it does not | A flood then causes a refusal the sender sees, not a silent loss. Who writes to whom stays hidden from the server. |
+| D31 | **A key names one successor.** An honest client never rotates the same key twice (`Exec.rotate` gains that premise). A client that sees two notices from one key naming different successors treats the key as compromised (D23's suspension). `rotate` records its notice until it is published. `rotate --republish` re-sends it, and `rotate` refuses while a notice is unpublished. `former/` keys are deleted `maxAge` (30 days) after the rotation, with a notice, unless `--keep-former`. | Keep `former/` keys forever | Two successors are evidence of a leak (provable). After `maxAge`, messages sealed to the old key before the rotation are stale anyway. |
+| D32 | **A name locked by a revocation is rebound only by the operator** (`lean-chat-server rebind NAME KEYFILE`, offline, a logged event). `keygen` explains that its certificate locks the name and suspends rotated pins if it leaks. | Rebind in the protocol | Once a key is revoked, the server cannot tell its owner from whoever revoked it. Only an out-of-band check can. |
+
+**S46 · Safe output** (F1)
+- `Client.Out`: `Piece` (`lit`, `untrusted`), `Line`, `render`, and `say`/`warn`, the only printing
+  functions. Every print site in `Client` and `Main` moves to it. `Remote.refusal` carries the
+  server's text as `Untrusted`. `revocationLine`, `whyRefused`, `explainRejection` and the
+  user-ID printers return lines, not strings.
+- `contact fetch` follows D25.
+- Proved:
+  - `render_untrusted_safe`: no character an untrusted piece contributes is unsafe, and a rendered
+    line has no line break.
+  - `inboxLines_provenance`: in the lines `inbox` prints for any list of reports (updates,
+    delivered, held, rejected, server errors), every line that starts like a message heading
+    (`From `) or a message text line (two spaces) comes from a `.delivered` report.
+  - `chatLines_provenance`: the same for `chat`'s timestamped lines.
+- Audit: the D24 reference rule.
+- Tests: the report's confirmations. A stub server answers with a multi-line `error` holding
+  `From alice …`, and no output line starts with `From ` except real headings. The report also asks
+  for checks of `revocationLine`, `Remote.refusal` and `explainRejection` with control characters.
+
+**S47 · Counters per receiving key** (F2)
+- Data: `Entry.skip`, `Held` and `archived` gain the receiving key. `State.next f t` and
+  `State.ready` (for one receiving key) change accordingly. `inbox.json` goes to version 3. On
+  migration, each version-2 skip is placed in the stream its numbers fit (refused, with a message,
+  if ambiguous).
+- `localStateIntegrity evs B st` becomes `∀ a, st.next a B = nextOf evs B a`: one state holds it
+  for every key of the profile at once.
+- Proved:
+  - `accept_exec` restated.
+  - `accept_next_other`: receiving with key B' changes no counter of another key B.
+  - `profile_exec`: a profile that receives with any of its keys (current and former, in any
+    interleaving) extends the run with a `recv` step, and keeps `localStateIntegrity` for all its
+    keys. That is the deployed `inbox` loop.
+  - `release_accounted`: every held message leaving `held` is delivered, reported rejected (D27),
+    or already covered by the inbox.
+  - `release_other_key`: held messages for another key are unchanged.
+- Tests:
+  - The report's live reproduction becomes a test: Bob rotates, and Alice's next messages are
+    delivered.
+  - Interleaved streams to B and B' are both delivered in their own order.
+  - A message held for B is not retried with B'.
+  - A stale held message is reported.
+
+**S48 · One way to make a lean-chat signature** (F3, F7)
+- `signEnvelope` / `signPlain` replace `signMessage`. The dev tools follow D28: `--chat-tag` and
+  its guard, and `dev compose`. `verifyMessage` requires type `0x00` for chat and rotation.
+  `findSessionKey` returns the cipher, and `open` requires AES-256. `freshId` uses `Crypto.Random`.
+- Proved:
+  - `signPlain_no_tags`.
+  - `signEnvelope_data`: the data signed is `e.encode`.
+  - `devTag_guard`: a dev-tagged signature is over data that is not an envelope, so it never
+    passes `receive`.
+  - `receive_binary`, `verifyRotation_binary`.
+  - `receive_aes256`.
+- Audit: reference rules for `signEnvelope`, `signRotation`, and `IO.getRandomBytes`/`IO.rand`
+  (F7a).
+- Docs: `signatureDomain`'s justification gains "lean-chat itself tags only through `compose`
+  and `rotateTo` (audited)".
+- Tests:
+  - The output of `dev pgp-sign` fails check 3.
+  - `--chat-tag` on envelope bytes is refused.
+  - A text-mode signature and an AES-128 message are refused.
+  - The fixtures regenerate byte for byte.
+  - Every interop row still passes.
+
+**S49 · Mailbox access** (F4a, F4b)
+- Server:
+  - `POST /v1/mailbox/{fpr}/challenge` (a nonce, single use, with an expiry).
+  - `GET` and `DELETE …?upto=N` need an access signature (D30).
+  - Per-mailbox ids; no eviction; `507` when full.
+- Client: `Remote.fetch` signs. `inbox` deletes up to what it has saved. The outbox reports `507`.
+- `Protocol.Access`:
+  - the access statement and `signAccess`, with theorems that it never passes check 3 or
+    `verifyRotation`;
+  - the access tag joins `signatureDomain`.
+- Proved, on the pure `handle`:
+  - `read_authorized`: a 2xx answer to a read or delete carries the mailbox key's signature over
+    a challenge the server issued and had not used.
+  - `stored_until_deleted`: a stored message stays until an authorized delete by its owner, so
+    nothing is evicted.
+  - `read_isolated`: the answer to a read of mailbox m is the same in two states that agree on m's
+    mailbox and challenges. No other mailbox's traffic shows through ids.
+- Docs:
+  - SECURITY_PROOF gains "what an honest server adds", with these theorems.
+  - The README's TLS sentence is reworded: a hostile server still sees everything it relays.
+- Tests: the report's F4a and F4b reproductions (no `401`, eviction, global ids) become tests
+  that now fail as the attacker would want them not to.
+
+**S50 · Server resources** (F4c, F4d)
+- `handle` splits into `prepare` (stateless: parsing, armor, `checkKey`, signature checks) and
+  `commit` (the state).
+  - Proved: `commit st (prepare req) = handle st req`.
+  - `Http` runs `prepare` outside `atomically`.
+- Limits (configurable):
+  - bytes per mailbox;
+  - registrations per client address per hour;
+  - open challenges per mailbox.
+- F4d (name squatting) cannot be fixed by a server without identity checks. D25 is the mitigation,
+  and the user guide says so.
+- Tests: limits, and a concurrent-load test, which shows that slow requests no longer hold the lock.
+
+**S51 · Rotation hygiene** (F5, F6)
+- Model: `Exec.rotate` and the symbolic `rotate` gain "A has not rotated before".
+  - Proved: `two_successors_leaked`, symbolic and concrete. Two notices from A naming different
+    keys mean A is leaked.
+  - Client: `applyRotation` on a conflicting notice suspends, with `applyRotation_conflict` proving
+    it.
+- Client: `rotate --republish`, the pending notice, command-specific retry hints. `former/` keys
+  expire as in D31. Server: a notice chain from the name's current key is accepted in one post, so
+  a republished second rotation still lands.
+- Server: `lean-chat-server rebind` (D32). `keygen`'s text about the certificate.
+- Tests:
+  - A forged second notice suspends the contact.
+  - A double `rotate` before publishing is refused, and `--republish` works.
+  - `former/` keys expire.
+  - `rebind` works.
+
+**S52 · Re-test and close**
+- Every reproduction in the report becomes a regression test (`red-team` suite).
+- The report gets a resolution table: finding, stage, theorem or test, and what remains.
+- SECURITY_PROOF's "what the proofs do not cover" is updated: terminal output is covered by S46.
+  What remains:
+  - a hostile server's availability attacks;
+  - a stolen retired key used against a contact who never saw the genuine notice;
+  - timing metadata.
+
+**Expected outcome per finding.**
+
+| Finding | Stage | Outcome |
+|---|---|---|
+| F1 | S46 | Eliminated: what untrusted parties send cannot make a line that looks like a message (proved for the rendered output). All output goes through the renderer (audited). |
+| F2 | S47 | Eliminated: the deployed multi-key `inbox` is a run of `Exec` with integrity for each key, and no held message is lost unreported (proved). The honest-run loss is a regression test. Ordering across a recipient's rotation is not claimed (D26). |
+| F3 | S48 | Eliminated within lean-chat: tags only from `compose`/`rotateTo` (audited), dev tags only over non-envelopes (proved). Signing envelope bytes by hand with gpg and the notation stays an assumption failure (`signatureDomain`). |
+| F4a, F4b | S49 | Eliminated for an honest server: reads need the owner, nothing is evicted, ids reveal nothing across mailboxes (proved). A flood still blocks new posts, but visibly. |
+| F4c, F4d | S50 | Mitigated (limits, the lock split proved behaviour-preserving, D25). |
+| F5 | S51 | Mitigated: a conflicting notice is detected (proved), retired keys expire, the publish failure is recoverable. Residual stated. |
+| F6 | S51 | Mitigated: operator rebind, documented. |
+| F7a, b, c | S48 | Eliminated (audited; proved; proved). |
+
+**Risks.**
+- S47 changes the inbox format and `localStateIntegrity`, and so every bridge theorem. S46 touches
+  every command's output and so most client tests' expected text.
+- S49 changes the server API. Old clients cannot read mailboxes. The server answers them with a
+  message saying to upgrade.
+- If AES-256-only (D29) refuses messages that gpg encrypts to lean-chat keys, the interop rows will
+  show it. lean-chat keys prefer AES-256, so gpg should pick it.
