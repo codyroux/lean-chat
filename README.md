@@ -20,7 +20,9 @@ client with all its keys is a run of the model). And stage 48: only the protocol
 signatures (`dev pgp-sign` and `dev seal` no longer tag what they sign, unless asked, and never an
 envelope), chat and rotation signatures must be binary, and messages must use AES-256. And stage
 49: only a mailbox's owner can read or empty it, and a full mailbox refuses new messages instead of
-dropping old ones (proved on the server's code).
+dropping old ones (proved on the server's code). And stage 50: the server reads and checks each
+request before taking its lock (proved to answer exactly as before), and limits what one party can
+make it hold (bytes per mailbox, registrations per address).
 
 - **OpenPGP in Lean.** Keys, signatures, encryption and the strict lean-chat message format,
   interoperating with gpg in every direction. C is used only for the primitives (Monocypher, BearSSL),

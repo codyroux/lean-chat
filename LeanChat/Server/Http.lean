@@ -10,9 +10,17 @@ import LeanChat.Net.Tls
 # `lean-chat-server serve`: the API over HTTP/1.1
 
 `Std.Http.Server` parses requests and writes responses; for each request, `Handler` reads the body
-(up to `maxBodyBytes`), runs the pure `Server.handle` on the shared state under a mutex, and returns its
-JSON. Every request is logged as one JSON line on standard output: time, method, path (without the
+(up to `maxBodyBytes`), runs the pure `Server.handle` on the shared state, and returns its JSON.
+Every request is logged as one JSON line on standard output: time, method, path (without the
 query), status, body size and duration. Bodies are never logged.
+
+**The lock** (Stage 50, red-team F4c). `handle` runs in two parts (`Server.prepare`,
+`Server.commit`; `commit_prepare` proves them `handle`): reading the body (JSON, armor, packet
+parsing, a new key's checks) without the state, then the rest under the mutex. So a large or slow
+request holds the lock only for looking up the state, a stored key's signature check (Ed25519, in
+C) and the change. A request answered without the state (health, a bad target) never takes it. The
+client's address (`Request.client`: the IPv4 address, or the /64 prefix of an IPv6 one) counts
+registrations (`Limits.maxRegistrations`); behind a proxy, every client has the proxy's address.
 
 With `--data DIR` (Stage 19), each change is appended to the log (`Server.Store`) before it is applied
 and answered, still under the mutex, so the log's order is the order of the changes. If the log
@@ -56,6 +64,8 @@ structure Handler where
   store : Option Log := none
   /-- What loading the data directory found, for the startup message. -/
   loadNote : String := ""
+  /-- For tests: run after a request is prepared, before the lock is taken. -/
+  onPrepared : Option (Prepared → IO Unit) := none
 
 def statusOf (n : Nat) : Status := (Status.ofCode none n.toUInt16).getD .internalServerError
 
@@ -77,14 +87,20 @@ def Handler.readBody (h : Handler) (body : Body.Stream) : ContextAsync (Except R
       pure (.error (failure 413 s!"the request body is larger than {h.config.maxBodyBytes} bytes"))
     else pure (.error (failure 400 s!"cannot read the request body: {msg}"))
 
-/-- Run the API on a request whose body has been read: under the mutex, the change written to the
-    log (if durable) before it is applied. Each request gets 16 fresh random bytes, for a challenge. -/
-def Handler.respondText (h : Handler) (method target text : String) : IO Response := do
+/-- Run the API on a request whose body has been read, from the address `client`: prepared
+    without the lock, then committed under it, the change written to the log (if durable) before it
+    is applied. Each request gets 16 fresh random bytes, for a challenge. -/
+def Handler.respondText (h : Handler) (method target text : String) (client : String := "") :
+    IO Response := do
     let now ← OpenPGP.KeyGen.now
     let fresh := (← Crypto.Random.bytes 16).toList
+    let p := prepare now h.config.limits { method, target, body := text, fresh, client }
+    if let some hook := h.onPrepared then hook p
+    -- An answer that needs no state does not take the lock.
+    if let .answer r := p then return r
     h.state.atomically do
       let st ← get
-      match handle now st { method, target, body := text, fresh } with
+      match commit now st p with
       | (none, r) => pure r
       | (some e, r) =>
         let saved ← match h.store with
@@ -99,11 +115,17 @@ def Handler.respondText (h : Handler) (method target text : String) : IO Respons
           pure (failure 500 "the server cannot save the change; nothing was changed")
 
 /-- Read the body and run the API. -/
-def Handler.respond (h : Handler) (method target : String) (body : Body.Stream) :
+def Handler.respond (h : Handler) (method target client : String) (body : Body.Stream) :
     ContextAsync (Nat × Response) := do
   match ← h.readBody body with
   | .error r => return (0, r)
-  | .ok text => return (text.utf8ByteSize, ← h.respondText method target text)
+  | .ok text => return (text.utf8ByteSize, ← h.respondText method target text client)
+
+/-- What the registration limit counts a client by: its IPv4 address, or its IPv6 address's /64
+    prefix (one site's many addresses). -/
+def clientKey : Net.SocketAddress → String
+  | .v4 a => toString a.addr
+  | .v6 a => ":".intercalate ((a.addr.segments.toList.take 4).map fun s => String.ofList (Nat.toDigits 16 s.toNat)) ++ "::/64"
 
 instance : Std.Http.Server.Handler Handler where
   ResponseBody := Body.Full
@@ -111,7 +133,10 @@ instance : Std.Http.Server.Handler Handler where
     let start ← IO.monoMsNow
     let method := toString req.line.method
     let target := toString req.line.uri
-    let (size, r) ← h.respond method target req.body
+    let client := match req.extensions.get Std.Http.Server.RemoteAddr with
+      | some a => clientKey a.addr
+      | none => ""
+    let (size, r) ← h.respond method target client req.body
     if h.config.log then
       logLine method ((target.splitOn "?").headD "") r.status size ((← IO.monoMsNow) - start)
     Response.new |>.status (statusOf r.status) |>.json r.body.compress
@@ -158,9 +183,13 @@ def runForever (config : Config) : IO Unit := do
 
 def serveUsage : String :=
   "usage: lean-chat-server serve [--data DIR] [--host 127.0.0.1] [--port 8080] [--max-body BYTES]\n" ++
-  "                              [--max-mailbox N] [--tls-cert FILE --tls-key FILE] [--quiet]\n" ++
+  "                              [--max-mailbox N] [--max-mailbox-bytes BYTES] [--max-registrations N]\n" ++
+  "                              [--max-challenges N] [--tls-cert FILE --tls-key FILE] [--quiet]\n" ++
   "       --data keeps users and mailboxes in DIR/log.jsonl (without it, in memory only)\n" ++
   "       --max-mailbox: messages a mailbox holds; a full one refuses new posts (default 10000)\n" ++
+  "       --max-mailbox-bytes: bytes a mailbox holds, the same way (default 67108864, 64 MiB)\n" ++
+  "       --max-registrations: registrations from one address per hour (default 10)\n" ++
+  "       --max-challenges: open read challenges per mailbox (default 8)\n" ++
   "       --tls-cert, --tls-key: serve HTTPS (PEM certificate chain, unencrypted EC key;\n" ++
   "         scripts/gen-dev-cert.sh makes a self-signed pair)\n" ++
   "       --port 0 picks a free port; --host 0.0.0.0 listens on every interface"
@@ -173,6 +202,7 @@ def takeTlsArgs : List String → Option String × Option String × List String
   | [] => (none, none, [])
 
 /-- `serve [--data DIR] [--host H] [--port P] [--max-body N] [--max-mailbox N]
+    [--max-mailbox-bytes N] [--max-registrations N] [--max-challenges N]
     [--tls-cert FILE --tls-key FILE] [--quiet]`. -/
 def serveCmd (args : List String) : IO UInt32 := do
   let rec parse (c : Config) : List String → Except String Config
@@ -189,6 +219,17 @@ def serveCmd (args : List String) : IO UInt32 := do
       | some n => if n > 0 then parse { c with limits := { c.limits with maxMailbox := n } } rest
                   else .error "--max-mailbox: at least 1"
       | none => .error s!"--max-mailbox: not a number: {v}"
+    | "--max-mailbox-bytes" :: v :: rest => match v.toNat? with
+      | some n => if n > 0 then parse { c with limits := { c.limits with maxMailboxBytes := n } } rest
+                  else .error "--max-mailbox-bytes: at least 1"
+      | none => .error s!"--max-mailbox-bytes: not a number: {v}"
+    | "--max-registrations" :: v :: rest => match v.toNat? with
+      | some n => parse { c with limits := { c.limits with maxRegistrations := n } } rest
+      | none => .error s!"--max-registrations: not a number: {v}"
+    | "--max-challenges" :: v :: rest => match v.toNat? with
+      | some n => if n > 0 then parse { c with limits := { c.limits with maxChallenges := n } } rest
+                  else .error "--max-challenges: at least 1"
+      | none => .error s!"--max-challenges: not a number: {v}"
     | "--max-body" :: v :: rest => match v.toNat? with
       | some n => parse { c with maxBodyBytes := n, limits := { c.limits with maxMessageBytes := n } } rest
       | none => .error s!"--max-body: not a number: {v}"

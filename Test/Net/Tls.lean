@@ -292,7 +292,13 @@ def serverSuite : Suite := .mk "tls-server" do
   let .ok c ← creds "cert.pem" "key.pem" | check "credentials" false
   let pin := Trust.pins [← pinFixture "cert.pin"]
   let otherPin := Trust.pins [← pinFixture "other-cert.pin"]
-  let (server, addr) ← Std.Async.Async.block (LeanChat.Server.start { port := 0, log := false, tls := some c })
+  -- The handler records the client address each registration is counted by (Stage 50).
+  let seen ← IO.mkRef ([] : List String)
+  let h ← LeanChat.Server.Handler.new { port := 0, log := false, tls := some c }
+  let h := { h with onPrepared := some fun p => match p with
+    | .register client _ => seen.modify (· ++ [client])
+    | _ => pure () }
+  let (server, addr) ← Std.Async.Async.block h.serve
   let port := portOf addr
   try
     let (r, ended) ← tlsRequest port pin (request "GET" "/v1/health")
@@ -302,6 +308,8 @@ def serverSuite : Suite := .mk "tls-server" do
     let (r, _) ← tlsRequest port pin (request "POST" "/v1/users"
       (jsonBody [("name", "alice"), ("publicKey", armorKey a.pub)]))
     check "register over TLS: 201" (r.startsWith "HTTP/1.1 201") r
+    checkEq "over TLS too, the server counts registrations by the client's address (Stage 50)"
+      (← seen.get) ["127.0.0.1"]
     -- A 100 KB request body: refused by the API (not a message), but read whole first.
     let (r, _) ← tlsRequest port pin (request "POST" s!"/v1/mailbox/{hexOf (fingerprint a.pub)}"
       (jsonBody [("message", String.ofList (List.replicate 100000 'x'))]))

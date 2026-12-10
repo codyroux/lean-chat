@@ -278,7 +278,9 @@ def tcpExchange (port : UInt16) (raw : String) : IO String := do
 
 def processSuite : Suite := .mk "server-process" do
   check "the lean-chat-server executable exists" (← serverExe.pathExists) serverExe.toString
-  let child ← IO.Process.spawn { cmd := serverExe.toString, args := #["serve", "--port", "0", "--quiet"],
+  let args := #["serve", "--port", "0", "--quiet", "--max-registrations", "1", "--max-mailbox-bytes", "100000",
+                "--max-challenges", "2"]
+  let child ← IO.Process.spawn { cmd := serverExe.toString, args,
                                  stdout := .piped, stderr := .null, stdin := .null }
   try
     let line ← child.stdout.getLine
@@ -292,8 +294,20 @@ def processSuite : Suite := .mk "server-process" do
     check "POST /v1/users over TCP: 201" (r.startsWith "HTTP/1.1 201") r
     let r ← tcpExchange port.toUInt16 (httpGet "/v1/users/alice")
     check "GET /v1/users/alice over TCP: 200" (r.startsWith "HTTP/1.1 200" && contains r (hexOf (fingerprint a.pub))) r
+    let b ← bob
+    let r ← tcpExchange port.toUInt16 (httpPost "/v1/users" (jsonBody [("name", "bob"), ("publicKey", armorKey b.pub)]))
+    check "--max-registrations 1: a second registration from this address: 429" (r.startsWith "HTTP/1.1 429") r
+    let box := hexOf (fingerprint a.pub)
+    let rs ← (List.range 3).mapM fun _ => tcpExchange port.toUInt16 (httpPost s!"/v1/mailbox/{box}/challenge" "")
+    checkEq "--max-challenges 2: the third open challenge: 429"
+      (rs.map fun r => ((r.drop 9).take 3).toString) ["201", "201", "429"]
   finally
     child.kill
     discard child.wait
+  let out ← IO.Process.output { cmd := serverExe.toString, args := #["serve", "--max-challenges", "0"] }
+  check "--max-challenges 0: refused, with the usage (exit 2)"
+    (out.exitCode == 2 && contains out.stderr "--max-challenges: at least 1") out.stderr
+  let out ← IO.Process.output { cmd := serverExe.toString, args := #["serve", "--max-mailbox-bytes", "lots"] }
+  check "--max-mailbox-bytes lots: refused (exit 2)" (out.exitCode == 2 && contains out.stderr "not a number") out.stderr
 
 end LeanChat.Test.Server.Api

@@ -619,8 +619,12 @@ def serve {σ : Type} [Std.Http.Server.Handler σ] (addr : Net.SocketAddress) (h
       | some sock =>
         ContextAsync.background (frame do
           try
+            -- The client's address, for the handler (as `Std.Http.Server.serve` gives it).
+            let extensions ← match (← EIO.toBaseIO sock.getPeerName) with
+              | .ok a => pure (Std.Http.Extensions.empty.insert (Std.Http.Server.RemoteAddr.mk a))
+              | .error _ => pure Std.Http.Extensions.empty
             let conn ← Conn.start (← serverEngine creds) sock closeWaitMs
-            try Std.Http.Server.serveConnection conn handler config
+            try Std.Http.Server.serveConnection conn handler config extensions
             finally conn.close
             -- A TLS failure (a bad handshake, a changed record) ends the connection quietly;
             -- report it as a connection error.

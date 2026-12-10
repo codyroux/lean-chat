@@ -66,7 +66,7 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S47 Counters per receiving key | ✅ done | §10.5, red-team F2. The inbox, held messages, skips and archived counters are per stream (sender, our receiving key), as the run counts them; `inbox.jsonl` version 3, version 2 read into streams. Proved: `receiveOne_exec` (one state, any of a profile's keys, any interleaving: a run of `Exec` with `localStateIntegrity` for every key), `release_accounted` (no held message lost unreported, D27), `release_other_key`. The report's reproduction is a test |
 | S48 One way to make a lean-chat signature | ✅ done | §10.5, red-team F3, F7. Only the protocol tags: the chat tag through `Concrete.scheme` (for `compose`) and a guarded `--chat-tag` that refuses envelopes and notices, the rotation tag through `rotateTo` (reference rules); `dev pgp-sign`/`dev seal` sign without a tag; `dev compose`. Chat and rotation signatures must be binary, messages AES-256, ids from `Crypto.Random` (audited). Proved: `devSignTagged_not_received`, `signPlainMessage_no_tags`, `receive_binary_aes256`, `verifyRotation_binary` |
 | S49 Mailbox access | ✅ done | §10.5, red-team F4a/b, D30. Reads and deletes signed by the mailbox key over a one-time server challenge (`Protocol.Access`, a fourth tag); posts stay anonymous; a full mailbox refuses posts (507) and the sender's outbox keeps the message; ids per mailbox; `inbox` deletes what it saved. Proved on the server's `handle`: `read_authorized`, `delete_authorized`, `handle_deleted`, `stored_until_deleted`, `read_isolated` |
-| S50 Server resources | ⏳ planned | §10.5, F4c/d. Parsing outside the lock (proved equivalent); limits |
+| S50 Server resources | ✅ done | §10.5, red-team F4c/d. Each request is read and checked (JSON, armor, packets, a new key's checks) by `prepare`, outside the lock; only `commit` runs under it, and `commit_prepare` proves the two are `handle`. Limits: bytes per mailbox (507), registrations per client address per hour (429), open challenges per mailbox, all flags of `serve`. F4d: names are first come, first served; pinning by fingerprint (D25) is the mitigation, in the user guide |
 | S51 Rotation hygiene | ⏳ planned | §10.5, F5, F6. One successor per key (two successors ⇒ leaked, proved); republish; former keys expire; operator rebind |
 | S52 Re-test and close | ⏳ planned | §10.5. Red-team reproductions as regression tests; resolution table; docs |
 
@@ -2067,6 +2067,33 @@ user after Stage 48 (a full mailbox refuses new posts; old messages are never dr
 - F4d (name squatting) cannot be fixed by a server without identity checks. D25 is the mitigation,
   and the user guide says so.
 - Tests: limits, and a concurrent-load test, which shows that slow requests no longer hold the lock.
+- *As built:* as planned, with these choices.
+  - **The split.** Each operation that reads a body is a `pre…` part without the state and a
+    `…With` part with it (`post st box body := postWith st box (prePost st.limits body)`), and
+    `handle` routes through an `Endpoint` value. `prepare now limits req` builds a `Prepared` (the
+    endpoint with its body read), `commit now st` finishes it, and `commit_prepare` (`commit now st
+    (prepare now st.limits req) = handle now st req`) holds by `rfl` for each endpoint. `prepare` is
+    `@[noinline]`, so the compiler cannot move its work under the lock. Every other theorem is still
+    about `handle`, re-proved through the split (`authorize` is now `authorizeWith` on an access
+    signature already read, `readAccess`).
+  - **What stays under the lock:** looking up the state, reading a stored key (a few hundred bytes),
+    and checking a signature against it (Ed25519, in C): an access signature, a rotation notice or a
+    revocation. An answer that needs no state (health, a bad target, a wrong method) never takes the
+    lock.
+  - **Limits** (`Limits`, and flags of `serve`): `maxMailboxBytes` (64 MiB; `--max-mailbox-bytes`;
+    507 saying so, like the message count), `maxRegistrations` per `registrationWindow` (10 an hour;
+    `--max-registrations`; 429), `maxChallenges` (8; `--max-challenges`). Only accepted
+    registrations count. The client address is `Request.client`: the IPv4 address, or the /64
+    prefix of an IPv6 one; `Server.Http` takes it from the connection, and `Net.Tls.serve` now passes
+    it as `Std.Http.Server.serve` does. The counts are in `State.registrations`, carried by the
+    `registered` event but not written to the log (a restart forgets them), and compaction keeps the
+    events without them.
+  - **The test** of the lock is deterministic rather than a load: a hook (`Handler.onPrepared`, for
+    tests) shows a 100 KB post read and checked while another task holds the lock, health answered
+    meanwhile, and a challenge and a registration answered while a post waits between `prepare`
+    and `commit`.
+  - Suites: `server-resources` (23 checks); `server-process` 10 checks (was 6: the new flags, and
+    bad values refused); `tls-server` 15 checks (was 14: the client address over TLS).
 
 **S51 · Rotation hygiene** (F5, F6)
 - Model: `Exec.rotate` and the symbolic `rotate` gain "A has not rotated before".

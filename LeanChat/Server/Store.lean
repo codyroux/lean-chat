@@ -39,7 +39,7 @@ namespace LeanChat.Server
 open LeanChat.OpenPGP LeanChat.Protocol.Concrete
 
 def Event.toJson : Event → Lean.Json
-  | .registered u => Lean.Json.mkObj [("event", "user"), ("name", u.name),
+  | .registered u _ => Lean.Json.mkObj [("event", "user"), ("name", u.name),
       ("fingerprint", hexOf u.fingerprint), ("publicKey", u.publicKey)]
   | .stored box m => Lean.Json.mkObj [("event", "message"), ("mailbox", box), ("id", m.id),
       ("message", m.message)]
@@ -60,7 +60,7 @@ def Event.fromJson? (j : Lean.Json) : Except String Event := do
     let name ← j.getObjValAs? String "name"
     let some fpr := parseFingerprint (← j.getObjValAs? String "fingerprint")
       | throw "the fingerprint is not 64 hex digits"
-    return .registered { name, fingerprint := fpr, publicKey := ← j.getObjValAs? String "publicKey" }
+    return .registered { name, fingerprint := fpr, publicKey := ← j.getObjValAs? String "publicKey" } none
   | "message" =>
     let some box := mailboxKey (← j.getObjValAs? String "mailbox")
       | throw "the mailbox is not a fingerprint (64 hex digits)"

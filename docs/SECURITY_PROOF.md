@@ -296,6 +296,17 @@ None of the theorems above needs the server: it is the attacker. Since Stage 49 
 So a third party can no longer drop a user's messages by flooding the mailbox, nor read a mailbox's
 size, timing or ciphertexts. A flood can still fill a mailbox, but the senders are told.
 
+Stage 50 (red-team F4c, F4d) bounds what one party can make an honest server hold, and how long one
+request can hold up the others. These are limits, not theorems:
+- a mailbox holds at most `maxMailboxBytes` (64 MiB by default), as well as `maxMailbox` messages;
+- one address registers at most `maxRegistrations` names an hour;
+- a mailbox has at most `maxChallenges` open challenges.
+The server reads and checks each request (JSON, armor, packets, a new key's signatures) before it
+takes its lock. `commit_prepare` proves the two parts together are `handle`, so the theorems above
+are about the code the server runs. Someone with many addresses can still register many names, and
+names are first come, first served: a name on the server says nothing about who holds it, which is
+why contacts are pinned by fingerprint (D25).
+
 ## 5. What is not claimed
 
 - **Metadata is not hidden from the server.** The server sees who sends to whom, when, and how long

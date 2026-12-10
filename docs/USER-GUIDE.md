@@ -87,6 +87,10 @@ lean-chat register alice --server http://127.0.0.1:8080      # a local server wi
 The server, the name, and the pin (or `--server-ca FILE`, a file of CA certificates, if the server
 has a certificate from a CA) are saved; later commands use them. One name per key, one key per name.
 
+Names are first come, first served: anyone can register any name nobody has taken, with any key. A
+name on the server says nothing about who holds it; that is why you pin a contact by the fingerprint
+they give you, not by their name (see below).
+
 ## Adding contacts
 
 You need your contact's key, and their fingerprint **from them, over a channel you trust**.
@@ -298,6 +302,12 @@ lean-chat-server serve --port 8080 --data ./server-data
   messages (the sender's lean-chat keeps them and says so) until its owner reads it; nothing is
   dropped. Only a mailbox's owner can read it: each read, and each deletion of what was read, is
   signed by the owner's key over a one-time challenge from the server.
+* `--max-mailbox-bytes BYTES`: a mailbox also holds at most this many bytes (default 64 MiB), the
+  same way.
+* `--max-registrations N`: at most N registrations from one address an hour (default 10; an IPv6
+  address counts by its /64 prefix). Behind a reverse proxy every client has the proxy's address,
+  so the limit is then for everyone together.
+* `--max-challenges N`: at most N open read challenges per mailbox (default 8).
 * `--host 0.0.0.0` listens on every network interface; the default, `127.0.0.1`, only on this
   machine.
 * The server logs one JSON line per request (`--quiet` turns this off).
@@ -332,6 +342,7 @@ learn who talks to whom and when.
 | `the server's key is not the pinned one` | the server's TLS key changed, or someone is in between. Ask the operator for the current pin before trusting a new one |
 | `the profile '…' is in use by another lean-chat process` | another command (often a `chat` session) uses the profile; wait for it or leave it |
 | `the name '…' is already taken` | choose another name |
+| `too many registrations from your address …` | the server limits registrations per address; try again later |
 | `no contact named '…'` | `lean-chat contact list`; add the contact first |
 | `… cannot be used: … expired` | the key has expired; the contact needs a new key, which you pin again |
 | `… does not have the fingerprint you gave` | the key is not the one your contact described. Do not pin it; check with them |

@@ -142,7 +142,8 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
   (Stage 49, D30).
 * `LeanChat.Server.Api` — the server's API as a pure function, its changes as events (with mailbox and
   log lemmas; Stage 49: signed reads and deletes, no eviction, per-mailbox ids, with the proofs of what
-  an honest server adds); `LeanChat.Server.Store` — the log of events (`--data`), replayed and compacted on start;
+  an honest server adds; Stage 50: `prepare` without the state and `commit` with it, `commit_prepare`,
+  byte and registration limits); `LeanChat.Server.Store` — the log of events (`--data`), replayed and compacted on start;
   `LeanChat.Server.Http` — `lean-chat-server serve` on `Std.Http.Server`.
 * `LeanChat.Net.Url` — server URLs; `LeanChat.Net.HttpClient` — an HTTP/1.1 client on `Std.Http`'s
   H1 machine and `Std.Async.TCP`, with time limits (and the proof that a response body stays within
