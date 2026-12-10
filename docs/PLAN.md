@@ -68,7 +68,7 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S49 Mailbox access | ✅ done | §10.5, red-team F4a/b, D30. Reads and deletes signed by the mailbox key over a one-time server challenge (`Protocol.Access`, a fourth tag); posts stay anonymous; a full mailbox refuses posts (507) and the sender's outbox keeps the message; ids per mailbox; `inbox` deletes what it saved. Proved on the server's `handle`: `read_authorized`, `delete_authorized`, `handle_deleted`, `stored_until_deleted`, `read_isolated` |
 | S50 Server resources | ✅ done | §10.5, red-team F4c/d. Each request is read and checked (JSON, armor, packets, a new key's checks) by `prepare`, outside the lock; only `commit` runs under it, and `commit_prepare` proves the two are `handle`. Limits: bytes per mailbox (507), registrations per client address per hour (429), open challenges per mailbox, all flags of `serve`. F4d: names are first come, first served; pinning by fingerprint (D25) is the mitigation, in the user guide |
 | S51 Rotation hygiene | ✅ done | §10.5, red-team F5/F6, D31, D32. An honest key names one successor (premise of both `rotate` rules); `two_successors_leaked`, symbolic and concrete. A notice from a key a contact moved away from, naming another key, suspends the contact (`applyRotation_conflict`). `rotate` keeps its notice until the server has it, `rotate --republish` brings the server to the profile's key (signing a lost chain again), retry hints per command; former keys deleted 30 days after the rotation (`--keep-former`). `lean-chat-server rebind` (operator, offline, logged); `keygen` says what the certificate locks |
-| S52 Re-test and close | ⏳ planned | §10.5. Red-team reproductions as regression tests; resolution table; docs |
+| S52 Re-test and close | ✅ done | §10.5. Every reproduction in the red-team report is a regression test (`red-team`, `red-team-live`: 36 checks, named by finding); `docs/RED_TEAM.md` has the resolution table (finding, stage, outcome, theorems and rules, tests, what remains); SECURITY_PROOF §5 names what remains (availability, timing, squatting, a stolen retired key) |
 
 ---
 
@@ -2153,6 +2153,24 @@ user after Stage 48 (a full mailbox refuses new posts; old messages are never dr
   - a hostile server's availability attacks;
   - a stolen retired key used against a contact who never saw the genuine notice;
   - timing metadata.
+- *As built:* as planned, with these choices.
+  - **The resolution table is in `docs/RED_TEAM.md`**, not in the report: the report is not in the
+    repository. The table gives, for each finding, the stage, the outcome (eliminated or mitigated),
+    the theorems and reference rules, the tests (the `red-team` checks and the stage suites), and what
+    remains. It also revisits the report's headline: both halves (what `receive` accepts, what the
+    terminal shows) are now proved, for the deployed multi-key client.
+  - **The regression suites rerun the report**, not the stage tests. Each check is a reproduction the
+    report gives ("How to confirm", "Confirmed live", or the attack it describes), named by its
+    finding: `red-team` (16 checks: pure, and the commands without a server) and `red-team-live` (20:
+    an evil server for F1, then an honest one keeping its log, with mailboxes of 3). Two were not
+    tested before: `explainRejection` of an armor error echoing CR LF, C0 and C1 controls and a bidi
+    override (F1), and F6 end to end (the locked name, the operator's `rebind` with the server
+    stopped, the restart, and Alice writing to Bob from her new key).
+  - **SECURITY_PROOF §5** now points to the table, and states the residuals: availability even
+    with an honest server (a filled mailbox refuses posts, the senders are told), timing (nothing
+    pads messages or hides when users read), name squatting (`yes` pins nothing), and that the
+    server is modelled only as the attacker (§4b's theorems are on its code). Terminal output was
+    already covered (S46), as were the residuals of F5 and F6 (S51).
 
 **Expected outcome per finding.**
 

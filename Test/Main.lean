@@ -37,6 +37,7 @@ import Test.Client.Streams
 import Test.Protocol.Signing
 import Test.Server.Access
 import Test.Server.Resources
+import Test.RedTeam
 
 /-!
 # `lake test` driver
@@ -157,6 +158,8 @@ def allSuites : List Suite := [
   LeanChat.Test.Protocol.Signing.suite,
   LeanChat.Test.Server.Access.suite,
   LeanChat.Test.Server.Resources.suite,
+  LeanChat.Test.RedTeam.suite,
+  LeanChat.Test.RedTeam.liveSuite,
   LeanChat.Test.Unit.Packet.mpiSuite
 ]
 

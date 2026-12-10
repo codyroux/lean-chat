@@ -315,14 +315,19 @@ why contacts are pinned by fingerprint (D25).
 
 ## 5. What is not claimed
 
+The red-team findings (F1–F7), and what remains of each, are in [RED_TEAM.md](RED_TEAM.md).
+
 - **Metadata is not hidden from the server.** The server sees who sends to whom, when, and how long
-  each message is. TLS hides this from onlookers on the network, and an honest server shows it to
-  no one else (§4b); a hostile one sees everything it relays. No theorem uses TLS.
+  each message is, and when each user reads. TLS hides this from onlookers on the network, and an
+  honest server shows it to no one else (§4b); a hostile one sees everything it relays. Nothing
+  pads messages or hides timing. No theorem uses TLS.
 - **Delivery is not guaranteed.** The attacker controls the network and the server, so it can drop
   or delay messages. A dropped message is noticed once a later one from the same sender arrives
   (the later ones are held, and the user is told which is missing). The latest messages can be
   dropped unnoticed. A user who skips a gap accepts that those messages are lost; the theorems
-  account for every skip.
+  account for every skip. Availability is not claimed even of an honest server: anyone can fill a
+  mailbox (posts are anonymous), and new posts to it are then refused until its owner reads it. The
+  senders are told, and their messages wait in their outboxes (red-team F4a).
 - **No forward secrecy, no post-compromise security.** If a user's key is compromised, all messages
   sent to that user can be read, past and future. The proof shows this is unavoidable in this
   design: `text_analz_of_bad`. A compromised key also lets the attacker send messages as that user.
@@ -343,10 +348,12 @@ why contacts are pinned by fingerprint (D25).
   proved in Lean. It is a plain implication where cryptography gives "except with negligible
   probability", and it covers neither side channels (timing, power) nor bugs in the C libraries.
 - **Pinning must be done right.** If you accept a key without checking its fingerprint with the
-  contact (`keyBinding` fails), the server can impersonate the contact.
-- **What the user sees is proved line by line.** A line longer than the terminal is wrapped by the
-  terminal, and the wrapped part can start with anything, so a long quoted text could be padded to
-  look like a new line. The output of the developer tools (`lean-chat dev`), which dump packets as
+  contact (`keyBinding` fails), the server can impersonate the contact. So can anyone who registered
+  the contact's name first: names are first come, first served (red-team F4d). `contact fetch`
+  shows the fingerprint last and asks for its last group, so it must be read; `yes` pins nothing.
+- **What the user sees is proved line by line** (red-team F1, Stage 46: `Out.Event.provenance`).
+  A line longer than the terminal is wrapped by the terminal, and the wrapped part can start with
+  anything, so a long quoted text could be padded to look like a new line. The output of the developer tools (`lean-chat dev`), which dump packets as
   they are, is not covered.
 - **A rotation is only as good as the key that made it.** If a contact's key was already
   compromised when the client adopted a rotation from it, the attacker could have named its own
@@ -374,7 +381,8 @@ why contacts are pinned by fingerprint (D25).
   - passphrases;
   - group chats;
   - the outbox's re-posting, which only repeats bytes the attacker has anyway;
-  - the server's own behaviour, which is assumed to be the attacker's.
+  - the server, which §1–3 take to be the attacker; §4b proves what an honest one adds, on its
+    own code, not in the model.
 
 ## How to check
 

@@ -26,7 +26,9 @@ make it hold (bytes per mailbox, registrations per address). And stage 51: a key
 successor, so a client that sees a key name two suspends the contact (proved: two successors mean a
 stolen key); a rotation whose notice did not reach the server is kept and republished
 (`rotate --republish`); old keys are deleted 30 days after a rotation; and a server's operator can
-give a name locked by a revocation a new key (`lean-chat-server rebind`).
+give a name locked by a revocation a new key (`lean-chat-server rebind`). Stage 52 closes the audit:
+every reproduction in the report is a regression test (`lake test -- red-team`), and
+[docs/RED_TEAM.md](docs/RED_TEAM.md) says how each finding was resolved and what remains of it.
 
 - **OpenPGP in Lean.** Keys, signatures, encryption and the strict lean-chat message format,
   interoperating with gpg in every direction. C is used only for the primitives (Monocypher, BearSSL),
@@ -57,8 +59,11 @@ assumptions, and what is not claimed (metadata, forward secrecy, delivery, among
 [docs/PROTOCOL_MODEL.md](docs/PROTOCOL_MODEL.md) gives every modelled interaction as a sequence
 diagram, with the theorem statements in Lean. [docs/ASSUMPTIONS.md](docs/ASSUMPTIONS.md) is the
 register of assumptions. `lake exe trust-report`
-audits the library: no `axiom` and no `sorry`, foreign code only in `LeanChat.Trust`, and each
-security theorem with the assumptions it takes and its axioms.
+audits the library: no `axiom` and no `sorry`, foreign code only in `LeanChat.Trust`, each
+security theorem with the assumptions it takes and its axioms, and the reference rules (only
+`Client.Out` prints, only the protocol makes lean-chat signatures, no weak randomness).
+[docs/RED_TEAM.md](docs/RED_TEAM.md) lists the findings of a red-team audit and how each was
+resolved.
 
 ## Using it
 
