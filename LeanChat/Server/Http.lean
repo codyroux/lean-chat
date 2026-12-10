@@ -2,6 +2,7 @@ import Std.Http
 import LeanChat.Server.Api
 import LeanChat.Server.Store
 import LeanChat.OpenPGP.KeyGen
+import LeanChat.Crypto.Random
 import LeanChat.Net.Url
 import LeanChat.Net.Tls
 
@@ -16,7 +17,8 @@ query), status, body size and duration. Bodies are never logged.
 With `--data DIR` (Stage 19), each change is appended to the log (`Server.Store`) before it is applied
 and answered, still under the mutex, so the log's order is the order of the changes. If the log
 cannot be written, the change is not made and the answer is `500`. Without `--data` the state is
-only in memory.
+only in memory. Challenges and reads (Stage 49) change only what a restart may forget, and are not
+written. Each request gets 16 random bytes from `Crypto.Random`, the nonce of a challenge.
 
 With `--tls-cert FILE --tls-key FILE` (Stage 20), the server speaks HTTPS only: each connection is
 wrapped in TLS (`Net.Tls.serve`, BearSSL's engine) and the same handler runs over it. The files are
@@ -64,29 +66,29 @@ def logLine (method path : String) (status bodyBytes ms : Nat) : IO Unit := do
   out.putStrLn line.compress
   out.flush
 
-/-- Read the body and run the API. -/
-def Handler.respond (h : Handler) (method target : String) (body : Body.Stream) :
-    ContextAsync (Nat × Response) := do
-  let read : ContextAsync (Except Response String) := do
-    try
-      let s : String ← body.readAll (maximumSize := some h.config.maxBodyBytes.toUInt64)
-      pure (.ok s)
-    catch e =>
-      let msg := toString e
-      if (msg.splitOn "exceeded maximum size").length > 1 then
-        pure (.error (failure 413 s!"the request body is larger than {h.config.maxBodyBytes} bytes"))
-      else pure (.error (failure 400 s!"cannot read the request body: {msg}"))
-  match ← read with
-  | .error r => return (0, r)
-  | .ok text =>
+/-- Read a request body, up to the limit. -/
+def Handler.readBody (h : Handler) (body : Body.Stream) : ContextAsync (Except Response String) := do
+  try
+    let s : String ← body.readAll (maximumSize := some h.config.maxBodyBytes.toUInt64)
+    pure (.ok s)
+  catch e =>
+    let msg := toString e
+    if (msg.splitOn "exceeded maximum size").length > 1 then
+      pure (.error (failure 413 s!"the request body is larger than {h.config.maxBodyBytes} bytes"))
+    else pure (.error (failure 400 s!"cannot read the request body: {msg}"))
+
+/-- Run the API on a request whose body has been read: under the mutex, the change written to the
+    log (if durable) before it is applied. Each request gets 16 fresh random bytes, for a challenge. -/
+def Handler.respondText (h : Handler) (method target text : String) : IO Response := do
     let now ← OpenPGP.KeyGen.now
-    let r ← h.state.atomically do
+    let fresh := (← Crypto.Random.bytes 16).toList
+    h.state.atomically do
       let st ← get
-      match handle now st { method, target, body := text } with
+      match handle now st { method, target, body := text, fresh } with
       | (none, r) => pure r
       | (some e, r) =>
         let saved ← match h.store with
-          | some l => (l.append e).toBaseIO
+          | some l => if e.durable then (l.append e).toBaseIO else pure (.ok ())
           | none => pure (.ok ())
         match saved with
         | .ok () =>
@@ -95,7 +97,13 @@ def Handler.respond (h : Handler) (method target : String) (body : Body.Stream) 
         | .error err =>
           IO.eprintln s!"cannot write the log: {err}"
           pure (failure 500 "the server cannot save the change; nothing was changed")
-    return (text.utf8ByteSize, r)
+
+/-- Read the body and run the API. -/
+def Handler.respond (h : Handler) (method target : String) (body : Body.Stream) :
+    ContextAsync (Nat × Response) := do
+  match ← h.readBody body with
+  | .error r => return (0, r)
+  | .ok text => return (text.utf8ByteSize, ← h.respondText method target text)
 
 instance : Std.Http.Server.Handler Handler where
   ResponseBody := Body.Full
@@ -152,7 +160,7 @@ def serveUsage : String :=
   "usage: lean-chat-server serve [--data DIR] [--host 127.0.0.1] [--port 8080] [--max-body BYTES]\n" ++
   "                              [--max-mailbox N] [--tls-cert FILE --tls-key FILE] [--quiet]\n" ++
   "       --data keeps users and mailboxes in DIR/log.jsonl (without it, in memory only)\n" ++
-  "       --max-mailbox: messages kept per mailbox, the newest (default 10000)\n" ++
+  "       --max-mailbox: messages a mailbox holds; a full one refuses new posts (default 10000)\n" ++
   "       --tls-cert, --tls-key: serve HTTPS (PEM certificate chain, unencrypted EC key;\n" ++
   "         scripts/gen-dev-cert.sh makes a self-signed pair)\n" ++
   "       --port 0 picks a free port; --host 0.0.0.0 listens on every interface"

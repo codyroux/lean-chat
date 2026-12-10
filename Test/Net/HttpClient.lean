@@ -199,12 +199,14 @@ def tcpSuite : Suite := .mk "http-client-tcp" do
     let id1 ← Client.Remote.post srv fprB m1
     let id2 ← Client.Remote.post srv fprB m2
     checkEq "post: increasing ids" (id1, id2) (1, 2)
-    let page ← Client.Remote.fetch srv fprB
-    checkEq "fetch: both, oldest first" (page.messages.map (·.id), page.next) ([1, 2], 2)
+    let page ← Client.Remote.fetch srv b
+    checkEq "fetch (signed by bob's key): both, oldest first" (page.messages.map (·.id), page.next) ([1, 2], 2)
     check "fetch: the message comes back as posted" ((page.messages.head?.map (·.message)) == some m1)
-    let page ← Client.Remote.fetch srv fprB (after := 1) (limit := 1)
+    let page ← Client.Remote.fetch srv b (after := 1) (limit := 1)
     checkEq "fetch after 1" (page.messages.map (·.id)) [2]
-    checkEq "fetch after the last: empty" ((← Client.Remote.fetch srv fprB (after := 2)).messages.length) 0
+    checkEq "fetch after the last: empty" ((← Client.Remote.fetch srv b (after := 2)).messages.length) 0
+    checkEq "delete up to 1 (signed): one deleted" (← Client.Remote.deleteUpto srv b 1) 1
+    checkEq "then only message 2 is left" ((← Client.Remote.fetch srv b).messages.map (·.id)) [2]
     let bad ← try discard (Client.Remote.post srv fprB "hello"); pure "" catch e => pure (toString e)
     check "post a non-message: refused (400)" (contains bad "400") bad
     let base : Client.Remote.Server := { url := loopback port "/" }

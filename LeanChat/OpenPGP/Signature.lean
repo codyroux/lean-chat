@@ -328,6 +328,9 @@ def Signature.hasChatTag (sig : Signature) : Bool := (notations sig.hashed).cont
 /-- Whether the signature carries the rotation tag in its hashed area (`docs/PLAN.md` §10.4). -/
 def Signature.hasRotationTag (sig : Signature) : Bool := (notations sig.hashed).contains rotationTag
 
+/-- Whether the signature carries the access tag in its hashed area (Stage 49). -/
+def Signature.hasAccessTag (sig : Signature) : Bool := (notations sig.hashed).contains accessTag
+
 /-- Critical subpackets must be understood; a hashed creation time must be present. -/
 def checkSubpackets (sig : Signature) : Except String Unit := do
   for sp in sig.hashed ++ sig.unhashed do

@@ -223,8 +223,8 @@ message 5 from bob held: message 4 has not arrived yet
 ```
 
 It is shown as soon as message 4 arrives, right after it. `inbox` ends with a summary of what is
-still held. If the missing message never arrives (a server can drop messages, or a full mailbox its
-oldest ones), accept the gap:
+still held. If the missing message never arrives (a misbehaving server can drop messages), accept
+the gap:
 
 ```bash
 lean-chat skip bob          # in a chat: /skip
@@ -251,8 +251,10 @@ archived messages went, so an archived message is still refused as a replay.
 
 **The outbox.** A message you send is saved, with its number, before it goes to the server, and
 stays in the outbox until the server has it. If the server cannot be reached, `send` says the
-message is kept; the next `send`, `inbox` or `chat` sends it first. A message the server refuses
-outright is dropped from the outbox, with the reason.
+message is kept; the next `send`, `inbox` or `chat` sends it first. If your contact's mailbox on the
+server is full (they have not read it for a long time), the message is kept too, and lean-chat says
+so: it is sent once they have read their mailbox. A message the server refuses outright is dropped
+from the outbox, with the reason.
 
 Message text is shown as received, except that control characters (which could move the cursor or
 recolour the terminal) are shown as escapes like `\x1b`, and a message's lines are indented, so a
@@ -292,7 +294,10 @@ lean-chat-server serve --port 8080 --data ./server-data
 
 * `--data DIR` keeps users and mailboxes in `DIR/log.jsonl` across restarts (without it, everything
   is lost when the server stops). Every change is written there before it is applied.
-* `--max-mailbox N` keeps at most the newest N messages per user (default 10000).
+* `--max-mailbox N`: a mailbox holds at most N messages (default 10000). A full mailbox refuses new
+  messages (the sender's lean-chat keeps them and says so) until its owner reads it; nothing is
+  dropped. Only a mailbox's owner can read it: each read, and each deletion of what was read, is
+  signed by the owner's key over a one-time challenge from the server.
 * `--host 0.0.0.0` listens on every network interface; the default, `127.0.0.1`, only on this
   machine.
 * The server logs one JSON line per request (`--quiet` turns this off).

@@ -1,5 +1,7 @@
 import LeanChat.Net.HttpClient
 import LeanChat.Client.Display
+import LeanChat.Protocol.Access
+import LeanChat.OpenPGP.KeyGen
 
 /-!
 # The server's API, from the client (`docs/PLAN.md` §2.1)
@@ -11,6 +13,10 @@ status; `lookup` returns `none` for an unknown name.
 The server is untrusted: these functions only check that answers are well-formed. What they return
 (keys, fingerprints, messages) is checked by the client: keys against pinned fingerprints, messages
 by `Protocol.Core.receive`.
+
+**Mailbox access** (Stage 49, D30): reading a mailbox and deleting from it are signed by the
+mailbox's key (`me`) over a challenge from the server (`access`): `fetch` and `deleteUpto` each ask
+for a challenge first. Posting is anonymous.
 -/
 
 namespace LeanChat.Client.Remote
@@ -125,12 +131,42 @@ def tryPost (srv : Server) (fpr : String) (message : String) : IO PostResult := 
   if status == 201 then return .posted (← field j "id")
   return .refused status (toString (refusal status j))
 
-/-- `GET /v1/mailbox/{fpr}?after=…&limit=…`: the messages after id `after`, oldest first. -/
-def fetch (srv : Server) (fpr : String) (after : Nat := 0) (limit : Nat := 50) : IO Page := do
-  let j ← call srv "GET" s!"/v1/mailbox/{← segment fpr}?after={after}&limit={limit}" 200
+/-- `POST /v1/mailbox/{fpr}/challenge`: a fresh nonce for one access to the mailbox. -/
+def challenge (srv : Server) (fpr : String) : IO (List UInt8) := do
+  let j ← call srv "POST" s!"/v1/mailbox/{← segment fpr}/challenge" 201
+  let n : String ← field j "nonce"
+  match Hex.decode n with
+  | some b => if b.size = 16 then pure b.toList else throw (IO.userError "unexpected answer from the server: a challenge is 16 bytes")
+  | none => throw (IO.userError "unexpected answer from the server: the challenge is not hex")
+
+/-- An access signature by `me` (the mailbox's key) for `action` on its mailbox, over a fresh
+    challenge: hex, for the request body. -/
+def access (srv : Server) (me : OpenPGP.SecretKeyBlock) (action : Protocol.AccessAction) : IO String := do
+  let mailbox := Protocol.Concrete.fingerprint me.pub
+  let nonce ← challenge srv (Protocol.Concrete.hexOf mailbox)
+  match Protocol.accessBy me (← OpenPGP.KeyGen.now) { nonce, mailbox, action } with
+  | .ok sm => pure (Protocol.Concrete.hexOf sm.serialize)
+  | .error e => throw (IO.userError s!"cannot sign the mailbox access: {e}")
+
+/-- `POST /v1/mailbox/{fpr}/read`, signed by `me`, the mailbox's key: the messages after id `after`,
+    oldest first. -/
+def fetch (srv : Server) (me : OpenPGP.SecretKeyBlock) (after : Nat := 0) (limit : Nat := 50) : IO Page := do
+  let fpr := Protocol.Concrete.hexOf (Protocol.Concrete.fingerprint me.pub)
+  let acc ← access srv me .read
+  let j ← call srv "POST" s!"/v1/mailbox/{← segment fpr}/read" 200
+    (some (Lean.Json.mkObj [("access", acc), ("after", after), ("limit", limit)]))
   let items : Array Lean.Json ← field j "messages"
   let messages ← items.toList.mapM fun m => do
     pure ({ id := ← field m "id", message := ← field m "message" } : Message)
   return { messages, next := ← field j "next" }
+
+/-- `POST /v1/mailbox/{fpr}/delete`, signed by `me`: delete the messages with id at most `upto`,
+    which the client has saved. How many the server deleted. -/
+def deleteUpto (srv : Server) (me : OpenPGP.SecretKeyBlock) (upto : Nat) : IO Nat := do
+  let fpr := Protocol.Concrete.hexOf (Protocol.Concrete.fingerprint me.pub)
+  let acc ← access srv me (.delete upto)
+  let j ← call srv "POST" s!"/v1/mailbox/{← segment fpr}/delete" 200
+    (some (Lean.Json.mkObj [("access", acc), ("upto", upto)]))
+  field j "deleted"
 
 end LeanChat.Client.Remote

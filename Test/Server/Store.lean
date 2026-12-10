@@ -19,9 +19,9 @@ open LeanChat.Test.Unit.KeyGen (bob contains)
 open LeanChat.Test.Protocol.Attacks (alice)
 open LeanChat.Test.Server.Api (now jsonBody armoredMessage exchange httpPost httpGet)
 
-/-- A state as the events that rebuild it, rendered, and its next id: equal for states the API cannot
-    tell apart. -/
-def snapshot (st : State) : String × Nat := (String.join (st.compacted.map Event.render), st.nextId)
+/-- A state as the events that rebuild it, rendered (with each mailbox's next id, Stage 49): equal for
+    states the API cannot tell apart. -/
+def snapshot (st : State) : String := String.join (st.compacted.map Event.render)
 
 /-- Run requests with `handle`, applying and collecting their events. -/
 def runEvents (st : State) (reqs : List Server.Request) : State × List Event :=
@@ -77,13 +77,25 @@ def storeSuite : Suite := .mk "server-store" do
      | .ok _ => false)
   check "not JSON is refused" (parseLog "hello\n" matches .error _)
   checkEq "blank lines are skipped" ((parseLog ("\n" ++ text ++ "\n")).toOption.map (·.1.length)) (some 5)
-  -- Compaction: a mailbox capped at 2 keeps the newest two; the compacted log rebuilds the same state.
+  -- Compaction: a mailbox holding at most 2 refuses the third post (Stage 49: nothing is dropped);
+  -- the compacted log (users, each mailbox's next id, messages) rebuilds the same state.
   let (capped, _) := runEvents { limits := { maxMailbox := 2 } } [reg "alice" a.pub, reg "bob" b.pub,
     post boxB m1, post boxA m2, post boxB m3, post boxB m1]
-  checkEq "compacted: two users, three messages (one dropped)" capped.compacted.length 5
+  checkEq "compacted: two users, two next ids, three messages (the fourth was refused)" capped.compacted.length 7
   checkEq "the compacted log rebuilds the same state"
     (snapshot (({ limits := { maxMailbox := 2 } } : State).applyAll capped.compacted)) (snapshot capped)
-  checkEq "ids continue after a dropped message" capped.nextId 5
+  checkEq "ids per mailbox" (capped.nextIdOf boxB, capped.nextIdOf boxA) (3, 2)
+  -- A mailbox emptied by a delete keeps its next id through compaction: ids never repeat.
+  let emptied := capped.apply (.deleted boxB "00" 2)
+  checkEq "emptied, then compacted and replayed: the next id is still 3"
+    ((({} : State).applyAll emptied.compacted).nextIdOf boxB, (emptied.mailbox boxB).size) (3, 0)
+  checkEq "challenges and reads are not written to the log; the rest is"
+    ([Event.challenged boxB "00" 1 2, .read "00", .deleted boxB "00" 1, .idsFrom boxB 3].map (·.durable))
+    [false, false, true, true]
+  checkEq "a delete and a next id read back from the log"
+    ((parseLog (String.join ([Event.deleted boxB "ab" 7, .idsFrom boxB 9].map Event.render))).toOption.map
+      fun (es, _) => es.map Event.render)
+    (some ([Event.deleted boxB "ab" 7, .idsFrom boxB 9].map Event.render))
   -- On disk, through the HTTP handler.
   let dir ← IO.FS.createTempDir
   try
@@ -99,17 +111,17 @@ def storeSuite : Suite := .mk "server-store" do
         ← exchange h (httpPost s!"/v1/mailbox/{boxB}" (jsonBody [("message", m3)])))
     check "loading the directory again: what it found" (contains note "2 user(s), 1 message(s)") note
     check "the users are back" (statusOf r1 == 200 && contains r1 boxA) r1
-    check "the mailbox is back" (statusOf r2 == 200 && contains r2 "\"id\":1") r2
+    check "an unsigned read of the mailbox: 401" (statusOf r2 == 401) r2
     check "ids continue where they stopped (the next message is 2)" (statusOf r3 == 201 && contains r3 "\"id\":2") r3
     -- A torn last line: dropped, and the log is rewritten whole.
     appendRaw log "{\"event\":\"message\",\"mailb"
     let note ← withData dir {} fun h => pure h.loadNote
     check "a torn last line: dropped, and said so" (contains note "incomplete last line" && contains note "2 message(s)") note
     check "the log is rewritten without it" ((← IO.FS.readFile log).endsWith "\n")
-    -- A smaller cap: the log shrinks at the next start.
+    -- A smaller cap at the next start: nothing is dropped (the mailbox refuses posts until read).
     let note ← withData dir { maxMailbox := 1 } fun h => pure h.loadNote
-    check "a smaller mailbox cap: the oldest message is dropped" (contains note "1 message(s)") note
-    checkEq "and the log is compacted" (← lineCount log) 3
+    check "a smaller mailbox cap: no message is dropped" (contains note "2 message(s)") note
+    checkEq "and the log is compacted: two users, the next id, two messages" (← lineCount log) 5
     -- A damaged log is refused.
     IO.FS.writeFile log "{\"event\":\"user\",\"name\":\"x\"}\n"
     let r ← (withData dir {} fun _ => pure ()).toBaseIO

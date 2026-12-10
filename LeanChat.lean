@@ -39,6 +39,7 @@ import LeanChat.OpenPGP.KeyCheck
 import LeanChat.OpenPGP.Revocation
 import LeanChat.Protocol.Rotation
 import LeanChat.Protocol.DevSign
+import LeanChat.Protocol.Access
 import LeanChat.Client.State
 import LeanChat.Client.Store
 import LeanChat.Client.Commands
@@ -137,8 +138,11 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
   read into streams); `LeanChat.Client.Commands` — `whoami`, `export-key`,
   `contact`, `seal`, `open`, `skip`, and `keygen` for profiles.
 * `LeanChat.OpenPGP.KeyFile` — keys and fingerprints as files and text (shared by client and server).
+* `LeanChat.Protocol.Access` — mailbox access signatures, with their own tag, over a server challenge
+  (Stage 49, D30).
 * `LeanChat.Server.Api` — the server's API as a pure function, its changes as events (with mailbox and
-  log lemmas); `LeanChat.Server.Store` — the log of events (`--data`), replayed and compacted on start;
+  log lemmas; Stage 49: signed reads and deletes, no eviction, per-mailbox ids, with the proofs of what
+  an honest server adds); `LeanChat.Server.Store` — the log of events (`--data`), replayed and compacted on start;
   `LeanChat.Server.Http` — `lean-chat-server serve` on `Std.Http.Server`.
 * `LeanChat.Net.Url` — server URLs; `LeanChat.Net.HttpClient` — an HTTP/1.1 client on `Std.Http`'s
   H1 machine and `Std.Async.TCP`, with time limits (and the proof that a response body stays within

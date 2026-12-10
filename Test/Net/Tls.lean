@@ -311,7 +311,16 @@ def serverSuite : Suite := .mk "tls-server" do
     for i in [0:40] do
       let m ← armoredMessage a a.pub (100 + i) s!"message {i}"
       discard <| tlsRequest port pin (request "POST" s!"/v1/mailbox/{box}" (jsonBody [("message", m)]))
-    let (r, _) ← tlsRequest port pin (request "GET" s!"/v1/mailbox/{box}?limit=100")
+    -- Stage 49: the read is signed by the mailbox key over a challenge.
+    let (rc, _) ← tlsRequest port pin (request "POST" s!"/v1/mailbox/{box}/challenge")
+    let nonce := ((Lean.Json.parse ((rc.splitOn "\r\n\r\n").getLastD "")).toOption.bind fun j =>
+      (j.getObjValAs? String "nonce").toOption).bind Hex.decode
+    let acc := match nonce.map fun n => Protocol.accessBy a LeanChat.Test.Server.Api.now
+        { nonce := n.toList, mailbox := fingerprint a.pub, action := .read } with
+      | some (.ok sm) => hexOf sm.serialize
+      | _ => ""
+    let (r, _) ← tlsRequest port pin (request "POST" s!"/v1/mailbox/{box}/read"
+      (jsonBody [("access", acc), ("limit", 100)]))
     check "a response of more than 16 KB (several records): whole" (r.startsWith "HTTP/1.1 200" &&
       r.utf8ByteSize > 20000 && contains r "\"next\":40") s!"{r.utf8ByteSize} bytes"
     -- Five clients at once.

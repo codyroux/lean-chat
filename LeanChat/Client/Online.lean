@@ -183,10 +183,12 @@ def reportReleased (me : SecretKeyBlock) (contacts : List Contact) (id : Nat) (r
   return n
 
 /-- Fetch the mailbox of the profile's key `key` (default: its current key) from its cursor, page by
-    page (at most `pageSize` messages each), and receive each message with that key
+    page (at most `pageSize` messages each, each read signed by that key, Stage 49), and receive each
+    message with that key
     (`Client.receiveOne`: checks 1–6, early messages held, held messages released in order, each in
     its stream, D26). What a message changes is saved (inbox, then held messages) before `report` is
-    called; the cursor is saved after each page. At the end, `waiting` says what is still held. The
+    called; the cursor is saved after each page, and then the server is asked to delete the messages
+    up to it. At the end, `waiting` says what is still held. The
     caller holds the profile lock (`receiveNew`, or `chat` for its whole session). -/
 def receiveHeld (p : Profile) (srv : Remote.Server) (report : Fetched → IO Unit) (pageSize : Nat := 50)
     (key : Option SecretKeyBlock := none) : IO InboxResult := do
@@ -200,7 +202,7 @@ def receiveHeld (p : Profile) (srv : Remote.Server) (report : Fetched → IO Uni
     let mut after := (← p.loadServerConfig).cursor url mailbox
     let mut res : InboxResult := {}
     repeat
-      let page ← Remote.fetch srv mailbox after pageSize
+      let page ← Remote.fetch srv me after pageSize
       for m in page.messages do
         match decodeWire m.message with
         | .error e =>
@@ -225,6 +227,10 @@ def receiveHeld (p : Profile) (srv : Remote.Server) (report : Fetched → IO Uni
       if page.next ≤ after then break
       after := page.next
       p.saveServerConfig ((← p.loadServerConfig).setCursor url mailbox after)
+      -- Everything up to the cursor is saved (inbox, held messages) or was rejected: the server may
+      -- delete it (Stage 49), which keeps the mailbox from filling. If that fails, the next
+      -- `inbox` deletes it.
+      try discard (Remote.deleteUpto srv me after) catch _ => pure ()
       if page.messages.length < pageSize then break
     return { res with waiting := heldReport contacts (fingerprint me.pub) st }
 
@@ -241,6 +247,9 @@ inductive Posted where
   /-- The server refused it (HTTP 4xx): retrying cannot help, so it left the outbox. The recipient
       will find it missing, and can skip it. -/
   | dropped (o : Outgoing) (reason : String)
+  /-- The recipient's mailbox is full (HTTP 507, Stage 49): it stays in the outbox, to be posted
+      once the recipient has read their mailbox. -/
+  | kept (o : Outgoing) (reason : String)
 
 /-- Post one outbox message, and take it out of the outbox if the server took it or refused it. A
     failure to reach the server, or a server error (5xx), is thrown and leaves it in the outbox. The
@@ -251,7 +260,8 @@ def postQueued (p : Profile) (srv : Remote.Server) (o : Outgoing) : IO Posted :=
     p.unqueueLocked o
     return .sent o id
   | .refused status reason =>
-    if status < 500 then
+    if status == 507 then return .kept o reason
+    else if status < 500 then
       p.unqueueLocked o
       return .dropped o reason
     else throw (IO.userError reason)
@@ -274,12 +284,16 @@ def sendQueued (p : Profile) (srv : Remote.Server) (me : SecretKeyBlock) (c : Co
   match r with
   | .sent _ id => return id
   | .dropped _ reason => throw (IO.userError s!"not sent: {reason}")
+  | .kept _ reason =>
+    throw (IO.userError s!"not sent yet: {reason}; the message is kept, and will be sent by the next send, inbox or chat")
 
 /-- How the outbox's earlier messages are reported by `send` and `inbox`. -/
 def showPosted : Posted → IO Unit
   | .sent o id => Out.say s!"sent message {o.seq + 1} to '{o.name}', kept from before (message {id} on the server)"
   | .dropped o reason =>
     Out.warn s!"message {o.seq + 1} to '{o.name}' dropped from the outbox: {reason}"
+  | .kept o reason =>
+    Out.warn s!"message {o.seq + 1} to '{o.name}' still in the outbox: {reason}"
 
 namespace Commands
 

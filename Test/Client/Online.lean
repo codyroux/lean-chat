@@ -119,6 +119,13 @@ def onlineSuite : Suite := .mk "online-chat" do
     check "send, the text from standard input" (c == 0) (out ++ err)
     let (c, _, err) ← lc home "alice" Commands.send ["carol", "x"]
     check "send to someone who is not a contact: refused" (c == 1 && contains err "no contact named") err
+    -- What the server holds for bob, read with his key before his inbox empties it (Stage 49).
+    let srv ← match Remote.Server.parse url with
+      | .ok s => pure s
+      | .error e => throw (IO.userError e)
+    let bobKey ← (← Profile.resolve (some home.toString) (some "bob")).loadSecret
+    let held ← Remote.fetch srv bobKey
+    checkEq "bob's mailbox on the server: alice's two messages" held.messages.length 2
     let (c, out, err) ← lc home "bob" Commands.inbox []
     check "inbox (bob): both messages, from alice, in order"
       (c == 0 && contains out "From alice" && contains out "hello Bob" && contains out "from stdin" &&
@@ -128,12 +135,9 @@ def onlineSuite : Suite := .mk "online-chat" do
     check "inbox again: no new messages" (c == 0 && contains out "no new messages") out
     let (c, out, _) ← lc home "alice" Commands.inbox []
     check "alice's inbox: empty" (c == 0 && contains out "no new messages") out
+    checkEq "after bob's inbox, the server deleted what he saved (Stage 49)" (← Remote.fetch srv bobKey).messages.length 0
     -- The server delivers a message again.
-    let srv ← match Remote.Server.parse url with
-      | .ok s => pure s
-      | .error e => throw (IO.userError e)
-    let page ← Remote.fetch srv (hexOf fb)
-    let some first := page.messages.head? | check "bob's mailbox" false
+    let some first := held.messages.head? | check "bob's mailbox" false
     discard <| Remote.post srv (hexOf fb) first.message
     let (c, out, err) ← lc home "bob" Commands.inbox []
     check "a message delivered again: rejected as a replay, not shown"
@@ -143,12 +147,13 @@ def onlineSuite : Suite := .mk "online-chat" do
     let (c, out, err) ← lc home "bob" Commands.inbox []
     check "a message from someone bob has not pinned: rejected, not shown"
       (c == 1 && contains err "not one of your contacts" && !contains out "I am carol") (out ++ err)
-    -- Bob loses his cursor: everything comes again, and nothing is shown twice.
+    -- Bob loses his cursor, and the server delivers everything again: nothing is shown twice.
     let pb ← Profile.resolve (some home.toString) (some "bob")
     pb.saveServerConfig { (← pb.loadServerConfig) with cursors := [] }
+    for m in held.messages do discard <| Remote.post srv (hexOf fb) m.message
     let (c, out, err) ← lc home "bob" Commands.inbox []
-    check "after losing the cursor: every message rejected, none shown again"
-      (c == 1 && !contains out "From alice" && contains err "4 message(s) rejected") (out ++ err)
+    check "after losing the cursor: every message again rejected, none shown again"
+      (c == 1 && !contains out "From alice" && contains err "2 message(s) rejected") (out ++ err)
     let st ← pb.loadState
     checkEq "bob's inbox on disk: the two messages, once each" (st.messages.map (·.env.text)) ["hello Bob", "from stdin"]
     -- Paging: five messages, two per page.
@@ -159,8 +164,8 @@ def onlineSuite : Suite := .mk "online-chat" do
       | _ => pure ()) (pageSize := 2)
     checkEq "paging (2 per page): all five, in order" (← shown.get) ((List.range 5).map (s!"page message {· + 1}"))
     checkEq "paging: delivered and rejected" r { delivered := 5, rejected := 0 }
-    let last := (← Remote.fetch srv (hexOf fb) (after := 0) (limit := 500)).next
-    checkEq "the cursor is at the last message" ((← pb.loadServerConfig).cursor s!"{url}/" (hexOf fb)) last
+    check "the cursor moved past the last message, and the server holds nothing more for bob"
+      ((← pb.loadServerConfig).cursor s!"{url}/" (hexOf fb) > 0 && (← Remote.fetch srv bobKey).messages.isEmpty)
     -- A server that is down.
     let (c, _, err) ← lc home "bob" Commands.inbox ["--server", "http://127.0.0.1:1"]
     check "inbox with the server down: an error" (c == 1 && contains err "cannot connect") err

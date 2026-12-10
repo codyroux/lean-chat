@@ -34,6 +34,7 @@ import Test.Unit.Revocation
 import Test.Client.Rotation
 import Test.Client.Streams
 import Test.Protocol.Signing
+import Test.Server.Access
 
 /-!
 # `lake test` driver
@@ -149,6 +150,7 @@ def allSuites : List Suite := [
   LeanChat.Test.Client.Streams.streamsSuite,
   LeanChat.Test.Client.Streams.onlineSuite,
   LeanChat.Test.Protocol.Signing.suite,
+  LeanChat.Test.Server.Access.suite,
   LeanChat.Test.Unit.Packet.mpiSuite
 ]
 

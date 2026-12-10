@@ -9,7 +9,12 @@ The server (Stage 16).
 
 * `server-api`: the pure `Server.route`: registration (taken names, invalid names, keys that are not
   keys or cannot be used), lookup, posting (fingerprints, messages that are not lean-chat messages, size
-  limit), fetching (order, `after`, `limit`, `next`, separate mailboxes), health, 404 and 405.
+  limit), reading (order, `after`, `limit`, `next`, separate mailboxes), health, 404 and 405. Stage 49
+  (red-team F4): ids per mailbox; reads and deletes signed by the mailbox key over a single-use,
+  expiring challenge for that mailbox (an unsigned `GET`, another key's signature, another action,
+  a nonce never issued, an expired, reused or other mailbox's challenge, a changed byte: refused);
+  at most 8 open challenges; a full mailbox refuses posts (507) and keeps every message; a delete
+  removes up to its `upto`, and ids are not reused.
 * `server-http`: the same handler behind `Std.Http.Server`'s HTTP/1.1 parser, over an in-memory
   connection: status lines, JSON bodies, a body over the limit (413), keep-alive.
 * `server-process`: `lean-chat-server serve --port 0` as a separate process, reached over TCP.
@@ -35,6 +40,23 @@ def runAll (st : State) (reqs : List Server.Request) : State × List Response :=
 def armoredMessage (from_ : SecretKeyBlock) (to : KeyBlock) (n : Nat) (body : String) : IO String := do
   let w ← orThrow "compose" (compose from_ to (idOf n) 0 t0 (← EncryptionRandomness.generate) (text body))
   return Armor.encode { kind := .message, data := Bytes.ofList w }
+
+/-- 16 bytes for a challenge's nonce. -/
+def nonceOf (n : Nat) : List UInt8 := (List.range 16).map fun i => UInt8.ofNat (n + i)
+
+/-- An access signature by `k` for `action` on `mailbox` (default: its own) over `nonce`, in hex. -/
+def accessHex (k : SecretKeyBlock) (nonce : List UInt8) (action : AccessAction)
+    (mailbox : List UInt8 := fingerprint k.pub) : String :=
+  match accessBy k now { nonce, mailbox, action } with
+  | .ok sm => hexOf sm.serialize
+  | .error _ => ""
+
+/-- Read `box`: a challenge (nonce `nonceOf n`), then a read signed by `k`, with `fields`. -/
+def signedRead (st : State) (k : SecretKeyBlock) (box : String) (fields : List (String × Lean.Json)) (n : Nat) :
+    State × Response :=
+  let (st, _) := route now st { method := "POST", target := s!"/v1/mailbox/{box}/challenge", fresh := nonceOf n }
+  route now st { method := "POST", target := s!"/v1/mailbox/{box}/read",
+                 body := jsonBody (("access", Lean.Json.str (accessHex k (nonceOf n) .read)) :: fields) }
 
 def apiSuite : Suite := .mk "server-api" do
   let a ← alice
@@ -65,7 +87,7 @@ def apiSuite : Suite := .mk "server-api" do
     (readKeyBlock (Bytes.ofString k)).toOption.map fingerprint
   checkEq "lookup: the key reads back as Alice's" keyBack (some (fingerprint a.pub))
   checkEq "lookup of an unknown name: 404" (route now st { method := "GET", target := "/v1/users/zed" }).2.status 404
-  -- Mailboxes.
+  -- Mailboxes (Stage 49: ids per mailbox, reads signed by the mailbox key, nothing evicted).
   let boxB := hexOf (fingerprint b.pub)
   let boxA := hexOf (fingerprint a.pub)
   let m1 ← armoredMessage a b.pub 1 "one"
@@ -78,43 +100,109 @@ def apiSuite : Suite := .mk "server-api" do
     post boxB "hello", post (String.ofList (boxB.toList.take 10)) m1, post boxB (Armor.encode { kind := .publicKey, data := Bytes.ofList [1] }),
     post boxB.toUpper m1, post (hexOf (List.replicate 32 7)) m1]
   checkEq "post: ids, and refusals" (rs.map (·.status)) [201, 201, 201, 400, 400, 400, 201, 404]
-  check "post to a key nobody registered: 404" (contains (errOf (rs.getD 7 (failure 0 ""))) "no registered user") 
-  checkEq "post: increasing ids across mailboxes" (rs.take 3 |>.map fun r => (r.body.getObjValAs? Nat "id").toOption)
-    [some 1, some 2, some 3]
+  check "post to a key nobody registered: 404" (contains (errOf (rs.getD 7 (failure 0 ""))) "no registered user")
+  checkEq "post: ids are per mailbox (F4b: they say nothing about other mailboxes)"
+    ((rs.take 3 ++ [rs.getD 6 (failure 0 "")]).map fun r => (r.body.getObjValAs? Nat "id").toOption)
+    [some 1, some 2, some 1, some 3]
   let ids (r : Server.Response) : List Nat :=
     match r.body.getObjValAs? (Array Lean.Json) "messages" with
     | .ok ms => ms.toList.filterMap fun m => (m.getObjValAs? Nat "id").toOption
     | .error _ => []
   let next (r : Server.Response) := (r.body.getObjValAs? Nat "next").toOption
-  let r := (route now st (get s!"/v1/mailbox/{boxB}")).2
-  checkEq "fetch Bob's mailbox: his messages, oldest first (upper-case hex is the same mailbox)" (ids r) [1, 2, 4]
-  checkEq "fetch: next is the last id" (next r) (some 4)
-  let r := (route now st (get s!"/v1/mailbox/{boxB}?after=1&limit=1")).2
-  checkEq "fetch after=1 limit=1" (ids r) [2]
-  checkEq "fetch after=1 limit=1: next" (next r) (some 2)
-  let r := (route now st (get s!"/v1/mailbox/{boxB}?after=4")).2
-  checkEq "fetch after the last: none, next unchanged" ((ids r), next r) ([], some 4)
-  checkEq "fetch Alice's mailbox" (ids (route now st (get s!"/v1/mailbox/{boxA}")).2) [3]
-  checkEq "fetch an empty mailbox" (ids (route now st (get s!"/v1/mailbox/{hexOf (List.replicate 32 7)}")).2) []
-  for (q, what) in [("?limit=0", "limit 0"), ("?limit=100000", "limit too large"), ("?after=x", "after not a number"),
-                    ("?after=1&after", "malformed query")] do
-    checkEq s!"fetch with {what}: 400" (route now st (get s!"/v1/mailbox/{boxB}{q}")).2.status 400
+  let rd (st : State) (k : SecretKeyBlock) (fields : List (String × Lean.Json)) (n : Nat) (box : String := hexOf (fingerprint k.pub)) :=
+    signedRead st k box fields n
+  let r := (rd st b [] 1).2
+  checkEq "read Bob's mailbox, signed by his key: his messages, oldest first" (ids r) [1, 2, 3]
+  checkEq "read: next is the last id" (next r) (some 3)
+  let r := (rd st b [("after", 1), ("limit", 1)] 2).2
+  checkEq "read after=1 limit=1" (ids r, next r) ([2], some 2)
+  let r := (rd st b [("after", 3)] 3).2
+  checkEq "read after the last: none, next unchanged" ((ids r), next r) ([], some 3)
+  checkEq "read Alice's mailbox, signed by hers" (ids (rd st a [] 4).2) [1]
+  for (f, what) in [(("limit", (0 : Lean.Json)), "limit 0"), (("limit", 100000), "limit too large"),
+                    (("after", "x"), "after not a number")] do
+    checkEq s!"read with {what}: 400" (rd st b [f] 5).2.status 400
   -- The message comes back byte for byte (armor normalized) and opens.
-  match (route now st (get s!"/v1/mailbox/{boxB}?limit=1")).2.body.getObjValAs? (Array Lean.Json) "messages" with
+  match (rd st b [("limit", 1)] 6).2.body.getObjValAs? (Array Lean.Json) "messages" with
   | .ok #[m] =>
     let text := (m.getObjValAs? String "message").toOption.getD ""
     check "a fetched message is the posted one" ((Armor.decode text).toOption.map (·.data.toList) == (Armor.decode m1).toOption.map (·.data.toList))
     check "and Bob opens it" (receive b [pin a.pub] t0 (fun _ => 0) ((Armor.decode text).toOption.map (Bytes.toList ·.data) |>.getD []) matches .ok _)
   | _ => check "fetch one" false
+  -- F4b: nobody but the mailbox key reads.
+  let r := (route now st (get s!"/v1/mailbox/{boxB}")).2
+  check "F4b: an unsigned GET of Bob's mailbox: 401, asking to upgrade" (r.status == 401 && contains (errOf r) "upgrade") (errOf r)
+  let (stc, _) := route now st { method := "POST", target := s!"/v1/mailbox/{boxB}/challenge", fresh := nonceOf 20 }
+  let readB (body : String) : Server.Request := { method := "POST", target := s!"/v1/mailbox/{boxB}/read", body }
+  checkEq "a read without an access signature: 400" (route now stc (readB "{}")).2.status 400
+  let r := (route now stc (readB (jsonBody [("access", accessHex a (nonceOf 20) .read (fingerprint b.pub))]))).2
+  check "F4b: Bob's mailbox read with Alice's signature: 401" (r.status == 401) (errOf r)
+  let r := (route now stc (readB (jsonBody [("access", accessHex b (nonceOf 20) (.delete 9))]))).2
+  check "an access signature for a delete, used to read: 401" (r.status == 401 && contains (errOf r) "another action") (errOf r)
+  let r := (route now stc (readB (jsonBody [("access", accessHex b (nonceOf 21) .read)]))).2
+  check "a nonce the server never issued: 401" (r.status == 401 && contains (errOf r) "challenge") (errOf r)
+  let r := (route (now + 301) stc (readB (jsonBody [("access", accessHex b (nonceOf 20) .read)]))).2
+  check "an expired challenge: 401" (r.status == 401 && contains (errOf r) "expired") (errOf r)
+  let good := accessHex b (nonceOf 20) .read
+  let flipped := String.ofList (good.toList.set (good.length - 10) (if good.toList[good.length - 10]! == '0' then '1' else '0'))
+  checkEq "a signature with a changed byte: 401" (route now stc (readB (jsonBody [("access", flipped)]))).2.status 401
+  let (stc', r) := route now stc (readB (jsonBody [("access", good)]))
+  checkEq "the right signature: 200" r.status 200
+  checkEq "the same challenge again: 401 (used once)" (route now stc' (readB (jsonBody [("access", good)]))).2.status 401
+  let (stA, _) := route now st { method := "POST", target := s!"/v1/mailbox/{boxA}/challenge", fresh := nonceOf 22 }
+  checkEq "a challenge issued for Alice's mailbox, used for Bob's: 401"
+    (route now stA (readB (jsonBody [("access", accessHex b (nonceOf 22) .read)]))).2.status 401
+  checkEq "a challenge for a key nobody registered: 404"
+    (route now st { method := "POST", target := s!"/v1/mailbox/{hexOf (List.replicate 32 7)}/challenge", fresh := nonceOf 23 }).2.status 404
+  checkEq "a challenge without fresh randomness: 500"
+    (route now st { method := "POST", target := s!"/v1/mailbox/{boxB}/challenge" }).2.status 500
+  let (stMany, rs) := runAll st ((List.range 9).map fun i =>
+    { method := "POST", target := s!"/v1/mailbox/{boxB}/challenge", fresh := nonceOf (30 + i) })
+  checkEq "at most 8 open challenges per mailbox: the 9th is 429" (rs.map (·.status)) (List.replicate 8 201 ++ [429])
+  checkEq "expired challenges do not count" (route (now + 301) stMany
+    { method := "POST", target := s!"/v1/mailbox/{boxB}/challenge", fresh := nonceOf 50 }).2.status 201
+  -- Access signatures are their own context (`Protocol.Access`).
+  let stmt : AccessAction × Access := (.read, { nonce := nonceOf 70, mailbox := fingerprint b.pub, action := .read })
+  match accessBy b now stmt.2 with
+  | .ok sm =>
+    check "an access signature is not a chat message (check 3)" (checkChatTag sm.sig matches .error _)
+    check "nor a rotation notice" (checkRotationTag sm.sig matches .error _)
+    check "it verifies under the mailbox key, saying what was signed" (verifyAccess b.pub sm == .ok stmt.2)
+    check "not under another key" (verifyAccess a.pub sm matches .error _)
+  | .error e => check "accessBy" false e
+  match b.primary.signMessage now (Access.encode stmt.2) with
+  | .ok sm =>
+    check "a chat-tagged signature over an access statement is not an access signature"
+      (verifyAccess b.pub sm matches .error _)
+  | .error e => check "signMessage" false e
+  checkEq "the access statement reads back" (Access.decode (Access.encode { stmt.2 with action := .delete 77 }))
+    (.ok { stmt.2 with action := .delete 77 })
+  check "a read naming an upto is refused" (Access.decode ((Access.encode stmt.2).dropLast ++ [1]) matches .error _)
   -- Size limit.
   let small : State := { st with limits := { maxMessageBytes := 100 } }
   checkEq "a message over the size limit: 413" (route now small (post boxB m1)).2.status 413
-  -- A full mailbox drops its oldest message.
+  -- F4a: a full mailbox refuses new posts; nothing is evicted.
   let capped : State := { st with limits := { maxMailbox := 3 } }
-  let (capped, rs) := runAll capped [post boxB m1, post boxB m2]
-  checkEq "a mailbox capped at 3: posts still accepted" (rs.map (·.status)) [201, 201]
-  checkEq "a mailbox capped at 3: the newest 3 are kept" (ids (route now capped (get s!"/v1/mailbox/{boxB}")).2) [4, 5, 6]
-  checkEq "other mailboxes are not affected" (ids (route now capped (get s!"/v1/mailbox/{boxA}")).2) [3]
+  let (capped, rs) := runAll capped [post boxB m1, post boxA m2]
+  check "F4a: Bob's full mailbox (3): a new post is refused, 507"
+    (rs.map (·.status) == [507, 201] && contains (errOf (rs.getD 0 (failure 0 ""))) "full") (errOf (rs.getD 0 (failure 0 "")))
+  checkEq "F4a: Bob's messages are all still there" (ids (rd capped b [] 60).2) [1, 2, 3]
+  checkEq "other mailboxes are not affected" (ids (rd capped a [] 61).2) [1, 2]
+  -- Deleting what was read: only by the mailbox key, only up to `upto`; ids are not reused.
+  let del (st : State) (k : SecretKeyBlock) (upto n : Nat) (box : String := boxB) : State × Server.Response :=
+    let (st, _) := route now st { method := "POST", target := s!"/v1/mailbox/{box}/challenge", fresh := nonceOf n }
+    route now st { method := "POST", target := s!"/v1/mailbox/{box}/delete",
+                   body := jsonBody [("access", accessHex k (nonceOf n) (.delete upto) (fingerprint b.pub)), ("upto", upto)] }
+  checkEq "F4a: a delete of Bob's mailbox signed by Alice: 401" (del capped a 3 62).2.status 401
+  let (st2, r) := del capped b 2 63
+  checkEq "Bob deletes up to 2: 200, two deleted" (r.status, (r.body.getObjValAs? Nat "deleted").toOption) (200, some 2)
+  checkEq "what is left: message 3" (ids (rd st2 b [] 64).2) [3]
+  let (st2, rs) := runAll st2 [post boxB m1]
+  checkEq "room again: the next post is 4 (ids never reused)" (rs.map fun r => (r.body.getObjValAs? Nat "id").toOption) [some 4]
+  checkEq "a delete whose signature names another upto: 401"
+    (route now (route now st2 { method := "POST", target := s!"/v1/mailbox/{boxB}/challenge", fresh := nonceOf 65 }).1
+      { method := "POST", target := s!"/v1/mailbox/{boxB}/delete",
+        body := jsonBody [("access", accessHex b (nonceOf 65) (.delete 2)), ("upto", 4)] }).2.status 401
   -- Other endpoints.
   checkEq "health" (route now {} (get "/v1/health")).2.status 200
   checkEq "unknown endpoint: 404" (route now {} (get "/v2/health")).2.status 404

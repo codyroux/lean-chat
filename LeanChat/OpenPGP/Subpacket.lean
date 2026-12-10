@@ -253,6 +253,12 @@ def chatTag : Notation :=
 def rotationTag : Notation :=
   ⟨true, Bytes.toList (Bytes.ofString "rotation@lean-chat"), Bytes.toList (Bytes.ofString "v1")⟩
 
+/-- The lean-chat access tag (Stage 49, D30): notation `access@lean-chat` = `v1`. A signature carrying
+    it lets the key's owner read or empty its mailbox on a server, once; it is a fourth signing
+    context, never a chat message or a rotation notice. -/
+def accessTag : Notation :=
+  ⟨true, Bytes.toList (Bytes.ofString "access@lean-chat"), Bytes.toList (Bytes.ofString "v1")⟩
+
 /-- The notations in an area. Malformed notation data is skipped here; a signature carrying it is
     still rejected if it is critical. -/
 def notations (l : List RawSubpacket) : List Notation :=

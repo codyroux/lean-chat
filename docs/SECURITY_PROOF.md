@@ -276,10 +276,31 @@ register"). It covers:
 - the vendored C libraries;
 - the operating system.
 
+## 4b. What an honest server adds
+
+None of the theorems above needs the server: it is the attacker. Since Stage 49 (red-team F4), an
+*honest* server also keeps other users from taking its place. Proved on the server's pure `handle`
+(`Server.Api`), with no assumption:
+- `read_authorized`, `delete_authorized`, `authorize_ok`: reading a mailbox, or deleting from it,
+  succeeds only with a signature by the mailbox's own key over a challenge the server issued for
+  that mailbox, still open and unexpired, for that action; the challenge then closes
+  (`read_single_use`). Anyone may still post to a mailbox: the server does not learn who writes to
+  whom.
+- `stored_until_deleted` with `handle_deleted`: a message stays in its mailbox until its owner,
+  signing, deletes it. Nothing is evicted: a full mailbox refuses new posts (HTTP 507), and the
+  sender's client keeps the message in its outbox and says why.
+- `read_isolated`, `stored_other`: what a read of a mailbox returns depends only on that mailbox,
+  its key and its challenges; ids are per mailbox, so they reveal nothing of other mailboxes'
+  traffic.
+
+So a third party can no longer drop a user's messages by flooding the mailbox, nor read a mailbox's
+size, timing or ciphertexts. A flood can still fill a mailbox, but the senders are told.
+
 ## 5. What is not claimed
 
 - **Metadata is not hidden from the server.** The server sees who sends to whom, when, and how long
-  each message is. TLS hides this only from onlookers on the network, and no theorem uses TLS.
+  each message is. TLS hides this from onlookers on the network, and an honest server shows it to
+  no one else (§4b); a hostile one sees everything it relays. No theorem uses TLS.
 - **Delivery is not guaranteed.** The attacker controls the network and the server, so it can drop
   or delay messages. A dropped message is noticed once a later one from the same sender arrives
   (the later ones are held, and the user is told which is missing). The latest messages can be

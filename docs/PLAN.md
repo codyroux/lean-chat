@@ -65,7 +65,7 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S46 Safe output | ✅ done | §10.5, red-team F1. All client output through `Client.Out`: no printed line holds a control character, and only messages start like one (proved, for any output); a `trust-report` reference rule keeps the rest of the client from printing. `contact fetch` asks for the fingerprint's last group (D25) |
 | S47 Counters per receiving key | ✅ done | §10.5, red-team F2. The inbox, held messages, skips and archived counters are per stream (sender, our receiving key), as the run counts them; `inbox.jsonl` version 3, version 2 read into streams. Proved: `receiveOne_exec` (one state, any of a profile's keys, any interleaving: a run of `Exec` with `localStateIntegrity` for every key), `release_accounted` (no held message lost unreported, D27), `release_other_key`. The report's reproduction is a test |
 | S48 One way to make a lean-chat signature | ✅ done | §10.5, red-team F3, F7. Only the protocol tags: the chat tag through `Concrete.scheme` (for `compose`) and a guarded `--chat-tag` that refuses envelopes and notices, the rotation tag through `rotateTo` (reference rules); `dev pgp-sign`/`dev seal` sign without a tag; `dev compose`. Chat and rotation signatures must be binary, messages AES-256, ids from `Crypto.Random` (audited). Proved: `devSignTagged_not_received`, `signPlainMessage_no_tags`, `receive_binary_aes256`, `verifyRotation_binary` |
-| S49 Mailbox access | ⏳ planned | §10.5, F4a/b. Signed reads and deletes, no eviction, per-mailbox ids (proved on `handle`) |
+| S49 Mailbox access | ✅ done | §10.5, red-team F4a/b, D30. Reads and deletes signed by the mailbox key over a one-time server challenge (`Protocol.Access`, a fourth tag); posts stay anonymous; a full mailbox refuses posts (507) and the sender's outbox keeps the message; ids per mailbox; `inbox` deletes what it saved. Proved on the server's `handle`: `read_authorized`, `delete_authorized`, `handle_deleted`, `stored_until_deleted`, `read_isolated` |
 | S50 Server resources | ⏳ planned | §10.5, F4c/d. Parsing outside the lock (proved equivalent); limits |
 | S51 Rotation hygiene | ⏳ planned | §10.5, F5, F6. One successor per key (two successors ⇒ leaked, proved); republish; former keys expire; operator rebind |
 | S52 Re-test and close | ⏳ planned | §10.5. Red-team reproductions as regression tests; resolution table; docs |
@@ -2025,6 +2025,35 @@ user after Stage 48 (a full mailbox refuses new posts; old messages are never dr
   - The README's TLS sentence is reworded: a hostile server still sees everything it relays.
 - Tests: the report's F4a and F4b reproductions (no `401`, eviction, global ids) become tests
   that now fail as the attacker would want them not to.
+- *As built:* as planned, with these choices.
+  - **Endpoints.** `POST …/challenge` (201 `{nonce, expires}`), `POST …/read` with
+    `{access, after, limit}` and `POST …/delete` with `{access, upto}`: POSTs with JSON bodies
+    rather than a `GET` with a signature in the query. `access` is the hex of the access signature.
+    A `GET` of a mailbox is answered 401, asking to upgrade. The nonce comes from 16 random bytes
+    `Server.Http` draws for each request (`Request.fresh`), so `handle` stays pure. A challenge is
+    valid 300 s; at most 8 are open per mailbox (429 beyond; expired ones are forgotten).
+  - **The access statement** is `"LCa1" ‖ nonce ‖ mailbox ‖ action ‖ upto` (61 bytes), signed with
+    the access tag `access@lean-chat=v1` (binary, and neither of the other tags). The access check
+    (`authorize`) verifies it under the key registered with the mailbox's fingerprint, then checks
+    the mailbox, the action (a delete's `upto` included), and that the challenge is open, for that
+    mailbox, unexpired. Access signatures carry neither lean-chat tag (`signAccess_no_tags`), so
+    `signatureDomain` needs no change: for the model they are signatures outside chat.
+  - **The log** keeps deletes, and (from compaction) each mailbox's next id (`idsFrom`), so ids
+    never repeat, even for an emptied mailbox. Challenges and reads are not written
+    (`Event.durable`): a restart closes open challenges.
+  - **The client** signs each page's read (a challenge per page) and, after saving a page's cursor,
+    asks the server to delete up to it; if that fails, the next `inbox` does. A 507 is a new outbox
+    outcome, `Posted.kept`: the message stays and the flush goes on, so `inbox` keeps working while a
+    contact's mailbox is full.
+  - **Proved** on the pure server (no assumption): `authorize_ok`, `authorize_error_status`,
+    `read_authorized`, `delete_authorized`, `handle_deleted` (every event `handle` makes that removes
+    messages is an authorized delete), `read_single_use`, `stored_until_deleted`, `stored_other`,
+    `read_isolated`, and `fetch_store` restated. `keepLast` is gone.
+  - **The evil test server** answers challenges and deletes itself and serves reads unchecked (a
+    hostile server keeps everything); access control is tested against the real server.
+  - Suites: `mailbox-access` (14 checks, the report's reproductions end to end); `server-api` 56
+    checks (was 38); `server-store`, `online-chat`, `http-client`, `e2e`, `tls-server` updated.
+
 
 **S50 · Server resources** (F4c, F4d)
 - `handle` splits into `prepare` (stateless: parsing, armor, `checkKey`, signature checks) and

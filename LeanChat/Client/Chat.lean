@@ -150,6 +150,7 @@ def chatSession (p : Profile) (srv : Remote.Server) (peer : String) (io : ChatIO
     let posted : Posted → IO Unit
       | .sent o _ => say [s!"(message {o.seq + 1} to {o.name}, kept from before, sent)"]
       | .dropped o reason => warn s!"! message {o.seq + 1} to {o.name} dropped from the outbox: {reason}"
+      | .kept o reason => warn s!"! message {o.seq + 1} to {o.name} still in the outbox: {reason}"
     let stateLock ← Std.Mutex.new ()
     try flushOutbox p srv posted
     catch e => warn s!"! messages kept from before not sent yet: {e}"

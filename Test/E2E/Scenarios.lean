@@ -142,7 +142,7 @@ def honestSuite : Suite := .mk "e2e" do
     srvRef.set (some srv)
     let url := srv.url
     setup home url ["alice", "bob", "carol"]
-    let fb ← fprOf home "bob"
+    let _fb ← fprOf home "bob"
     let fc ← fprOf home "carol"
     -- The happy path.
     expect "alice sends to bob" (← run home "alice" ["send", "bob", "hello bob, from alice"]) (has := "sent to 'bob'")
@@ -157,12 +157,13 @@ def honestSuite : Suite := .mk "e2e" do
     expect "bob's inbox again: nothing new" (← run home "bob" ["inbox"]) (has := "no new messages")
     -- Forwarding: bob encrypts alice's signed message to him again, to carol.
     expect "alice sends bob a message for him only" (← run home "alice" ["send", "bob", "for bob only"])
-    expect "bob reads it" (← run home "bob" ["inbox"]) (has := "for bob only")
     let rs ← serverOf url
     let bobKey ← (← profile home "bob").loadSecret
     let carolPub := (← (← profile home "carol").loadSecret).pub
-    let some last := (← Remote.fetch rs (hexOf fb) 0 500).messages.getLast?
+    -- Bob's client deletes what it has read (Stage 49): take the message before.
+    let some last := (← Remote.fetch rs bobKey 0 500).messages.getLast?
       | check "bob's mailbox has the message" false
+    expect "bob reads it" (← run home "bob" ["inbox"]) (has := "for bob only")
     let w ← IO.ofExcept ((decodeWire last.message).mapError IO.userError)
     let signed ← orThrow "bob opens alice's message" (unsealBytes bobKey w)
     let fwd ← orThrow "bob encrypts it to carol" (sealSigned carolPub (← EncryptionRandomness.generate) signed)

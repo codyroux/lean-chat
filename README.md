@@ -18,7 +18,9 @@ rotate, your contacts' messages to your old and new keys are numbered and checke
 lost or taken for a replay, and a held message that fails in its turn is reported (proved: the
 client with all its keys is a run of the model). And stage 48: only the protocol makes lean-chat
 signatures (`dev pgp-sign` and `dev seal` no longer tag what they sign, unless asked, and never an
-envelope), chat and rotation signatures must be binary, and messages must use AES-256.
+envelope), chat and rotation signatures must be binary, and messages must use AES-256. And stage
+49: only a mailbox's owner can read or empty it, and a full mailbox refuses new messages instead of
+dropping old ones (proved on the server's code).
 
 - **OpenPGP in Lean.** Keys, signatures, encryption and the strict lean-chat message format,
   interoperating with gpg in every direction. C is used only for the primitives (Monocypher, BearSSL),
@@ -95,8 +97,9 @@ lake exe lean-chat-server serve --port 8443 --tls-cert ./dev-tls/cert.pem --tls-
 lake exe lean-chat register alice --server https://127.0.0.1:8443 --server-pin 'sha256//…' -p alice
 ```
 
-TLS hides who talks to whom from onlookers on the network; the end-to-end guarantees do not depend
-on it.
+TLS hides who talks to whom from onlookers on the network. The server itself sees everything it
+relays; an honest one lets only a mailbox's owner read it (each read is signed by the owner's key),
+and never drops a message to make room. The end-to-end guarantees depend on neither.
 
 `curl` and the client's HTTP tools (`lean-chat dev http-get`) also talk to the server; see
 [docs/TESTING.md](docs/TESTING.md).

@@ -18,6 +18,10 @@ cannot. Every other request goes to the real handler. It lives under `Test/`, so
 * `inject`: put a message in a mailbox with no check at all, not even that it is an armored message.
 * `refuse text`: refuse every request (500) with `text` as its error, whatever it holds (Stage 46:
   line breaks, a fake message heading, escape sequences).
+
+In every mode, the evil server answers a mailbox delete (Stage 49) as done and keeps the messages,
+issues challenges it never checks, and serves reads without looking at the access signature: a
+hostile server keeps and shows whatever it likes. Access control is tested against the real server.
 -/
 
 namespace LeanChat.Test.E2E.Evil
@@ -53,11 +57,12 @@ def page (msgs : List Stored) (next : Nat) : Server.Response :=
     ("messages", Lean.Json.arr (msgs.map fun m => Lean.Json.mkObj [("id", m.id), ("message", m.message)]).toArray),
     ("next", next)])
 
-/-- What the evil server answers to a mailbox read. -/
-def evilFetch (mode : Mode) (st : State) (box : String) (params : List (String × String)) : Server.Response :=
-  let after := ((params.lookup "after").bind String.toNat?).getD 0
-  let limit := ((params.lookup "limit").bind String.toNat?).getD st.limits.defaultPage
-  let all := (st.mailboxes.getD box #[]).toList
+/-- What the evil server answers to a mailbox read (Stage 49: a signed `POST …/read`; the evil
+    server does not check the signature, it serves whatever it likes). -/
+def evilFetch (mode : Mode) (st : State) (box : String) (body : String) : Server.Response :=
+  let after := (natField body "after" 0).getD 0
+  let limit := (natField body "limit" st.limits.defaultPage).getD st.limits.defaultPage
+  let all := (st.mailbox box).toList
   let honest := (all.filter (·.id > after)).take limit
   let nextOf (ms : List Stored) := (ms.getLast?.map (·.id)).getD after
   match mode with
@@ -78,21 +83,32 @@ instance : Std.Http.Server.Handler EvilServer where
   onRequest e req := do
     let method := toString req.line.method
     let target := toString req.line.uri
-    let r ← match ← e.mode.get, method, splitTarget target with
-      | .refuse text, _, _ => pure (failure 500 text)
-      | _, "GET", some (["v1", "mailbox", f], params) =>
-        match mailboxKey f with
-        | some box =>
-          let st ← e.inner.state.atomically get
-          pure (evilFetch (← e.mode.get) st box params)
-        | none => pure (failure 400 "not a mailbox")
-      | _, _, _ => pure (← e.inner.respond method target req.body).2
+    let r ← match ← e.mode.get with
+      | .refuse text => pure (failure 500 text)
+      | mode =>
+        match ← e.inner.readBody req.body with
+        | .error r => pure r
+        | .ok text =>
+          match method, splitTarget target with
+          -- A hostile server need not delete: it says it did, and keeps everything (Stage 49).
+          | "POST", some (["v1", "mailbox", _, "delete"], _) => pure (ok (Lean.Json.mkObj [("deleted", 0)]))
+          -- Nor check access: any nonce will do, and reads are served without a look at the signature.
+          | "POST", some (["v1", "mailbox", _, "challenge"], _) =>
+            pure (created (Lean.Json.mkObj [("nonce", Protocol.Concrete.hexOf (← Crypto.Random.bytes 16).toList),
+                                            ("expires", 0)]))
+          | "POST", some (["v1", "mailbox", f, "read"], _) =>
+            match mailboxKey f with
+            | some box =>
+              let st ← e.inner.state.atomically get
+              pure (evilFetch mode st box text)
+            | none => pure (failure 400 "not a mailbox")
+          | _, _ => e.inner.respondText method target text
     Response.new |>.status (statusOf r.status) |>.json r.body.compress
   onFailure _ _ := pure ()
 
 /-- Put `message` in `box` as the next message, unchecked. -/
 def EvilServer.inject (e : EvilServer) (box message : String) : IO Unit :=
-  e.inner.state.atomically (modify fun st => st.apply (.stored box ⟨st.nextId, message⟩))
+  e.inner.state.atomically (modify fun st => st.apply (.stored box ⟨st.nextIdOf box, message⟩))
 
 /-- The messages of `box`. -/
 def EvilServer.mailbox (e : EvilServer) (box : String) : IO (List Stored) := do
