@@ -105,7 +105,7 @@ theorem sent_numbered (h : Run rcv bad evs) (A B : Agent) :
     · obtain ⟨rfl, rfl⟩ := hab
       simp [ih, List.range_succ, hq]
     · simp [hab, ih]
-  | fake _ _ ih | gen _ _ _ ih | recv _ _ _ _ ih | oracle _ _ _ ih | rotate _ _ ih | adopt _ _ _ ih | skip _ _ _ ih =>
+  | fake _ _ ih | gen _ _ _ ih | recv _ _ _ _ ih | oracle _ _ _ ih | rotate _ _ _ ih | adopt _ _ _ ih | skip _ _ _ ih =>
     rw [sentSeq_cons]; simpa [sentBy] using ih
 
 /-! ## Delivering -/
@@ -133,7 +133,7 @@ theorem delivered_increasing (h : Trace bad evs) (B A : Agent) :
     · simpa [hb] using ih
   | send _ _ _ _ _ _ _ ih =>
     rw [deliveredSeq_cons, deliveredSeq_cons]; simpa [deliveredFrom] using ih
-  | fake _ _ ih | gen _ _ _ ih | oracle _ _ _ ih | rotate _ _ ih | adopt _ _ _ ih | skip _ _ _ ih =>
+  | fake _ _ ih | gen _ _ _ ih | oracle _ _ _ ih | rotate _ _ _ ih | adopt _ _ _ ih | skip _ _ _ ih =>
     rw [deliveredSeq_cons]; simpa [deliveredFrom] using ih
 
 /-- From an honest sender, each delivered message is one it sent to that recipient, as it is. -/
@@ -178,7 +178,7 @@ theorem delivered_numbered (h : Trace bad evs) {B A : Agent} (hs : ∀ j, Event.
   | send _ _ _ _ _ _ _ ih =>
     rw [deliveredSeq_cons, deliveredSeq_cons]
     simpa [deliveredFrom] using ih (fun j hj => hs j (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ hj)))
-  | fake _ _ ih | gen _ _ _ ih | oracle _ _ _ ih | rotate _ _ ih | adopt _ _ _ ih =>
+  | fake _ _ ih | gen _ _ _ ih | oracle _ _ _ ih | rotate _ _ _ ih | adopt _ _ _ ih =>
     rw [deliveredSeq_cons]
     simpa [deliveredFrom] using ih (fun j hj => hs j (List.mem_cons_of_mem _ hj))
   | @skip evs B' A' j _ _ _ ih =>
@@ -261,7 +261,7 @@ theorem delivered_or_skipped (h : Trace bad evs) {B A : Agent} {i : Nat} (hi : i
   | @send evs A' B' n q time k t X _ _ _ _ _ _ _ ih =>
     simp only [nextIn_cons, nextStep] at hi
     exact lift _ _ (lift _ _ (ih hi))
-  | fake _ _ ih | gen _ _ _ ih | oracle _ _ _ ih | rotate _ _ ih | adopt _ _ _ ih =>
+  | fake _ _ ih | gen _ _ _ ih | oracle _ _ _ ih | rotate _ _ _ ih | adopt _ _ _ ih =>
     simp only [nextIn_cons, nextStep] at hi
     exact lift _ _ (ih hi)
 

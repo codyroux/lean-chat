@@ -13,6 +13,7 @@ the state is always the replay of the log).
 {"event":"message","mailbox":"<64 hex>","id":7,"message":"-----BEGIN PGP MESSAGE-----…"}
 {"event":"rotation","name":"alice","notice":"…","fingerprint":"<64 hex>","publicKey":"…"}
 {"event":"revocation","fingerprint":"<64 hex>","revocation":"-----BEGIN PGP PUBLIC KEY BLOCK-----…"}
+{"event":"rebind","name":"alice","fingerprint":"<64 hex>","publicKey":"…"}
 {"event":"deleted","mailbox":"<64 hex>","nonce":"<32 hex>","upto":7}
 {"event":"ids","mailbox":"<64 hex>","next":8}
 ```
@@ -47,6 +48,8 @@ def Event.toJson : Event → Lean.Json
       ("fingerprint", hexOf u.fingerprint), ("publicKey", u.publicKey)]
   | .revoked fpr revocation => Lean.Json.mkObj [("event", "revocation"), ("fingerprint", fpr),
       ("revocation", revocation)]
+  | .rebound u => Lean.Json.mkObj [("event", "rebind"), ("name", u.name),
+      ("fingerprint", hexOf u.fingerprint), ("publicKey", u.publicKey)]
   | .challenged box nonce now expires => Lean.Json.mkObj [("event", "challenge"), ("mailbox", box),
       ("nonce", nonce), ("now", now), ("expires", expires)]
   | .read nonce => Lean.Json.mkObj [("event", "read"), ("nonce", nonce)]
@@ -71,6 +74,11 @@ def Event.fromJson? (j : Lean.Json) : Except String Event := do
       | throw "the fingerprint is not 64 hex digits"
     return .rotated name (← j.getObjValAs? String "notice")
       { name, fingerprint := fpr, publicKey := ← j.getObjValAs? String "publicKey" }
+  | "rebind" =>
+    let name ← j.getObjValAs? String "name"
+    let some fpr := parseFingerprint (← j.getObjValAs? String "fingerprint")
+      | throw "the fingerprint is not 64 hex digits"
+    return .rebound { name, fingerprint := fpr, publicKey := ← j.getObjValAs? String "publicKey" }
   | "revocation" =>
     let some f := mailboxKey (← j.getObjValAs? String "fingerprint")
       | throw "the fingerprint is not 64 hex digits"

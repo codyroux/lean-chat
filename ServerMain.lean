@@ -15,7 +15,9 @@ def serverSpec : Cli.Spec where
   summary := "untrusted key directory and mailbox relay for lean-chat"
   commands := [
     { name := "serve", summary := "run the HTTP server (key directory and mailboxes)", stage := 16,
-      handler := some Server.serveCmd }
+      handler := some Server.serveCmd },
+    { name := "rebind", summary := "bind a name to a new key, after a revocation (operator; server stopped)",
+      stage := 51, handler := some Server.rebindCmd }
   ]
 
 def main (args : List String) : IO UInt32 :=

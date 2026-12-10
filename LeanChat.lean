@@ -126,7 +126,8 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
 * `LeanChat.Protocol.DevSign` — the developer tools' `--chat-tag`, refused for envelopes and notices,
   with the proof that no client accepts a message holding such a signature (Stage 48, §10.5).
 * `LeanChat.Client.Contacts` — contacts with their former keys; revocations and rotation notices
-  applied to them, and the update files that carry them (Stage 42).
+  applied to them, and the update files that carry them (Stage 42); a second successor named by a
+  former key suspends the contact (`applyRotation_conflict`, Stage 51).
 * `LeanChat.Client.State` — the profile's state (inbox of messages and skips, held messages, sent
   counters, outbox, archived counters), counted per stream (sender, our receiving key; Stage 47),
   `accept`, holding early messages and releasing them in order, reporting those that fail (D27),
@@ -143,12 +144,13 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
 * `LeanChat.Server.Api` — the server's API as a pure function, its changes as events (with mailbox and
   log lemmas; Stage 49: signed reads and deletes, no eviction, per-mailbox ids, with the proofs of what
   an honest server adds; Stage 50: `prepare` without the state and `commit` with it, `commit_prepare`,
-  byte and registration limits); `LeanChat.Server.Store` — the log of events (`--data`), replayed and compacted on start;
-  `LeanChat.Server.Http` — `lean-chat-server serve` on `Std.Http.Server`.
+  byte and registration limits; Stage 51: `rebind`, the operator's); `LeanChat.Server.Store` — the log of events (`--data`), replayed and compacted on start;
+  `LeanChat.Server.Http` — `lean-chat-server serve` on `Std.Http.Server`, and `rebind`.
 * `LeanChat.Net.Url` — server URLs; `LeanChat.Net.HttpClient` — an HTTP/1.1 client on `Std.Http`'s
   H1 machine and `Std.Async.TCP`, with time limits (and the proof that a response body stays within
   its limit); `LeanChat.Client.Remote` — typed calls to the server's API; `LeanChat.Client.Online` — the
-  online commands: `register`, `contact fetch` (the key-binding step), `send`, `inbox`.
+  online commands: `register`, `contact fetch` (the key-binding step), `send`, `inbox`, `revoke`,
+  `rotate` (with `--republish`, and former keys' expiry, Stage 51).
 * `LeanChat.Client.Display` — message text made safe to print (with the proof that it holds no
   control character), and single lines: `clean`, `quote` and `guard` (Stage 46);
   `LeanChat.Client.Out` — everything the client prints, as events, with the proofs that no printed
@@ -177,7 +179,8 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
   `LeanChat.Model.Ordering` — `delivered_prefix`, `delivered_except_skips`: what a client delivers
   from an honest sender is what it sent, in order, without gaps except those skipped (Stage 33);
   `LeanChat.Model.Rotation` — `rotation_authentic`: a rotation an honest client adopted from an
-  honest key was made by it (Stage 43).
+  honest key was made by it (Stage 43); `two_successors_leaked`: a key that names two successors is
+  the attacker's (Stage 51).
 * `LeanChat.Security.Execution` — deployments and runs of the concrete code on bytes (no assumption),
   with pins that change as clients adopt rotations and unpin keys (`pinsOf`, Stage 44), and keys'
   owners (Stage 45);

@@ -131,7 +131,7 @@ theorem Exec.count_sent_le_one {evs : List CEvent} (h : Exec w evs) (A B : Fpr) 
           omega
       omega
     · simp only [he, ↓reduceIte]; simpa using ih
-  | net _ ih | recv _ _ _ _ _ ih | outside _ _ _ _ _ ih | rotate _ _ _ _ _ _ _ ih | adopt _ _ _ _ _ _ ih | unpin _ _ ih | skip _ _ _ ih =>
+  | net _ ih | recv _ _ _ _ _ ih | outside _ _ _ _ _ ih | rotate _ _ _ _ _ _ _ _ ih | adopt _ _ _ _ _ _ ih | unpin _ _ ih | skip _ _ _ ih =>
     simpa [List.count_cons] using ih
 
 /-- **The send at a position**: an honest user composed its bytes, which are the next event, with
@@ -153,7 +153,7 @@ theorem Exec.send_at (kb : Environment.keyBinding w) {evs : List CEvent} (h : Ex
         obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ := he
         exact ⟨skA, pkB, rnd, x, hA, hsk, Exec.pins_genuine kb hx (mem_of_lookup hpk), by simp, hc⟩
     · cases he
-  | rotate _ _ _ _ _ _ _ ih =>
+  | rotate _ _ _ _ _ _ _ _ ih =>
     rcases getElem?_reverse_cons hj with ⟨_, hj'⟩ | ⟨_, he⟩
     · rcases getElem?_reverse_cons hj' with ⟨_, hj''⟩ | ⟨_, he⟩
       · obtain ⟨skA, pkB, rnd, x, h1, h2, h3, h4, h5⟩ := ih hj''

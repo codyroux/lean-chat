@@ -18,6 +18,7 @@ step:
   the run's counters by `nextIn_abstract`); the attacker can build it (`ReadDerivable`);
 * `outside`: `Run.oracle` on a public datum;
 * `skip`: `Run.skip`, with the run's counter.
+* `rotate`: `Run.rotate`; the key names one successor in the abstraction too (`says_rotSig_abstract`).
 
 The observations are `obs_abstract`. Neither the primitive contracts nor any assumption about keys
 is needed here: honest receiving simulates whatever the bytes (`receive_read`), and an honest send's
@@ -79,6 +80,29 @@ theorem not_badAgents (ls : Environment.localSecrecy w) {f : Fpr} (hf : w.honest
     agentOf f ∉ badAgents w :=
   fun hb => ls f hf ((mem_badAgents w f).mp hb)
 
+/-- The abstraction says a rotation notice of an honest key only for the run's `rotated` steps. -/
+theorem says_rotSig_abstract {A : Fpr} {X : Model.Agent} :
+    ∀ {evs : List CEvent}, Model.Event.says (agentOf A) .spy (Model.rotSig (agentOf A) X) ∈ abstract evs →
+      ∃ A', CEvent.rotated A A' ∈ evs ∧ X = agentOf A'
+  | [], h => by cases h
+  | ev :: evs, h => by
+    rw [abstract_cons] at h
+    rcases List.mem_append.mp h with h | h
+    · cases ev with
+      | rotated a a' =>
+        simp only [stepEvents, List.mem_singleton, Model.Event.says.injEq, Model.rotSig,
+          Model.Msg.sign.injEq, Model.Msg.mpair.injEq, Model.Msg.agent.injEq, true_and] at h
+        obtain ⟨ha, -, -, rfl⟩ := h
+        have : A = a := by rw [← fprOf_agentOf A, ← fprOf_agentOf a, ha]
+        subst this
+        exact ⟨a', List.mem_cons_self .., rfl⟩
+      | outside => simp [stepEvents, oracleSig, Model.rotSig] at h
+      | sent => simp [stepEvents, agentOf] at h
+      | delivered => simp [stepEvents, gens] at h
+      | _ => simp [stepEvents] at h
+    · obtain ⟨A', hr, hx⟩ := says_rotSig_abstract h
+      exact ⟨A', List.mem_cons_of_mem _ hr, hx⟩
+
 /-- **The abstraction of a run is a trace**, given `ReadDerivable` for the messages it accepts. -/
 theorem trace_abstract (hrd : DolevYao.ReadDerivable w) (hrr : DolevYao.RotationDerivable w) (kb : Environment.keyBinding w)
     (ls : Environment.localSecrecy w) {evs : List CEvent} (h : Exec w evs)
@@ -110,9 +134,12 @@ theorem trace_abstract (hrd : DolevYao.ReadDerivable w) (hrr : DolevYao.Rotation
     rw [abstract_skipped]
     exact .skip (ih (signatureDomain_tail sd)) (not_badAgents ls hB)
       (by rw [nextIn_abstract]; exact hlt)
-  | rotate _ hA _ _ _ _ _ ih =>
+  | rotate _ hA _ _ _ _ _ hone ih =>
     rw [abstract_rotate]
     exact .rotate (ih (signatureDomain_tail (signatureDomain_tail sd))) (not_badAgents ls hA)
+      fun X hX => by
+        obtain ⟨A'', hr, rfl⟩ := says_rotSig_abstract hX
+        rw [hone A'' hr]
   | @adopt evs B A A' kA skA' m r hx hB hpin hsk' hne hv ih =>
     have sd' := signatureDomain_tail sd
     rw [abstract_adopted]

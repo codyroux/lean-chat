@@ -76,6 +76,14 @@ theorem rotation_authentic (h : Trace bad evs) {B A A' : Agent} (hA : A ∉ bad)
     (hd : Event.adopted B A A' ∈ evs) : Event.says A .spy (rotSig A A') ∈ evs :=
   Model.rotation_authentic h hA hd
 
+/-- **Two successors mean a leaked key** (symbolic, Stage 51): notices by `A` naming two different
+    keys that the attacker can show mean `A` is bad. -/
+theorem two_successors_leaked (h : Trace bad evs) {A A₁ A₂ : Agent}
+    (h1 : rotSig A A₁ ∈ synth (analz (spies bad evs))) (h2 : rotSig A A₂ ∈ synth (analz (spies bad evs)))
+    (hne : A₁ ≠ A₂) : A ∈ bad :=
+  Model.two_successors_leaked h h1 h2 hne
+
+
 /-- **No replay** (symbolic). -/
 theorem no_replay (h : Trace bad evs) {B A : Agent} {n q time t now : Nat} :
     (evs.filter (· = Event.delivered B A n q time t now)).length ≤ 1 :=
@@ -134,7 +142,7 @@ theorem Exec.sent_honest (h : Exec w evs) {A B : Fpr} {n : List UInt8} {q time :
     rcases hs with ⟨rfl, -⟩ | hs
     · exact hA
     · exact ih hs
-  | net _ ih | recv _ _ _ _ _ ih | outside _ _ _ _ _ ih | rotate _ _ _ _ _ _ _ ih | adopt _ _ _ _ _ _ ih | unpin _ _ ih | skip _ _ _ ih =>
+  | net _ ih | recv _ _ _ _ _ ih | outside _ _ _ _ _ ih | rotate _ _ _ _ _ _ _ _ ih | adopt _ _ _ _ _ _ ih | unpin _ _ ih | skip _ _ _ ih =>
     simp only [List.mem_cons, reduceCtorEq, false_or] at hs
     exact ih hs
 
@@ -243,7 +251,7 @@ theorem Exec.delivered_seq_lt (h : Exec w evs) {B A : Fpr} {n : List UInt8} {q t
   | send _ _ _ _ _ _ ih =>
     simp only [List.mem_cons, reduceCtorEq, false_or] at hd
     simpa [nextOf, CEvent.nextStep] using ih hd
-  | net _ ih | outside _ _ _ _ _ ih | rotate _ _ _ _ _ _ _ ih | adopt _ _ _ _ _ _ ih | unpin _ _ ih =>
+  | net _ ih | outside _ _ _ _ _ ih | rotate _ _ _ _ _ _ _ _ ih | adopt _ _ _ _ _ _ ih | unpin _ _ ih =>
     simp only [List.mem_cons, reduceCtorEq, false_or] at hd
     simpa [nextOf, CEvent.nextStep] using ih hd
 
@@ -273,7 +281,7 @@ theorem deliveries_le_one (h : Exec w evs) (B A : Fpr) (q : Nat) :
         | _ => simp [CEvent.isDeliveryOf] at hev
       simp [h0, CEvent.isDeliveryOf]
     · simpa [hp] using ih
-  | send _ _ _ _ _ _ ih | net _ ih | outside _ _ _ _ _ ih | rotate _ _ _ _ _ _ _ ih | adopt _ _ _ _ _ _ ih | unpin _ _ ih | skip _ _ _ ih =>
+  | send _ _ _ _ _ _ ih | net _ ih | outside _ _ _ _ _ ih | rotate _ _ _ _ _ _ _ _ ih | adopt _ _ _ _ _ _ ih | unpin _ _ ih | skip _ _ _ ih =>
     simpa [List.countP_cons, CEvent.isDeliveryOf] using ih
 
 /-- **No replay** (concrete): no delivery event occurs twice. -/
@@ -300,7 +308,7 @@ theorem Exec.delivered_fresh (h : Exec w evs) {B A : Fpr} {n : List UInt8} {q ti
     · exact ih hd
   | send _ _ _ _ _ _ ih =>
     simp only [List.mem_cons, reduceCtorEq, false_or] at hd; exact ih hd
-  | net _ ih | outside _ _ _ _ _ ih | rotate _ _ _ _ _ _ _ ih | adopt _ _ _ _ _ _ ih | unpin _ _ ih | skip _ _ _ ih =>
+  | net _ ih | outside _ _ _ _ _ ih | rotate _ _ _ _ _ _ _ _ ih | adopt _ _ _ _ _ _ ih | unpin _ _ ih | skip _ _ _ ih =>
     simp only [List.mem_cons, reduceCtorEq, false_or] at hd; exact ih hd
 
 /-- **Timely authenticity** (concrete): a message an honest user's client delivers as from honest
@@ -381,7 +389,7 @@ theorem Exec.sent_numbered (h : Exec w evs) (A B : Fpr) :
     · obtain ⟨rfl, rfl⟩ := hab
       simp [ih, List.range_succ, hq, sentCount]
     · simp [hab, ih]
-  | rotate _ _ _ _ _ _ _ ih =>
+  | rotate _ _ _ _ _ _ _ _ ih =>
     rw [sentSeq_cons, sentSeq_cons]; simpa [CEvent.sentBy] using ih
   | net _ ih | recv _ _ _ _ _ ih | outside _ _ _ _ _ ih | adopt _ _ _ _ _ _ ih | unpin _ _ ih | skip _ _ _ ih =>
     rw [sentSeq_cons]; simpa [CEvent.sentBy] using ih
@@ -409,7 +417,7 @@ theorem Exec.delivered_increasing (h : Exec w evs) (B A : Fpr) :
     · simpa [hb] using ih
   | send _ _ _ _ _ _ ih =>
     rw [deliveredSeq_cons, deliveredSeq_cons]; simpa [CEvent.deliveredFrom] using ih
-  | rotate _ _ _ _ _ _ _ ih =>
+  | rotate _ _ _ _ _ _ _ _ ih =>
     rw [deliveredSeq_cons, deliveredSeq_cons]; simpa [CEvent.deliveredFrom] using ih
   | net _ ih | outside _ _ _ _ _ ih | adopt _ _ _ _ _ _ ih | unpin _ _ ih | skip _ _ _ ih =>
     rw [deliveredSeq_cons]; simpa [CEvent.deliveredFrom] using ih
@@ -451,7 +459,7 @@ theorem Exec.delivered_numbered (h : Exec w evs) {B A : Fpr} (hs : ∀ j, CEvent
     rw [deliveredSeq_cons, deliveredSeq_cons]
     simpa [CEvent.deliveredFrom] using
       ih (fun j hj => hs j (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ hj)))
-  | rotate _ _ _ _ _ _ _ ih =>
+  | rotate _ _ _ _ _ _ _ _ ih =>
     rw [deliveredSeq_cons, deliveredSeq_cons]
     simpa [CEvent.deliveredFrom] using
       ih (fun j hj => hs j (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ hj)))
@@ -513,7 +521,7 @@ theorem Exec.delivered_or_skipped (h : Exec w evs) {B A : Fpr} {i : Nat} (hi : i
   | send _ _ _ _ _ _ ih =>
     simp only [nextOf_cons, CEvent.nextStep] at hi
     exact lift _ _ (lift _ _ (ih hi))
-  | rotate _ _ _ _ _ _ _ ih =>
+  | rotate _ _ _ _ _ _ _ _ ih =>
     simp only [nextOf_cons, CEvent.nextStep] at hi
     exact lift _ _ (lift _ _ (ih hi))
   | net _ ih | outside _ _ _ _ _ ih | adopt _ _ _ _ _ _ ih | unpin _ _ ih =>
@@ -554,7 +562,7 @@ theorem Exec.pins_genuine (kb : Environment.keyBinding w) (h : Exec w evs) {b f 
     · exact ih (List.mem_filter.mp hm).1
     · exact ih hm
   | net _ ih | send _ _ _ _ _ _ ih | recv _ _ _ _ _ ih | outside _ _ _ _ _ ih | skip _ _ _ ih
-  | rotate _ _ _ _ _ _ _ ih =>
+  | rotate _ _ _ _ _ _ _ _ ih =>
     exact ih (by simpa [pinsOf, CEvent.pinStep] using hm)
 
 theorem Contacts.lookup_eq_none {cs : Contacts} {a : Fpr} :
@@ -585,7 +593,7 @@ theorem Exec.delivered_pinned (h : Exec w evs) {B A : Fpr} {n : List UInt8} {q t
     rcases List.suffix_cons_iff.mp hs with e' | hs
     · simp at e'
     · exact ih hs
-  | send _ _ _ _ _ _ ih | rotate _ _ _ _ _ _ _ ih =>
+  | send _ _ _ _ _ _ ih | rotate _ _ _ _ _ _ _ _ ih =>
     rcases List.suffix_cons_iff.mp hs with e' | hs
     · simp at e'
     rcases List.suffix_cons_iff.mp hs with e' | hs
@@ -900,7 +908,7 @@ theorem Exec.rotated_owner (h : Exec w evs) {A A' : Fpr} (hr : CEvent.rotated A 
     w.owner A' = w.owner A := by
   induction h with
   | nil => cases hr
-  | @rotate evs A₀ A₁ skA skA' time m _ _ _ _ _ ho _ ih =>
+  | @rotate evs A₀ A₁ skA skA' time m _ _ _ _ _ ho _ _ ih =>
     simp only [List.mem_cons, CEvent.rotated.injEq, reduceCtorEq, false_or] at hr
     rcases hr with ⟨rfl, rfl⟩ | hr
     · exact ho
@@ -934,6 +942,37 @@ theorem rotation_authentic (asm : Assumptions w evs) (h : Exec w evs) {B A A' : 
   have h2 : CEvent.rotated (γ.agent a) (γ.agent a') ∈ evs.filterMap CEvent.obs := by
     rw [hc]; exact List.mem_filterMap.mpr ⟨_, hs, by simp [Concretization.obs, Model.rotSig]⟩
   exact mem_of_mem_obs h2
+
+/-- **An honest key names one successor** (no assumption, Stage 51): two rotations of `A` in a run
+    name the same key. -/
+theorem Exec.rotated_unique (h : Exec w evs) {A A₁ A₂ : Fpr} (h1 : CEvent.rotated A A₁ ∈ evs)
+    (h2 : CEvent.rotated A A₂ ∈ evs) : A₁ = A₂ := by
+  induction h with
+  | nil => cases h1
+  | rotate _ _ _ _ _ _ _ hone ih =>
+    simp only [List.mem_cons, CEvent.rotated.injEq, reduceCtorEq, false_or] at h1 h2
+    rcases h1 with ⟨e1, f1⟩ | o1 <;> rcases h2 with ⟨e2, f2⟩ | o2
+    · exact f1.trans f2.symm
+    · subst e1; exact f1.trans (hone _ o2).symm
+    · subst e2; exact (hone _ o1).trans f2.symm
+    · exact ih o1 o2
+  | send _ _ _ _ _ _ ih =>
+    simp only [List.mem_cons, reduceCtorEq, false_or] at h1 h2
+    exact ih h1 h2
+  | net _ ih | recv _ _ _ _ _ ih | outside _ _ _ _ _ ih | skip _ _ _ ih | adopt _ _ _ _ _ _ ih
+  | unpin _ _ ih =>
+    simp only [List.mem_cons, reduceCtorEq, false_or] at h1 h2
+    exact ih h1 h2
+
+/-- **Two successors mean a leaked key** (concrete, Stage 51, D31): if honest clients adopted
+    rotations of `A` to two different keys, `A`'s key is leaked. A client that moved from `A` and is
+    then shown another notice from `A`, naming another key, holds that evidence (`applyRotation`
+    suspends the contact, `Client.applyRotation_conflict`). -/
+theorem two_successors_leaked (asm : Assumptions w evs) (h : Exec w evs) {B₁ B₂ A A₁ A₂ : Fpr}
+    (h1 : CEvent.adopted B₁ A A₁ ∈ evs) (h2 : CEvent.adopted B₂ A A₂ ∈ evs) (hne : A₁ ≠ A₂) :
+    w.leaked A :=
+  Classical.byContradiction fun hA =>
+    hne (Exec.rotated_unique h (rotation_authentic asm h h1 hA) (rotation_authentic asm h h2 hA))
 
 theorem Contacts.mem_of_lookup {l : Contacts} {a : Fpr} {k : OpenPGP.KeyBlock} (h : l.lookup a = some k) :
     (a, k) ∈ l := by
@@ -996,7 +1035,7 @@ theorem Exec.pins_owned_of (h : Exec w evs) {b : Fpr} :
     rcases List.suffix_cons_iff.mp hl with rfl | hl
     · have hE := PinsOwned.of_self ih'; exact hE
     · exact ih' _ hl
-  | send _ _ _ _ _ _ ih | rotate _ _ _ _ _ _ _ ih =>
+  | send _ _ _ _ _ _ ih | rotate _ _ _ _ _ _ _ _ ih =>
     intro hrot l hl
     have ih' := ih fun A₀ A₀' hm => hrot A₀ A₀' (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ hm))
     rcases List.suffix_cons_iff.mp hl with rfl | hl

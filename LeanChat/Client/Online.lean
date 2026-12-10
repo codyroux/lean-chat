@@ -11,6 +11,7 @@ lean-chat send NAME [TEXT...] [--server URL]  a message to a contact, through th
 lean-chat inbox [--server URL]                fetch, check and show new messages
 lean-chat revoke [--reason R] [--text T] [-o FILE]   revoke this profile's key, and publish it
 lean-chat rotate [USERID] [-o FILE]           a new key for this profile, named by the old one
+lean-chat rotate --republish                  publish what the server has not acknowledged
 ```
 
 `register` remembers the server in the profile (`server.json`); the other commands use it unless
@@ -48,6 +49,11 @@ one profile never interleave: the second is refused.
   under `former/` (to read messages still in flight to it), starts the sent counters again (the new
   key is a new sender), and publishes the notice; it is also written to `-o FILE` or shown. It needs
   an empty outbox, so that nothing composed with the old key is posted after contacts have moved.
+  Stage 51 (D31): the notice is kept (`rotation-pending.json`) until the server has it, and `rotate`
+  refuses while it is; `rotate --republish` (`republish`) brings the server from the key it holds to
+  the profile's, one notice at a time (`noticeChain`: the kept notices, or the former keys signing
+  them again, each naming the successor recorded with it). `inbox` deletes former keys 30 days after
+  their rotation (`Profile.expireFormer`), unless kept (`--keep-former`) or a notice is pending.
 * **Updates**: `send` looks up its contact on the server first, `inbox` all contacts fetched from the
   server, and `contact fetch` a contact it already has; rotation notices and revocations found there
   are applied (`Client.Contacts`), and reported. `inbox` also reads the mailboxes of the profile's
@@ -376,7 +382,7 @@ def updateContact (srv : Remote.Server) (cs : List Contact) (c : Contact) (now :
     | .error e => said := said.push s!"ignored a rotation notice for '{name}' from the server: {e}"
     | .ok (notice, k) =>
       match applyRotation cs notice text k now with
-      | .ok (.applied cs' m) => cs := cs'; said := said.push m
+      | .ok (.applied cs' m) | .ok (.conflict cs' m) => cs := cs'; said := said.push m
       | .ok _ => pure ()
       | .error e => said := said.push s!"ignored a rotation notice for '{name}' from the server: {e}"
   for r in u.revocations do
@@ -520,6 +526,7 @@ def inbox (args : List String) : IO UInt32 :=
     unless o.positional.isEmpty do return ← usageError inboxUsage
     let srv ← resolveServer o p
     let r ← p.withLock do
+      Out.sayAll (← p.expireFormer (← KeyGen.now))
       Out.sayAll (← updateContacts p srv)
       flushOutbox p srv showPosted
       receiveAllKeys p srv showFetched
@@ -543,17 +550,21 @@ def reasonCode : String → Option UInt8
   | "none" => some RevocationReason.noReason
   | _ => none
 
-/-- Publish to the server the profile registered with, if any: `post` with the registered name. -/
-def publish (o : Opts) (p : Profile) (what : String) (post : Remote.Server → String → IO String) :
-    IO Unit := do
+/-- Publish to the server the profile registered with, if any: `post` with the registered name.
+    Whether it was published; if not, the warning ends with `retry`, how to try again. -/
+def publish (o : Opts) (p : Profile) (what retry : String) (post : Remote.Server → String → IO String) :
+    IO Bool := do
   let cfg ← p.loadServerConfig
-  let some name := cfg.name | Out.say s!"not registered with a server: give the {what} to your contacts"
+  let some name := cfg.name
+    | Out.say s!"not registered with a server: give the {what} to your contacts"; return false
   try
     let srv ← resolveServer o p
     discard <| post srv name
     Out.say s!"published the {what} for '{name}' on {srv.url}"
+    return true
   catch e =>
-    Out.warn s!"the {what} was not published: {e}; run the command again to retry"
+    Out.warn s!"the {what} was not published: {e}; {retry}"
+    return false
 
 def «revoke» (args : List String) : IO UInt32 :=
   command "revoke" revokeUsage args fun o p => do
@@ -574,16 +585,81 @@ def «revoke» (args : List String) : IO UInt32 :=
             Out.say s!"this profile's key is {revocationLine sig}: nothing more is sent with it"
             pure sig
     let cert := armorRevocation sig
-    publish o p "revocation" fun srv name => Remote.postRevocation srv name cert
+    let retry := if o.certificate.isSome then "run the same command again to retry"
+      else "run lean-chat revoke again to retry (it publishes the same revocation)"
+    discard <| publish o p "revocation" retry fun srv name => Remote.postRevocation srv name cert
     writeOut o.output cert
     return 0
 
 def rotateUsage : String :=
-  "usage: lean-chat rotate [USERID] [-o FILE]   (a new key for this profile, named by the old one)"
+  "usage: lean-chat rotate [USERID] [-o FILE] [--keep-former]   (a new key for this profile, named by the old one)\n" ++
+  "       lean-chat rotate --republish   (publish the notices the server has not acknowledged)\n" ++
+  "       the old key is kept in former/ for 30 days, to read messages on their way (--keep-former: for good)"
+
+/-- The rotation notices from the key `held` to the profile's key, oldest first: the unpublished
+    ones from `held` on; otherwise (a notice lost, or a rotation made before Stage 51) notices signed
+    again by the former keys, each naming the key it named before (recorded with it; for a key rotated
+    away before Stage 51, the next key rotated away, or the current one), so a key still names one
+    successor (D31). -/
+def noticeChain (p : Profile) (name : String) (held : List UInt8) (now : Nat) : IO (List String) := do
+  let me ← p.loadSecret
+  let pending := (← p.loadPendingRotations).filterMap fun t => do
+    let (n, _) ← (readNoticeFile t).toOption
+    let r ← (Rotation.decode n.literal.data).toOption
+    pure (r.oldFpr, t)
+  if let some i := pending.findIdx? (·.1 == held) then return (pending.drop i).map (·.2)
+  let former ← (← p.loadFormerSecrets).mapM fun k => do pure (k, ← p.loadFormerInfo (fingerprint k.pub))
+  let ordered := (former.mergeSort (fun a b => a.2.rotated ≤ b.2.rotated)).map (·.1) ++ [me]
+  let keyOf (f : List UInt8) : Option SecretKeyBlock := ordered.find? (fingerprint ·.pub == f)
+  let next (k : SecretKeyBlock) : Option SecretKeyBlock :=
+    match (former.find? (fingerprint ·.1.pub == fingerprint k.pub)).bind (·.2.successor) with
+    | some s => keyOf s
+    | none => (ordered.dropWhile (fingerprint ·.pub != fingerprint k.pub)).tail.head?
+  let some start := keyOf held
+    | throw (IO.userError s!"the server holds a key for '{name}' ({hexOf (held.take 8)}…) that this profile does not have (any more): ask its operator to rebind the name (lean-chat-server rebind)")
+  let mut chain : Array String := #[]
+  let mut k := start
+  for _ in [0:ordered.length] do
+    if fingerprint k.pub == fingerprint me.pub then return chain.toList
+    let some k' := next k
+      | break
+    let n ← orFail "cannot sign the rotation notice" (k.rotateTo k'.pub now)
+    chain := chain.push (renderNoticeFile n k'.pub)
+    k := k'
+  throw (IO.userError s!"cannot link the key the server holds for '{name}' to this profile's key through its former keys")
+
+/-- `rotate --republish` (Stage 51, D31): bring the server from the key it holds for the profile's name
+    to the profile's key, one notice at a time. -/
+def republish (o : Opts) (p : Profile) : IO UInt32 := do
+  let some name := (← p.loadServerConfig).name
+    | throw (IO.userError "this profile is not registered with a server: there is nothing to republish")
+  let srv ← resolveServer o p
+  let some u ← Remote.lookup srv name
+    | throw (IO.userError s!"{srv.url} knows no user named '{name}'")
+  let some held := parseFingerprint u.fingerprint
+    | throw (IO.userError s!"{srv.url} sent a malformed fingerprint for '{name}'")
+  p.withLock do
+    let me ← p.loadSecret
+    if held == fingerprint me.pub then
+      p.savePendingRotations []
+      Out.say s!"{srv.url} already has this profile's key for '{name}': nothing to republish"
+      return 0
+    let chain ← noticeChain p name held (← KeyGen.now)
+    for text in chain do
+      discard <| Remote.postRotation srv name text
+    p.savePendingRotations []
+    Out.say s!"published {chain.length} rotation notice(s) for '{name}' on {srv.url}"
+    return 0
 
 def «rotate» (args : List String) : IO UInt32 :=
   command "rotate" rotateUsage args fun o p => do
+    if o.republish then
+      unless o.positional.isEmpty && o.output.isNone && !o.keepFormer do return ← usageError rotateUsage
+      return ← republish o p
+    let registered := (← p.loadServerConfig).name.isSome
     let text ← p.withLock do
+      unless (← p.loadPendingRotations).isEmpty do
+        throw (IO.userError "the notice of the last rotation is not published yet, so contacts who use the server have not moved: run lean-chat rotate --republish first")
       let old ← p.loadSecret
       checkOwnKey old
       let st ← p.loadState
@@ -596,16 +672,24 @@ def «rotate» (args : List String) : IO UInt32 :=
           | none => throw (IO.userError "the current key has no user ID: give one")
         | _ => throw (IO.userError rotateUsage)
       let new ← KeyGen.generateIO userId
-      let notice ← orFail "cannot sign the rotation notice" (old.rotateTo new.pub (← KeyGen.now))
+      let now ← KeyGen.now
+      let notice ← orFail "cannot sign the rotation notice" (old.rotateTo new.pub now)
       let text := renderNoticeFile notice new.pub
       p.saveFormerSecret old
+      p.saveFormerInfo (fingerprint old.pub) { rotated := now, keep := o.keepFormer, successor := fingerprint new.pub }
       p.replaceSecret new
+      -- After the key: a notice is never pending for a key the profile does not hold.
+      if registered then p.savePendingRotations [text]
       p.saveSent { st with sent := {} }
-      Out.say s!"new key for profile '{p.name}'; the old one is kept in {p.formerDir} to read messages still on their way"
+      Out.say (s!"new key for profile '{p.name}'; the old one is kept in {p.formerDir} to read messages still on their way" ++
+        (if o.keepFormer then "" else ", for 30 days"))
       writeRevocationAhead p new
       printIdentity p new
       pure text
-    publish o p "rotation notice" fun srv name => Remote.postRotation srv name text
+    if ← publish o p "rotation notice"
+        "it is kept: run lean-chat rotate --republish to retry (lean-chat rotate refuses until it is published)"
+        (fun srv name => Remote.postRotation srv name text) then
+      p.withLock (p.savePendingRotations [])
     writeOut o.output text
     return 0
 

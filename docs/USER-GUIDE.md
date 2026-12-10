@@ -64,8 +64,9 @@ Use one profile per identity. Its files:
 | file | what it holds |
 |---|---|
 | `secret.asc` | your secret key (keep it private; never share it) |
-| `revocation.asc` | a revocation certificate for your key, made by `keygen`: to revoke the key if you lose it. Keep a copy somewhere safe, apart from the key; whoever has it can revoke your key |
-| `former/` | the secret keys you rotated away from (`lean-chat rotate`), to read messages still on their way to them |
+| `revocation.asc` | a revocation certificate for your key, made by `keygen`: to revoke the key if you lose it. Keep a copy somewhere safe, apart from the key, and guard it like the key: whoever publishes it locks your name on the server (until its operator rebinds it), and your contacts stop using the keys they reached from this one by rotation |
+| `former/` | the secret keys you rotated away from (`lean-chat rotate`), to read messages still on their way to them; each is deleted 30 days after its rotation |
+| `rotation-pending.json` | a rotation notice the server has not acknowledged yet (`rotate --republish` publishes it) |
 | `contacts.json` | your contacts: name, pinned fingerprint and key |
 | `inbox.jsonl` | every message received, in order (it is also the replay protection) |
 | `held.jsonl` | messages that arrived before an earlier one from the same contact |
@@ -131,6 +132,17 @@ are numbered apart (each from 1), and each set is shown in the order it was writ
 interleave is up to the server.
 Send what is in your outbox first (`lean-chat inbox`): `rotate` refuses while it holds messages.
 
+**30 days after a rotation, `inbox` deletes the old secret key**, and says so. Your old key can
+still move contacts who have not moved yet, so a stolen copy of it (an old laptop, a backup) is a
+risk for as long as it exists; after 30 days, messages sealed to it before the rotation would be
+refused as stale anyway. `lean-chat rotate --keep-former` keeps the key you rotate away from.
+
+**If the notice is not published** (the server cannot be reached), `rotate` keeps it and tells you.
+Run `lean-chat rotate --republish` when the server is back: until then, contacts who use the server
+have not moved, and `rotate` refuses to rotate again. `--republish` asks the server which key it
+holds for your name and publishes what brings it to your current key, signing the notices again with
+your former keys if they were lost (for example, after rotating twice while the server was down).
+
 **Revoking your key** (`revoke`): from then on, nothing is sent with it, and contacts who learn of
 it accept nothing from it, whatever date a message carries.
 
@@ -155,6 +167,10 @@ lean-chat contact import notice.asc   # a rotation notice, a revocation certific
 What this gives you, proved: you compare a contact's fingerprint once; after that, every key your
 client moves them to by rotation is theirs, as long as the keys they rotated from were never
 compromised, and nothing is accepted from a key they gave up.
+
+A key names one successor. **If a key a contact rotated away from names a second, different key**,
+someone else has that key: lean-chat stops using the contact's current key, whichever notice it saw
+first, and says so. Compare fingerprints with that contact again and pin their key anew.
 
 `contact list` shows how each key was pinned, and which are no longer used. A message from a key that
 was revoked or rotated away is refused with the reason. **If a key a contact rotated from is later
@@ -312,6 +328,18 @@ lean-chat-server serve --port 8080 --data ./server-data
   machine.
 * The server logs one JSON line per request (`--quiet` turns this off).
 
+**A name locked by a revocation.** Once a user's key is revoked, the name cannot rotate (a revoked key
+names no successor) and cannot be registered again. If the user asks for the name back with a new
+key, check the new key's fingerprint with them out of band (the server cannot tell them from
+whoever published the revocation), then, with the server stopped:
+
+```bash
+lean-chat-server rebind alice alice-new-key.asc --data ./server-data
+```
+
+The change is written to the log and served from the next start. Contacts see a key that no rotation
+names, so they pin it again after checking its fingerprint (`contact remove`, then `contact fetch`).
+
 **HTTPS.** Give the server a certificate and its EC key (P-256 or P-384, PEM, unencrypted):
 
 ```bash
@@ -350,6 +378,10 @@ learn who talks to whom and when.
 | `… claims to be from a former key of …` | a message from a key your contact rotated away from or revoked: refused, whatever its date |
 | `… was pinned by rotation from a key that was revoked as compromised …` | compare fingerprints with the contact again, then `contact remove` and pin the key anew |
 | `the outbox holds … message(s) composed with the current key` | run `lean-chat inbox` (it sends the outbox), then `rotate` |
+| `the rotation notice was not published: …` · `the notice of the last rotation is not published yet` | when the server is back, `lean-chat rotate --republish` |
+| `…'s former key … named two different keys as its successor …` | someone has your contact's old key. Compare fingerprints with them again, then `contact remove` and pin the key anew |
+| `the server holds a key for '…' that this profile does not have` | your former keys are gone (deleted after 30 days, or lost): ask the server's operator to rebind your name to your key (after checking its fingerprint with you) |
+| `deleted the former key …` | 30 days after a rotation, the old key goes; nothing to do (`rotate --keep-former` keeps it next time) |
 
 Exit codes: 0 success; 1 failure, or a rejected message; 2 wrong usage (the usage is printed).
 
@@ -364,7 +396,7 @@ Exit codes: 0 success; 1 failure, or a rejected message; 2 wrong usage (the usag
 | `contact fetch NAME [--fingerprint FPR]` | pin a contact's key from the server |
 | `contact list` · `contact remove NAME` | list, remove contacts |
 | `contact import FILE` | apply a contact's rotation notice, revocation certificate, or revoked key |
-| `rotate [USERID] [-o FILE]` | a new key, named by your current one; published to your server |
+| `rotate [USERID] [-o FILE] [--keep-former]` · `rotate --republish` | a new key, named by your current one; published to your server · publish what the server has not acknowledged |
 | `revoke [--reason R] [--text T] [-o FILE]` · `revoke --certificate FILE` | revoke your key, and publish the revocation |
 | `register NAME [--server URL] [--server-pin PIN \| --server-ca FILE]` | publish your key under NAME |
 | `chat NAME [--interval SECONDS]` | an interactive session |

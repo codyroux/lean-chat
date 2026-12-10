@@ -67,7 +67,7 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S48 One way to make a lean-chat signature | ✅ done | §10.5, red-team F3, F7. Only the protocol tags: the chat tag through `Concrete.scheme` (for `compose`) and a guarded `--chat-tag` that refuses envelopes and notices, the rotation tag through `rotateTo` (reference rules); `dev pgp-sign`/`dev seal` sign without a tag; `dev compose`. Chat and rotation signatures must be binary, messages AES-256, ids from `Crypto.Random` (audited). Proved: `devSignTagged_not_received`, `signPlainMessage_no_tags`, `receive_binary_aes256`, `verifyRotation_binary` |
 | S49 Mailbox access | ✅ done | §10.5, red-team F4a/b, D30. Reads and deletes signed by the mailbox key over a one-time server challenge (`Protocol.Access`, a fourth tag); posts stay anonymous; a full mailbox refuses posts (507) and the sender's outbox keeps the message; ids per mailbox; `inbox` deletes what it saved. Proved on the server's `handle`: `read_authorized`, `delete_authorized`, `handle_deleted`, `stored_until_deleted`, `read_isolated` |
 | S50 Server resources | ✅ done | §10.5, red-team F4c/d. Each request is read and checked (JSON, armor, packets, a new key's checks) by `prepare`, outside the lock; only `commit` runs under it, and `commit_prepare` proves the two are `handle`. Limits: bytes per mailbox (507), registrations per client address per hour (429), open challenges per mailbox, all flags of `serve`. F4d: names are first come, first served; pinning by fingerprint (D25) is the mitigation, in the user guide |
-| S51 Rotation hygiene | ⏳ planned | §10.5, F5, F6. One successor per key (two successors ⇒ leaked, proved); republish; former keys expire; operator rebind |
+| S51 Rotation hygiene | ✅ done | §10.5, red-team F5/F6, D31, D32. An honest key names one successor (premise of both `rotate` rules); `two_successors_leaked`, symbolic and concrete. A notice from a key a contact moved away from, naming another key, suspends the contact (`applyRotation_conflict`). `rotate` keeps its notice until the server has it, `rotate --republish` brings the server to the profile's key (signing a lost chain again), retry hints per command; former keys deleted 30 days after the rotation (`--keep-former`). `lean-chat-server rebind` (operator, offline, logged); `keygen` says what the certificate locks |
 | S52 Re-test and close | ⏳ planned | §10.5. Red-team reproductions as regression tests; resolution table; docs |
 
 ---
@@ -2110,6 +2110,40 @@ user after Stage 48 (a full mailbox refuses new posts; old messages are never dr
   - A double `rotate` before publishing is refused, and `--republish` works.
   - `former/` keys expire.
   - `rebind` works.
+
+- *As built:* as planned, with these choices.
+  - **The premise** is "an honest key names at most one successor": `Run.rotate` and `Exec.rotate`
+    require every earlier notice of `A` to name the same key, so a key may sign its notice again
+    (`rotate --republish` does, for a lost notice) but never name another. `trace_abstract` carries
+    it to the abstraction (`says_rotSig_abstract`). Every earlier proof needed one more `_`.
+  - **Proved** (no new assumption): `Model.rotSig_synth` (a notice by an honest agent the attacker
+    can show is one it made), `Model.rotSig_unique`, `Model.two_successors_leaked` (two notices by `A`
+    the attacker can show, naming different keys: `A ∈ bad`), `Model.two_adoptions_leaked`,
+    `Model.rotation_twice` (non-vacuity: the same notice twice is a run); `Exec.rotated_unique` and
+    `Security.two_successors_leaked` (honest clients adopted rotations of `A` to two different keys:
+    `A` is leaked, under `Assumptions`).
+  - **The client.** A notice that is no contact's current key's, verifies under a key contact `c` moved
+    away from, and names another successor than the one pinned (`Contact.successorOf`) is a
+    `conflict`: `c` is suspended when its key was pinned by rotation through that key
+    (`applyRotation_conflict`, proved: no contact of that name is live after), otherwise told. Both
+    orders are covered: the genuine notice first, or the attacker's adopted first and the genuine one
+    after. A notice that does not verify under the former key changes nothing.
+  - **`rotate`** records its notice (`rotation-pending.json`) after replacing the key, so a notice is
+    never pending for a key the profile does not hold, and clears it once published; while one is
+    pending, `rotate` refuses. **`rotate --republish`** asks the server which key the name holds and
+    posts the notices from it to the profile's key, one at a time (the server's API is unchanged: each
+    notice is signed by the name's current key when it arrives). Without the pending notices (a crash,
+    or a profile that rotated twice before this stage, the report's case), the former keys sign them
+    again, each naming the key recorded as its successor (`former/FPR.json`; before this stage, the
+    next key rotated away). So the plan's "chain in one post" is a chain of posts.
+  - **Expiry.** `inbox` deletes a former key `maxAge` (30 days) after its rotation (recorded; before
+    this stage, the file's time), with a notice; not while a notice is pending, and never with
+    `rotate --keep-former`. Retry hints: `revoke` says to run it again, `rotate` names `--republish`.
+  - **The server.** `lean-chat-server rebind NAME KEYFILE --data DIR` (`Server.rebind`, a `rebind` line
+    in the log): the key must be usable and not registered; the server must be stopped, and serves it
+    from its next start. It prints that contacts must check the fingerprint out of band. `keygen`'s
+    certificate text says that publishing it locks the name and suspends rotated pins.
+  - Suites: `rotation-conflict` (8 checks), `server-rebind` (13), `rotation-republish` (21).
 
 **S52 · Re-test and close**
 - Every reproduction in the report becomes a regression test (`red-team` suite).

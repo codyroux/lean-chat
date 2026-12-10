@@ -254,4 +254,46 @@ def serveCmd (args : List String) : IO UInt32 := do
       IO.eprintln s!"lean-chat-server serve: {e}"
       return 1
 
+def rebindUsage : String :=
+  "usage: lean-chat-server rebind NAME KEYFILE --data DIR\n" ++
+  "       binds NAME to the key in KEYFILE (armored), whatever key it held: for a name whose key was\n" ++
+  "       revoked (a revoked key names no successor, and the name stays taken) or lost.\n" ++
+  "       Check the key's fingerprint with its owner out of band first: once a key is revoked, the\n" ++
+  "       server cannot tell its owner from whoever revoked it. Stop the server first: the change is\n" ++
+  "       written to DIR/log.jsonl, and served from the next start."
+
+/-- `rebind NAME KEYFILE --data DIR` (Stage 51, D32): the operator's way to give a name a new key,
+    `Server.rebind`, written to the log. -/
+def rebindCmd (args : List String) : IO UInt32 := do
+  let rec parse (dir : Option String) (pos : List String) :
+      List String → Except String (Option String × List String)
+    | [] => .ok (dir, pos.reverse)
+    | "--data" :: v :: rest => parse (some v) pos rest
+    | a :: rest => if a.startsWith "-" then .error s!"unknown argument {a}" else parse dir (a :: pos) rest
+  let fail (e : String) (code : UInt32) : IO UInt32 := do
+    IO.eprintln s!"lean-chat-server rebind: {e}"
+    if code == 2 then IO.eprintln rebindUsage
+    return code
+  match parse none [] args with
+  | .error e => fail e 2
+  | .ok (none, _) => fail "--data DIR is required: the data directory of the server" 2
+  | .ok (some dir, [name, file]) =>
+    try
+      unless ← (logPath dir).pathExists do return ← fail s!"no log in {dir}" 1
+      let keyText ← IO.FS.readFile file
+      let l ← loadData dir {}
+      let old := (l.state.users.get? name).map (Protocol.Concrete.hexOf ·.fingerprint)
+      match rebind (← OpenPGP.KeyGen.now) l.state name keyText with
+      | .error e => fail e 1
+      | .ok e =>
+        l.log.append e
+        let fpr := match e with
+          | .rebound u => Protocol.Concrete.hexOf u.fingerprint
+          | _ => "?"
+        IO.println s!"'{name}' is bound to the key {fpr} (it held {old.getD "?"}); the server serves it from its next start"
+        IO.println s!"contacts must pin it again, after checking its fingerprint with the owner: lean-chat contact fetch {name} --fingerprint '…'"
+        return 0
+    catch e => fail (toString e) 1
+  | .ok _ => fail "give a name and a key file" 2
+
 end LeanChat.Server

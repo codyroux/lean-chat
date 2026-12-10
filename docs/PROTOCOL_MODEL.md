@@ -362,6 +362,10 @@ only `rotate` with `rotate`. `rotation_authentic`: if `A` is honest, every `adop
 `A`'s own notice. With `A`'s key, the attacker has any rotation adopted (`adopted_of_bad`), which is
 why a revocation for compromise suspends rotated pins in the client (D23).
 
+Since Stage 51 (D31), `rotate` has a premise: every notice `A` said before names the same `A'`. An
+honest key may say its notice again, never name another key. So two notices by `A` naming different
+keys mean `A ∈ bad` (`two_successors_leaked`), and a client that sees that suspends the contact.
+
 ### 4.7 An honest run (non-vacuity)
 
 ```mermaid
@@ -1079,6 +1083,14 @@ theorem rotation_authentic (h : Run rcv bad evs) (hA : A ∉ bad)
 theorem rotation_possible (hA : A ∉ bad) (hB : B ∉ bad) :
     Trace bad [.adopted B A A', .says A .spy (rotSig A A')]
 theorem adopted_of_bad (hA : A ∈ bad) (hB : B ∉ bad) : Trace bad [.adopted B A A']
+-- Stage 51: one successor per honest key
+theorem rotSig_unique (h : Run rcv bad evs) (hA : A ∉ bad)
+    (h1 : Event.says A .spy (rotSig A A₁) ∈ evs) (h2 : Event.says A .spy (rotSig A A₂) ∈ evs) : A₁ = A₂
+theorem two_successors_leaked (h : Run rcv bad evs)
+    (h1 : rotSig A A₁ ∈ synth (analz (spies bad evs))) (h2 : rotSig A A₂ ∈ synth (analz (spies bad evs)))
+    (hne : A₁ ≠ A₂) : A ∈ bad
+theorem two_adoptions_leaked (h : Run rcv bad evs)
+    (h1 : Event.adopted B₁ A A₁ ∈ evs) (h2 : Event.adopted B₂ A A₂ ∈ evs) (hne : A₁ ≠ A₂) : A ∈ bad
 ```
 
 ### 7.10 Ordered delivery (`Model.Ordering`, Stage 33)
@@ -1230,10 +1242,15 @@ theorem no_delivery_after_unpin (h : Exec w (later ++ ev :: evs))
     (hre : ∀ A₀, CEvent.adopted B A₀ A ∉ later) : CEvent.delivered B A n q time t now ∉ later
 theorem Exec.rotated_owner (h : Exec w evs) (hr : CEvent.rotated A A' ∈ evs) :
     w.owner A' = w.owner A
+theorem Exec.rotated_unique (h : Exec w evs) (h1 : CEvent.rotated A A₁ ∈ evs)
+    (h2 : CEvent.rotated A A₂ ∈ evs) : A₁ = A₂   -- Stage 51
 
 -- under the assumptions
 theorem rotation_authentic (asm : Assumptions w evs) (h : Exec w evs)
     (hd : CEvent.adopted B A A' ∈ evs) (hA : ¬ w.leaked A) : CEvent.rotated A A' ∈ evs
+theorem two_successors_leaked (asm : Assumptions w evs) (h : Exec w evs)
+    (h1 : CEvent.adopted B₁ A A₁ ∈ evs) (h2 : CEvent.adopted B₂ A A₂ ∈ evs) (hne : A₁ ≠ A₂) :
+    w.leaked A   -- Stage 51
 theorem pins_owned (asm : Assumptions w evs) (h : Exec w evs)
     (hnl : ∀ A A', CEvent.adopted b A A' ∈ evs → ¬ w.leaked A) (hl : l <:+ evs) :
     PinsOwned w l b   -- every pin's key has the owner of an out-of-band pin

@@ -417,6 +417,68 @@ def Profile.loadFormerSecrets (p : Profile) : IO (List SecretKeyBlock) := do
   let files := (← p.formerDir.readDir).toList.filter (·.fileName.endsWith ".sec.asc")
   files.mapM fun e => do orThrowAt e.path (readSecretKeyBlock (← IO.FS.readBinFile e.path))
 
+/-! ## Former keys' expiry and unpublished notices (Stage 51, D31) -/
+
+def Profile.formerSecretPath (p : Profile) (fpr : List UInt8) : System.FilePath :=
+  p.formerDir / s!"{hexOf fpr}.sec.asc"
+
+/-- When a former key was rotated away, to which key, and whether it is kept past its expiry. -/
+structure FormerInfo where
+  rotated : Nat
+  keep : Bool := false
+  /-- The key it named (absent for a key rotated away before Stage 51). -/
+  successor : Option (List UInt8) := none
+
+def Profile.formerInfoPath (p : Profile) (fpr : List UInt8) : System.FilePath :=
+  p.formerDir / s!"{hexOf fpr}.json"
+
+def Profile.saveFormerInfo (p : Profile) (fpr : List UInt8) (i : FormerInfo) : IO Unit :=
+  writeAtomic (p.formerInfoPath fpr)
+    ((Lean.Json.mkObj ([("rotated", Lean.toJson i.rotated), ("keep", Lean.toJson i.keep)] ++
+      (i.successor.map fun s => [("successor", Lean.toJson (hexOf s))]).getD [])).compress ++ "\n")
+
+/-- What is recorded of a former key; for one kept before Stage 51, its file's time. -/
+def Profile.loadFormerInfo (p : Profile) (fpr : List UInt8) : IO FormerInfo := do
+  match ← readTextIfExists (p.formerInfoPath fpr) with
+  | some text => orThrowAt (p.formerInfoPath fpr) do
+    let j ← Lean.Json.parse text
+    return { rotated := ← j.getObjValAs? Nat "rotated", keep := (j.getObjValAs? Bool "keep").toOption.getD false,
+             successor := (j.getObjValAs? String "successor").toOption.bind parseFingerprint }
+  | none => return { rotated := (← (p.formerSecretPath fpr).metadata).modified.sec.toNat }
+
+/-- The rotation notices `rotate` made that the server has not acknowledged, oldest first. -/
+def Profile.pendingRotationsPath (p : Profile) : System.FilePath := p.dir / "rotation-pending.json"
+
+def Profile.loadPendingRotations (p : Profile) : IO (List String) := do
+  match ← readTextIfExists p.pendingRotationsPath with
+  | some text => orThrowAt p.pendingRotationsPath do
+    let a ← Lean.fromJson? (α := Array String) (← Lean.Json.parse text)
+    return a.toList
+  | none => return []
+
+def Profile.savePendingRotations (p : Profile) (notices : List String) : IO Unit := do
+  if notices.isEmpty then
+    if ← p.pendingRotationsPath.pathExists then IO.FS.removeFile p.pendingRotationsPath
+  else writeAtomic p.pendingRotationsPath ((Lean.toJson notices.toArray).compress ++ "\n")
+
+/-- Whether a former key rotated away as `i` says has expired at `now`: `maxAge` after the rotation,
+    unless kept (D31). Messages sealed to it before the rotation are stale by then. -/
+def FormerInfo.expired (i : FormerInfo) (now : Nat) : Bool := !i.keep && i.rotated + Protocol.maxAge ≤ now
+
+/-- Delete the former keys that have expired at `now` (D31), unless a rotation notice is still
+    unpublished (contacts who use the server have not moved yet). What was deleted, for the user. -/
+def Profile.expireFormer (p : Profile) (now : Nat) : IO (List String) := do
+  unless (← p.loadPendingRotations).isEmpty do return []
+  let mut said : List String := []
+  for k in ← p.loadFormerSecrets do
+    let f := fingerprint k.pub
+    let i ← p.loadFormerInfo f
+    if i.expired now then
+      IO.FS.removeFile (p.formerSecretPath f)
+      if ← (p.formerInfoPath f).pathExists then IO.FS.removeFile (p.formerInfoPath f)
+      said := said ++ [s!"deleted the former key {hexOf (f.take 8)}… of this profile, rotated away on {Time.utcDate i.rotated}: after 30 days, a stolen copy of it could still move contacts who have not moved, and messages sealed to it before the rotation are stale (lean-chat rotate --keep-former keeps a former key)"]
+  return said
+
 def Profile.loadContacts (p : Profile) : IO (List Contact) := do
   match ← readTextIfExists p.contactsPath with
   | some text => orThrowAt p.contactsPath (parseContacts text)

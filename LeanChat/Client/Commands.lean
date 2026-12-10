@@ -64,6 +64,10 @@ structure Opts where
   text : Option String := none
   /-- `revoke`: publish this certificate instead of making one. -/
   certificate : Option String := none
+  /-- `rotate`: publish the notices the server has not acknowledged, instead of rotating. -/
+  republish : Bool := false
+  /-- `rotate`: keep the key rotated away from past 30 days. -/
+  keepFormer : Bool := false
   positional : List String := []
 
 /-- Parse options; `-` alone is a positional argument (standard input). -/
@@ -91,6 +95,8 @@ def parseOpts : List String → Except String Opts
     | "--reason" => withValue fun o v => { o with reason := some v }
     | "--text" => withValue fun o v => { o with text := some v }
     | "--certificate" => withValue fun o v => { o with certificate := some v }
+    | "--republish" => do return { (← parseOpts rest) with republish := true }
+    | "--keep-former" => do return { (← parseOpts rest) with keepFormer := true }
     | _ =>
       if a.startsWith "-" && a != "-" then .error s!"unknown option {a}"
       else do
@@ -156,6 +162,7 @@ def writeRevocationAhead (p : Profile) (b : SecretKeyBlock) : IO Unit := do
     (b.revoke (← KeyGen.now) RevocationReason.noReason [])
   replaceSecretFile p.revocationPath (armorRevocation sig)
   Out.say s!"a revocation certificate for this key is in {p.revocationPath}: keep a copy somewhere safe"
+  Out.say "  (guard it like the key: whoever publishes it locks your name on the server, until its operator rebinds it, and your contacts suspend the keys they pinned by rotation from this one)"
 
 def printIdentity (p : Profile) (b : SecretKeyBlock) : IO Unit := do
   Out.say s!"profile: {p.name} ({p.dir})"

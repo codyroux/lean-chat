@@ -32,6 +32,7 @@ import Test.Model.Abstraction
 import Test.Model.Rotation
 import Test.Unit.Revocation
 import Test.Client.Rotation
+import Test.Client.RotationHygiene
 import Test.Client.Streams
 import Test.Protocol.Signing
 import Test.Server.Access
@@ -148,6 +149,9 @@ def allSuites : List Suite := [
   LeanChat.Test.Client.Rotation.serverSuite,
   LeanChat.Test.Client.Rotation.cliSuite,
   LeanChat.Test.Client.Rotation.onlineSuite,
+  LeanChat.Test.Client.RotationHygiene.conflictSuite,
+  LeanChat.Test.Client.RotationHygiene.rebindSuite,
+  LeanChat.Test.Client.RotationHygiene.republishSuite,
   LeanChat.Test.Client.Streams.streamsSuite,
   LeanChat.Test.Client.Streams.onlineSuite,
   LeanChat.Test.Protocol.Signing.suite,

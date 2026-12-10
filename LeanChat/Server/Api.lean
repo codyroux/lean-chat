@@ -64,7 +64,9 @@ mailbox stays open for messages in flight. A key the name holds or held can be r
 …/revocation`, a revocation certificate). The server checks both (the notice is signed by the
 name's current, unrevoked key and the new key is usable and not registered; the revocation verifies
 under one of the name's keys) and serves them with the user (`rotations`, oldest first;
-`revocations`). It cannot forge them, only withhold them; clients check them again.
+`revocations`). It cannot forge them, only withhold them; clients check them again. A revoked key
+names no successor, so its name is locked; only the operator binds it to a new key (`rebind`, an
+event no request makes; `lean-chat-server rebind`, Stage 51, D32).
 
 **Events.** `handle` decides the response and the change, an `Event`; `State.apply` makes the change.
 `route` is the two together, and `Server.Store` writes each event to the log before applying it, so
@@ -139,6 +141,9 @@ inductive Event where
   | rotated (name : String) (notice : String) (u : User)
   /-- The key with fingerprint `fpr` (lower-case hex) was revoked by `revocation` (armored). -/
   | revoked (fpr : String) (revocation : String)
+  /-- The operator bound the name `u.name` to the key `u` (Stage 51, D32): `lean-chat-server rebind`,
+      never a request. -/
+  | rebound (u : User)
   /-- A challenge `nonce` (hex) for `box`, issued at `now`, valid until `expires`; expired ones are
       forgotten. -/
   | challenged (box nonce : String) (now expires : Nat)
@@ -217,6 +222,9 @@ def State.apply (st : State) (e : Event) : State :=
               keyEvents := st.keyEvents.push e }
   | .revoked fpr revocation =>
     { st with revocations := st.revocations.insert fpr revocation, keyEvents := st.keyEvents.push e }
+  | .rebound u =>
+    { st with users := st.users.insert u.name u, owners := st.owners.insert (hexOf u.fingerprint) u.name,
+              keys := st.keys.insert (hexOf u.fingerprint) u.publicKey, keyEvents := st.keyEvents.push e }
   | .stored box m =>
     { st with mailboxes := st.mailboxes.insert box ((st.mailboxes.getD box #[]).push m),
               nextIds := st.nextIds.insert box (max (st.nextIdOf box) (m.id + 1)) }
@@ -364,6 +372,21 @@ def rotateWith (st : State) (name : String) (pre : RotatePre) : Option Event × 
 /-- A rotation of `name`'s key, by a notice file. -/
 def rotate (now : Nat) (st : State) (name : String) (body : String) : Option Event × Response :=
   rotateWith st name (preRotate now body)
+
+/-- **Rebinding a name** (Stage 51, D32): the operator binds `name` to the key `keyText` (armored),
+    whatever key it held, typically one a revocation locked (a revoked key names no successor, and
+    the name is taken). Once a key is revoked, the server cannot tell its owner from whoever revoked
+    it; only an out-of-band check can, so this is an operator's command (`lean-chat-server rebind`),
+    not a request. The key must be usable and not registered. Contacts see a new key under the name,
+    which no rotation names: they pin it only after checking its fingerprint out of band. -/
+def rebind (now : Nat) (st : State) (name keyText : String) : Except String Event := do
+  unless st.users.contains name do throw s!"no user named '{name}'"
+  let k ← readKeyBlock (Bytes.ofString keyText)
+  discard <| (checkKey k now).mapError (s!"the key cannot be used: {·}")
+  let fpr := fingerprint k
+  if let some other := st.owners.get? (hexOf fpr) then
+    throw s!"the key is already registered, as '{other}'"
+  return .rebound { name, fingerprint := fpr, publicKey := armorKey k }
 
 /-- A revocation's body, read: the revocation signature. -/
 def preRevoke (body : String) : Except String Signature := do

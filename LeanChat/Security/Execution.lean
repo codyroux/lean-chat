@@ -25,7 +25,8 @@ assumptions that connect the two worlds are in `LeanChat.Trust.Assumptions`.
     it expects forward (what `lean-chat skip` does, see `Security.skip_exec`);
   - `rotate`: an honest user's key names its successor, another key of the deployment that the same
     person owns (Stage 45), in a rotation notice (`rotateTo`), whose bytes go on the wire (Stage 44,
-    `docs/PLAN.md` §10.4);
+    `docs/PLAN.md` §10.4); a key names one successor, so it may sign its notice again but never name
+    another key (Stage 51, D31);
   - `adopt`: an honest user's client moves its pin of a key to the successor a rotation notice
     names, the notice verifying under the pinned key (`verifyRotation`);
   - `unpin`: an honest user's client stops using a pin: a revocation recorded, a suspension (D23),
@@ -162,6 +163,7 @@ inductive Exec (w : World) : List CEvent → Prop
   | rotate {evs : List CEvent} {A A' : Fpr} {skA skA' : SecretKeyBlock} {time : Nat} {m : SignedMessage} :
       Exec w evs → w.honest A → w.secretKey A = some skA → w.secretKey A' = some skA' → A' ≠ A →
       w.owner A' = w.owner A → skA.rotateTo skA'.pub time = .ok m →
+      (∀ A'', CEvent.rotated A A'' ∈ evs → A'' = A') →
       Exec w (.wire m.serialize :: .rotated A A' :: evs)
   | adopt {evs : List CEvent} {B A A' : Fpr} {kA : KeyBlock} {skA' : SecretKeyBlock} {m : SignedMessage}
       {r : Rotation} :

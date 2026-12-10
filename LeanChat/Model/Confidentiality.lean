@@ -99,7 +99,7 @@ theorem text_secret (h : Run rcv bad evs) {A B : Agent} {n q time t : Nat}
     rintro (e | ht)
     · cases e
     · exact ih hs ((fake_analz_text (synth.mpair (synth.tag _) hX)).mp ht)
-  | rotate _ _ ih =>
+  | rotate _ _ _ ih =>
     simp only [List.mem_cons, reduceCtorEq, false_or] at hs
     rw [spies_says, rotSig, analz_insert_sign]
     rintro (e | ht)
@@ -172,7 +172,7 @@ theorem chatSig_parts_spies_origin (h : Run rcv bad evs) {a : Agent} {x : Msg}
     rcases chatSig_parts_insert_fake hX hs with hs | hx
     · exact origin_mono _ (ih hs)
     · exact Or.inr (synth_analz_mono (spies_mono _) hx)
-  | rotate _ _ ih => exact origin_mono _ (ih (by simpa [rotSig, chatSig] using hs))
+  | rotate _ _ _ ih => exact origin_mono _ (ih (by simpa [rotSig, chatSig] using hs))
   | adopt _ _ _ ih => exact origin_mono _ (ih (by simpa using hs))
 
 /-! ## Delivered only to the recipient -/
@@ -209,7 +209,7 @@ theorem delivered_only_to {bad : Set Agent} {evs : List Event} (h : Trace bad ev
     rcases hs with ⟨-, -, -, -, -, rfl⟩ | hs
     · exact absurd (used_of_delivered hd).2 ht'
     · exact ih hs hd
-  | fake _ _ ih | gen _ _ _ ih | oracle _ _ _ ih | rotate _ _ ih | adopt _ _ _ ih | skip _ _ _ ih =>
+  | fake _ _ ih | gen _ _ _ ih | oracle _ _ _ ih | rotate _ _ _ ih | adopt _ _ _ ih | skip _ _ _ ih =>
     simp only [List.mem_cons, reduceCtorEq, false_or] at hs hd
     exact ih hs hd
 

@@ -22,7 +22,11 @@ envelope), chat and rotation signatures must be binary, and messages must use AE
 49: only a mailbox's owner can read or empty it, and a full mailbox refuses new messages instead of
 dropping old ones (proved on the server's code). And stage 50: the server reads and checks each
 request before taking its lock (proved to answer exactly as before), and limits what one party can
-make it hold (bytes per mailbox, registrations per address).
+make it hold (bytes per mailbox, registrations per address). And stage 51: a key names one
+successor, so a client that sees a key name two suspends the contact (proved: two successors mean a
+stolen key); a rotation whose notice did not reach the server is kept and republished
+(`rotate --republish`); old keys are deleted 30 days after a rotation; and a server's operator can
+give a name locked by a revocation a new key (`lean-chat-server rebind`).
 
 - **OpenPGP in Lean.** Keys, signatures, encryption and the strict lean-chat message format,
   interoperating with gpg in every direction. C is used only for the primitives (Monocypher, BearSSL),

@@ -34,7 +34,8 @@ Rules (`Run`):
 * `skip`: honest `B` moves the number it expects from `A` forward (Stage 32), past messages that
   never arrived.
 * `rotate`: honest `A` names its successor `A'` in a rotation notice, `rotSig A A'` (Stage 43, D19):
-  a signature with the rotation tag on the two agents. The attacker sees it.
+  a signature with the rotation tag on the two agents. The attacker sees it. An honest key names
+  one successor (Stage 51, D31): `A` may sign its notice again, but never name another key.
 * `adopt`: honest `B` accepts a rotation notice the attacker can build, naming `A'` as `A`'s successor
   (`adopted B A A'`): what a client does when it moves a contact to a new key.
 
@@ -175,7 +176,9 @@ inductive Run (rcv : Receiver) (bad : Set Agent) : List Event → Prop
   | skip {evs : List Event} {B A : Agent} {j : Nat} :
       Run rcv bad evs → B ∉ bad → nextIn evs B A < j → Run rcv bad (.skipped B A j :: evs)
   | rotate {evs : List Event} {A A' : Agent} :
-      Run rcv bad evs → A ∉ bad → Run rcv bad (.says A .spy (rotSig A A') :: evs)
+      Run rcv bad evs → A ∉ bad →
+      (∀ A'', Event.says A .spy (rotSig A A'') ∈ evs → A'' = A') →
+      Run rcv bad (.says A .spy (rotSig A A') :: evs)
   | adopt {evs : List Event} {B A A' : Agent} :
       Run rcv bad evs → B ∉ bad → rotSig A A' ∈ synth (analz (spies bad evs)) →
       Run rcv bad (.adopted B A A' :: evs)

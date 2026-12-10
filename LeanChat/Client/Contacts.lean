@@ -23,7 +23,11 @@ Changes, all checked here, wherever they come from (a file, or the server):
   the rotation may have been made by whoever had the key (D23).
 * `applyRotation`: a notice naming a successor, signed by a contact's current, live key, moves the
   contact to the new key (which must pass `checkKey` and not be pinned already); the old key becomes
-  a former key, with the notice.
+  a former key, with the notice. A notice signed by a key the contact moved away from, naming
+  another successor than the one pinned, is a **conflict** (Stage 51, D31): a key names one
+  successor, so two mean someone else has the key (`Security.two_successors_leaked`), and the contact
+  is suspended if its current key was pinned by rotation through that key
+  (`applyRotation_conflict`).
 * `applyKeyBlock`: a key block (as gpg exports a revoked key) for a key we have pinned: its
   revocations are applied.
 
@@ -162,6 +166,19 @@ def applyRevocation (cs : List Contact) (sig : Signature) :
 
 /-! ## Rotations -/
 
+/-- The key pinned by rotation from `f`, among the contact's keys, if any. -/
+def Contact.successorOf (c : Contact) (f : List UInt8) : Option (List UInt8) :=
+  if c.rotatedFrom == some f then some c.fingerprint
+  else (c.former.find? (·.rotatedFrom == some f)).map (·.fingerprint)
+
+/-- Why a contact is suspended when its key `f` named a second successor (D31). -/
+def conflictReason (name : String) (f : List UInt8) : String :=
+  s!"{name}'s former key {hexOf (f.take 8)}… named two different keys as its successor, so someone else has that key and the rotation may not be {name}'s; check {name}'s fingerprint out of band and pin the key again"
+
+/-- Suspend the contacts named `name` (keeping an earlier reason). -/
+def suspendNamed (cs : List Contact) (name why : String) : List Contact :=
+  cs.map fun x => if x.name == name then { x with suspended := x.suspended.or (some why) } else x
+
 /-- What applying a rotation did. -/
 inductive RotationResult where
   | applied (contacts : List Contact) (message : String)
@@ -169,17 +186,38 @@ inductive RotationResult where
   | stale (name : String)
   /-- The notice is about a key no contact has or had. -/
   | unknown
+  /-- The notice is signed by a key a contact moved away from, and names another successor than the
+      one pinned (D31): the contacts, the contact suspended if its key depends on that rotation. -/
+  | conflict (contacts : List Contact) (message : String)
+
+/-- What a notice by the contact's former key `f` means: nothing new if it names the successor
+    pinned, or does not verify; otherwise a conflict (D31). -/
+def formerNotice (cs : List Contact) (c : Contact) (f : FormerKey) (notice : SignedMessage)
+    (newKey : KeyBlock) (r : Rotation) : RotationResult :=
+  match c.successorOf f.fingerprint with
+  | some s =>
+    if s != r.newFpr && (verifyRotation f.key newKey notice).toBool then
+      if c.rotationChain.contains f.fingerprint then
+        .conflict (suspendNamed cs c.name (conflictReason c.name f.fingerprint)) (conflictReason c.name f.fingerprint)
+      else
+        .conflict cs s!"a former key of {c.name} named two different keys as its successor, so someone else has it; {c.name}'s current key was pinned out of band since, so it is still used"
+    else .stale c.name
+  | none => .stale c.name
 
 /-- Move the contact whose current key is the notice's old key to the new key. The notice must be
     signed by that key, which must be live; the new key must pass `checkKey` at `now` and not be pinned
-    for another contact. `text` is the notice file, kept with the former key. -/
+    for another contact. `text` is the notice file, kept with the former key. A notice by a key the
+    contact moved away from is `formerNotice`. -/
 def applyRotation (cs : List Contact) (notice : SignedMessage) (text : String) (newKey : KeyBlock)
     (now : Nat) : Except String RotationResult := do
   let r ← Rotation.decode notice.literal.data
   match cs.find? (·.fingerprint == r.oldFpr) with
   | none =>
     match cs.find? (fun c => c.former.any (·.fingerprint == r.oldFpr)) with
-    | some c => return .stale c.name
+    | some c =>
+      match c.former.find? (·.fingerprint == r.oldFpr) with
+      | some f => return formerNotice cs c f notice newKey r
+      | none => return .stale c.name
     | none => return .unknown
   | some c =>
     if let some why := c.refusal then throw s!"not applied: {why}"
@@ -194,6 +232,34 @@ def applyRotation (cs : List Contact) (notice : SignedMessage) (text : String) (
                former := c.former ++ [fk] }
     return .applied (cs.map fun x => if x.name == c.name then c' else x)
       s!"{c.name} moved to a new key, named by the old one: {hexOf (r.newFpr.take 8)}…"
+
+/-- **A conflicting notice suspends the contact** (Stage 51, D31): a notice that is no contact's
+    current key's, verifies under a key contact `c` moved away from, and names another successor than
+    the one `c` pinned, is a conflict; when `c`'s key was pinned by rotation through that key, no
+    contact named `c.name` is live afterwards. -/
+theorem applyRotation_conflict {cs : List Contact} {notice : SignedMessage} {text : String}
+    {newKey : KeyBlock} {now : Nat} {r : Rotation} {c : Contact} {f : FormerKey} {s : List UInt8}
+    (hd : Rotation.decode notice.literal.data = .ok r)
+    (hcur : cs.find? (·.fingerprint == r.oldFpr) = none)
+    (hc : cs.find? (fun c => c.former.any (·.fingerprint == r.oldFpr)) = some c)
+    (hf : c.former.find? (·.fingerprint == r.oldFpr) = some f)
+    (hs : c.successorOf f.fingerprint = some s) (hne : s ≠ r.newFpr)
+    (hv : (verifyRotation f.key newKey notice).toBool = true)
+    (hch : c.rotationChain.contains f.fingerprint = true) :
+    ∃ cs', applyRotation cs notice text newKey now =
+        .ok (.conflict cs' (conflictReason c.name f.fingerprint)) ∧
+      ∀ c' ∈ cs', c'.name = c.name → c'.live = false := by
+  refine ⟨suspendNamed cs c.name (conflictReason c.name f.fingerprint), ?_, ?_⟩
+  · have hne' : (s != r.newFpr) = true := bne_iff_ne.mpr hne
+    simp only [applyRotation, hd, hcur, hc, hf, formerNotice, hs, hne', hv, hch, Bool.and_self,
+      ite_true, bind, Except.bind, pure, Except.pure]
+  · intro c' hm hn
+    obtain ⟨x, -, rfl⟩ := List.mem_map.mp hm
+    by_cases hx : (x.name == c.name) = true
+    · simp only [hx, ite_true, Contact.live, Contact.refusal]
+      split <;> cases x.suspended <;> rfl
+    · simp only [hx] at hn
+      exact absurd (beq_iff_eq.mpr hn) hx
 
 /-! ## Files -/
 
@@ -252,6 +318,7 @@ def applyUpdate (cs : List Contact) (u : Update) (now : Nat) :
     match ← applyRotation cs notice text k now with
     | .applied cs' m => return (cs', [m])
     | .stale name => throw s!"the notice is about a former key of {name}: nothing to do"
+    | .conflict cs' m => return (cs', [m])
     | .unknown => throw "the notice is about a key none of your contacts has pinned"
 
 end LeanChat.Client

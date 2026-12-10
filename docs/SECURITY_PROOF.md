@@ -114,6 +114,12 @@ In every run:
   contact to a new key because of a rotation notice, and Alice's key was not compromised, then
   Alice made that notice, naming that key. An attacker without her key cannot move her contacts to a
   key of its choosing. With her key it can (`adopted_of_bad`).
+- **A key names one successor** (`Model.two_successors_leaked`, Stage 51, D31). An honest client
+  never has one key name two different successors (it may sign the same notice again). So if
+  notices by Alice's key naming two different keys exist, her key is compromised. Concretely
+  (`Security.two_successors_leaked`): if honest clients moved from Alice's key to two different keys,
+  that key is leaked. A client that has moved from a key and is shown a notice from it naming
+  another key suspends the contact (`Client.applyRotation_conflict`), whichever notice came first.
 - **Freshness** (`Model.delivered_fresh`, `delivered_within`). A message is delivered only at a clock
   reading at most 30 days after its signed time. From an honest sender, it was also sent with that
   signed time.
@@ -346,7 +352,17 @@ why contacts are pinned by fingerprint (D25).
   compromised when the client adopted a rotation from it, the attacker could have named its own
   key; the theorems then say nothing about that contact (`pins_owned` assumes the keys rotated from
   were not leaked). A revocation for compromise of such a key makes the client stop using the keys
-  rotated from it (D23), and asks for a new fingerprint check.
+  rotated from it (D23), and asks for a new fingerprint check. Since Stage 51 (red-team F5) the
+  window is smaller: a client that sees both the genuine notice and the attacker's suspends the
+  contact (two successors mean a leaked key), and a former key is deleted 30 days after the
+  rotation. What remains: a contact who never sees the genuine notice (the server withholds it, or
+  the contact does not use the server) can still be moved by someone who stole the old key before
+  it was deleted, or from a backup.
+- **A revocation certificate locks the name on the server** (red-team F6). Whoever publishes a
+  user's certificate takes the name's key off the server: it names no successor, and the name stays
+  taken. Only the server's operator can bind the name to a new key (`lean-chat-server rebind`, D32),
+  after checking the new fingerprint with its owner out of band. `keygen` says to guard the
+  certificate like the key.
 - **Order across your own rotation is not claimed.** After you rotate, a contact's messages to your
   old key and to your new key are two streams (Stage 47). Each is delivered in the order it was
   written, with nothing missing unnoticed, but the server chooses how the two interleave.
