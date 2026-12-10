@@ -21,7 +21,9 @@ The parser accepts the packet framings gpg writes (legacy headers, partial lengt
 
 **Sealing** (`sealMessage`) signs the data with the chat tag (`signMessage`) and encrypts the signed message
 to the recipient (`encryptParts`). It checks that the result is a valid profile message instead of
-assuming it, so the proofs below can rely on it.
+assuming it, so the proofs below can rely on it. Since Stage 48 no code runs it (`trust-report` checks
+that only the protocol tags): `lean-chat dev seal` signs on its own (without a tag by default) and
+encrypts with `encryptSigned`.
 
 Proved:
 * `parseMessage_serialize`: every valid message parses back from its encoding, so
@@ -85,6 +87,16 @@ def parseMessage (input : List UInt8) : Except String Message :=
 def sealMessage (seed : Ed25519.Seed) (sender recipient : PublicKey) (rnd : EncryptionRandomness)
     (created : Nat) (data : List UInt8) : Option Message := do
   let sm ← signMessage seed sender created data
+  if ¬ sm.Valid then none
+  let (p, body) ← encryptParts recipient rnd sm.serialize
+  let m : Message := ⟨[p], body⟩
+  if ¬ m.Valid then none
+  return m
+
+/-- Encrypt a signed message to the recipient's encryption subkey (`lean-chat dev seal`, Stage 48):
+    as `sealMessage`, for a message signed beforehand. -/
+def encryptSigned (sm : SignedMessage) (recipient : PublicKey) (rnd : EncryptionRandomness) :
+    Option Message := do
   if ¬ sm.Valid then none
   let (p, body) ← encryptParts recipient rnd sm.serialize
   let m : Message := ⟨[p], body⟩

@@ -123,8 +123,10 @@ theorem readTag_of_checkChatTag {sig : Signature} (h : checkChatTag sig = .ok ()
   unfold checkChatTag at h
   unfold readTag
   split at h
-  · rename_i ht; simp [ht]
-  · split at h <;> cases h
+  · cases h
+  · split at h
+    · rename_i ht; simp [ht]
+    · split at h <;> cases h
 
 /-! ## Honest steps simulate -/
 

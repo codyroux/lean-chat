@@ -258,7 +258,7 @@ register, with justifications, is [ASSUMPTIONS.md](ASSUMPTIONS.md). In short:
 | `keyBinding` | The key you pinned for a contact out of band is really theirs. You checked the fingerprint with them. Keys pinned later by rotation need no such check (Stage 45). |
 | `localSecrecy` | Honest users' secret-key files are not read by the attacker. |
 | `rngFresh` | Message ids from the OS random generator do not repeat. |
-| `signatureDomain` | Honest keys never make chat- or rotation-tagged signatures outside lean-chat. |
+| `signatureDomain` | Honest keys never make chat- or rotation-tagged signatures outside lean-chat. lean-chat itself makes them only when it composes a message or rotates a key: its developer tools sign without a tag unless asked, and never tag an envelope or a notice (Stage 48, checked by `trust-report`). What is left is signing lean-chat data by hand with gpg and the lean-chat notation. |
 | `localStateIntegrity` | A client's inbox is never rolled back, and a key receives in one profile only. |
 | `sendStateIntegrity` | A client's sent counters are never rolled back, and a key sends from one profile only. |
 | `wellFormedKeys` | Honest keys are as `lean-chat keygen` makes them (one encryption subkey). Used only to prove the replay case of `ReadDerivable`. |

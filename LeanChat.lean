@@ -38,6 +38,7 @@ import LeanChat.Protocol.Concrete
 import LeanChat.OpenPGP.KeyCheck
 import LeanChat.OpenPGP.Revocation
 import LeanChat.Protocol.Rotation
+import LeanChat.Protocol.DevSign
 import LeanChat.Client.State
 import LeanChat.Client.Store
 import LeanChat.Client.Commands
@@ -121,6 +122,8 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
   certificates (with the sign/verify and read-back proofs); `LeanChat.Protocol.Rotation` — rotation
   notices signed by the old key with their own tag (with the encoding, sign/verify and
   domain-separation proofs) (Stage 41, `docs/PLAN.md` §10.4).
+* `LeanChat.Protocol.DevSign` — the developer tools' `--chat-tag`, refused for envelopes and notices,
+  with the proof that no client accepts a message holding such a signature (Stage 48, §10.5).
 * `LeanChat.Client.Contacts` — contacts with their former keys; revocations and rotation notices
   applied to them, and the update files that carry them (Stage 42).
 * `LeanChat.Client.State` — the profile's state (inbox of messages and skips, held messages, sent

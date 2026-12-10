@@ -131,11 +131,17 @@ def findSessionKey (keys : List SecretKey) (pkesks : List (List UInt8)) :
     | _ :: _ =>
       .error ((attempts.findSome? fun | .error e => some e | .ok _ => none).getD sessionKeyError)
 
+/-- A session key for another cipher than AES-256 (Stage 48, red-team F7c): lean-chat encrypts only
+    with AES-256, and its keys ask for nothing else. -/
+def cipherError (algo : UInt8) : String :=
+  s!"the message is encrypted with cipher {algo}; lean-chat accepts only AES-256 ({sessionCipher})"
+
 /-- Decrypt an encrypted message with our secret encryption subkeys: the plaintext packet bytes,
-    released only after the integrity check. -/
+    released only after the integrity check. The session key must be for AES-256. -/
 def decryptPackets (keys : List SecretKey) (ps : List Packet) : Except String (List UInt8) := do
   let (pkesks, body) ← splitEncrypted ps
-  let (_, key) ← findSessionKey keys pkesks
+  let (algo, key) ← findSessionKey keys pkesks
+  if algo ≠ sessionCipher then throw (cipherError algo)
   match Aes.Key.ofBytes? (Bytes.ofList key) with
   | some k => Seipd.decrypt k body
   | none => .error sessionKeyError
@@ -145,7 +151,8 @@ def decryptPackets (keys : List SecretKey) (ps : List Packet) : Except String (L
 def decryptWithKey (keys : List SecretKey) (ps : List Packet) :
     Except String (List UInt8 × List UInt8) := do
   let (pkesks, body) ← splitEncrypted ps
-  let (_, key) ← findSessionKey keys pkesks
+  let (algo, key) ← findSessionKey keys pkesks
+  if algo ≠ sessionCipher then throw (cipherError algo)
   match Aes.Key.ofBytes? (Bytes.ofList key) with
   | some k => return (key, ← Seipd.decrypt k body)
   | none => .error sessionKeyError
@@ -225,13 +232,45 @@ theorem decryptPackets_eq (keys : List SecretKey) (ps : List Packet) :
     cases findSessionKey keys pkesks with
     | error => rfl
     | ok r =>
-      obtain ⟨_, key⟩ := r
+      obtain ⟨algo, key⟩ := r
       simp only
-      cases Aes.Key.ofBytes? (Bytes.ofList key) with
-      | none => rfl
-      | some k =>
-        simp only
-        cases Seipd.decrypt k body <;> rfl
+      by_cases ha : algo = sessionCipher
+      · simp only [ha, ne_eq, not_true_eq_false, ↓reduceIte]
+        cases Aes.Key.ofBytes? (Bytes.ofList key) with
+        | none => rfl
+        | some k =>
+          simp only
+          cases Seipd.decrypt k body <;> rfl
+      · simp [ha, throw, throwThe, MonadExceptOf.throw, Except.map]
+
+/-- **Only AES-256** (Stage 48, F7c): whatever `decryptWithKey` opens, it opened with a session key
+    that a PKESK addressed to one of our keys gave for AES-256. -/
+theorem decryptWithKey_aes256 {keys : List SecretKey} {ps : List Packet} {key plain : List UInt8}
+    (h : decryptWithKey keys ps = .ok (key, plain)) :
+    ∃ pkesks body, splitEncrypted ps = .ok (pkesks, body) ∧
+      findSessionKey keys pkesks = .ok (sessionCipher, key) := by
+  unfold decryptWithKey at h
+  cases hs : splitEncrypted ps with
+  | error => simp [hs, bind, Except.bind] at h
+  | ok r =>
+    obtain ⟨pkesks, body⟩ := r
+    cases hf : findSessionKey keys pkesks with
+    | error => simp [hs, hf, bind, Except.bind] at h
+    | ok r =>
+      obtain ⟨algo, key'⟩ := r
+      by_cases ha : algo = sessionCipher
+      · subst ha
+        refine ⟨pkesks, body, rfl, ?_⟩
+        simp only [hs, hf, bind, Except.bind, ne_eq, not_true_eq_false, ↓reduceIte] at h
+        cases hk : Aes.Key.ofBytes? (Bytes.ofList key') with
+        | none => simp [hk] at h
+        | some k =>
+          cases hd : Seipd.decrypt k body with
+          | error => simp [hk, hd] at h
+          | ok p =>
+            simp [hk, hd, pure, Except.pure] at h
+            rw [← h.1]; exact hf
+      · simp [hs, hf, ha, bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at h
 
 /-- **The recipient decrypts what was encrypted to it, with the session key it was encrypted
     under.** If `k` is a secret ECDH subkey whose point is `R = X25519(s, 9)`, then for any

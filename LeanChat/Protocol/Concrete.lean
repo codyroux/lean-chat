@@ -2,6 +2,7 @@ import Lean.Data.Json
 import LeanChat.OpenPGP.Message
 import LeanChat.OpenPGP.KeyGen
 import LeanChat.Protocol.Core
+import LeanChat.Crypto.Random
 import LeanChat.Util.Hex
 
 /-!
@@ -183,7 +184,7 @@ def receive (me : SecretKeyBlock) (contacts : Contacts) (now : Nat) (next : List
 
 /-- A fresh message id. -/
 def freshId : IO (List UInt8) := do
-  return Bytes.toList (← IO.getRandomBytes 16)
+  return Bytes.toList (← Crypto.Random.bytes 16)
 
 /-- Compose with a fresh id and randomness, at the current time. -/
 def composeIO (me : SecretKeyBlock) (to : KeyBlock) (seq : Nat) (body : List UInt8) :
@@ -222,6 +223,29 @@ theorem unsealBytes_eq (me : SecretKeyBlock) (w : List UInt8) :
       obtain ⟨key, plain⟩ := r
       simp only [Except.map]
       cases readSignedMessage plain <;> rfl
+
+/-- **What `receive` accepts was signed binary and encrypted with AES-256** (Stage 48, red-team
+    F7b, F7c): its signature has type 0x00, and the session key that opened it came, for AES-256,
+    from a PKESK addressed to one of the receiver's keys. -/
+theorem receive_binary_aes256 {me : SecretKeyBlock} {cs : Contacts} {now : Nat} {next : List UInt8 → Nat}
+    {w : List UInt8} {e : ByteEnvelope} (h : receive me cs now next w = .ok e) :
+    ∃ sm, unsealBytes me w = .ok sm ∧ sm.sig.sigType = 0x00 ∧
+      ∃ m pkesks body key, parseMessage w = .ok m ∧ splitEncrypted m.packets = .ok (pkesks, body) ∧
+        findSessionKey me.decryptionKeys pkesks = .ok (sessionCipher, key) := by
+  obtain ⟨s, c, hu, -, -, -, ht, -⟩ := (Core.receive_eq_ok (S := scheme)).mp h
+  refine ⟨s, hu, checkChatTag_binary ht, ?_⟩
+  have hu' : unsealBytes me w = .ok s := hu
+  rw [unsealBytes_eq] at hu'
+  unfold unsealParts at hu'
+  cases hm : parseMessage w with
+  | error => simp [hm, bind, Except.bind, Except.map] at hu'
+  | ok m =>
+    cases hd : decryptWithKey me.decryptionKeys m.packets with
+    | error => simp [hm, hd, bind, Except.bind, Except.map] at hu'
+    | ok r =>
+      obtain ⟨key, plain⟩ := r
+      obtain ⟨pk, body, hs, hf⟩ := decryptWithKey_aes256 hd
+      exact ⟨m, pk, body, key, rfl, hs, hf⟩
 
 /-- The signed message `k.signMessage` makes, from the Ed25519 seed behind a consistent key. -/
 theorem signMessage_of_consistent {k : SecretKey} (hk : k.consistent = true)

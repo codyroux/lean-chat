@@ -16,7 +16,9 @@ are stages 46–52 (§10.5). Stage 46 is done: what the server or a contact send
 on the terminal, for a message (proved, and checked by `trust-report`). So is stage 47: after you
 rotate, your contacts' messages to your old and new keys are numbered and checked apart, so none is
 lost or taken for a replay, and a held message that fails in its turn is reported (proved: the
-client with all its keys is a run of the model).
+client with all its keys is a run of the model). And stage 48: only the protocol makes lean-chat
+signatures (`dev pgp-sign` and `dev seal` no longer tag what they sign, unless asked, and never an
+envelope), chat and rotation signatures must be binary, and messages must use AES-256.
 
 - **OpenPGP in Lean.** Keys, signatures, encryption and the strict lean-chat message format,
   interoperating with gpg in every direction. C is used only for the primitives (Monocypher, BearSSL),
@@ -104,12 +106,13 @@ Developer tools:
 ```bash
 lake exe lean-chat keygen 'Alice <alice@example.org>' alice   # writes alice.pub.asc and alice.sec.asc
 lake exe lean-chat dev pgp-dump alice.pub.asc                   # packets, fingerprints, self-signatures
-echo hi | lake exe lean-chat dev pgp-sign alice.sec.asc -o hi.asc   # a signed message with the chat tag
-lake exe lean-chat dev pgp-verify --require-tag alice.pub.asc hi.asc  # also: gpg --verify hi.asc
+echo hi | lake exe lean-chat dev pgp-sign alice.sec.asc -o hi.asc   # a signed message (no lean-chat tag)
+lake exe lean-chat dev pgp-verify alice.pub.asc hi.asc               # also: gpg --verify hi.asc
 echo secret | lake exe lean-chat dev pgp-encrypt alice.pub.asc -o s.asc   # also: gpg --encrypt -z 0
 lake exe lean-chat dev pgp-decrypt alice.sec.asc s.asc                 # also: gpg --decrypt s.asc
 echo hi bob | lake exe lean-chat dev seal alice.sec.asc bob.pub.asc -o m.asc  # sign, then encrypt
-lake exe lean-chat dev open --require-tag bob.sec.asc alice.pub.asc m.asc     # decrypt, then verify
+lake exe lean-chat dev open bob.sec.asc alice.pub.asc m.asc                   # decrypt, then verify
+echo hi bob | lake exe lean-chat dev compose alice.sec.asc bob.pub.asc -o c.asc  # a chat message, as send makes it
 bash scripts/interop-gpg.sh                                     # every direction against your gpg
 ```
 

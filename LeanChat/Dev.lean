@@ -11,6 +11,7 @@ import LeanChat.Crypto.Cfb
 import LeanChat.Crypto.KeyWrap
 import LeanChat.OpenPGP.Dump
 import LeanChat.OpenPGP.Message
+import LeanChat.Protocol.DevSign
 import LeanChat.Protocol.Envelope
 import LeanChat.Client.Keygen
 import LeanChat.Net.HttpClient
@@ -300,20 +301,29 @@ def timeOrNow (time : Option String) : IO Nat :=
     | none => throw (IO.userError s!"not a time: {t}")
   | none => KeyGen.now
 
-/-- `pgp-sign SECRETKEY [FILE] [--time T] [-o OUT]`: an armored signed message carrying the chat tag. -/
+/-- Sign `data` with `k`: without a lean-chat tag, or with the chat tag if `chatTag`, refused for
+    data that looks like lean-chat's own (`Protocol.devSignTagged`, Stage 48, red-team F3). -/
+def devSign (k : SecretKey) (chatTag : Bool) (created : Nat) (data : List UInt8) : IO SignedMessage :=
+  match (if chatTag then Protocol.devSignTagged k created data else k.signPlain created data) with
+  | .ok sm => pure sm
+  | .error e => throw (IO.userError e)
+
+/-- `pgp-sign SECRETKEY [FILE] [--chat-tag] [--time T] [-o OUT]`: an armored signed message, without
+    a lean-chat tag (as `gpg --sign` makes); with `--chat-tag`, carrying the chat tag (`devSign`). -/
 def pgpSign (args : List String) : IO UInt32 := do
+  let chatTag := args.contains "--chat-tag"
+  let args := args.filter (· != "--chat-tag")
   match takeOption "--time" args with
   | .error e => IO.eprintln s!"lean-chat dev pgp-sign: {e}"; return 2
   | .ok (time, args) =>
     withArgs "pgp-sign" 2 args fun a => do
       let some keyFile := a.positional.head?
-        | throw (IO.userError "usage: pgp-sign SECRETKEY [FILE] [--time T] [-o OUT]")
+        | throw (IO.userError "usage: pgp-sign SECRETKEY [FILE] [--chat-tag] [--time T] [-o OUT]")
       let b ← readSecretKey keyFile
       let created ← timeOrNow time
       let data ← readInput a.positional[1]?
-      match b.primary.signMessage created (Bytes.toList data) with
-      | .ok m => writeOutput a.output (Armor.encode { kind := .message, data := Bytes.ofList m.serialize }).toUTF8
-      | .error e => throw (IO.userError e)
+      let m ← devSign b.primary chatTag created (Bytes.toList data)
+      writeOutput a.output (Armor.encode { kind := .message, data := Bytes.ofList m.serialize }).toUTF8
 
 /-- Print the verdict on a signature by `b`'s primary key, and the chat tag status. Whether the
     signature is accepted: good, and tagged if `requireTag`. -/
@@ -459,11 +469,14 @@ def readMessage (raw : ByteArray) : IO Message := do
   | .error e => throw (IO.userError s!"not a lean-chat message: {e}")
 
 /--
-`seal SECRETKEY RECIPIENTKEY [FILE] [--time T] [-o OUT]`: sign FILE with SECRETKEY's primary key (with
-the chat tag) and encrypt the signed message to RECIPIENTKEY's encryption subkey; an armored message.
+`seal SECRETKEY RECIPIENTKEY [FILE] [--chat-tag] [--time T] [-o OUT]`: sign FILE with SECRETKEY's
+primary key (without a lean-chat tag; with `--chat-tag`, as `devSign`) and encrypt the signed message
+to RECIPIENTKEY's encryption subkey; an armored message. A chat message is made with `compose`.
 `--insecure-fixed-random HEX` replaces the OS randomness, for reproducible test fixtures only.
 -/
 def sealCmd (args : List String) : IO UInt32 := do
+  let chatTag := args.contains "--chat-tag"
+  let args := args.filter (· != "--chat-tag")
   match takeOption "--time" args with
   | .error e => IO.eprintln s!"lean-chat dev seal: {e}"; return 2
   | .ok (time, args) =>
@@ -473,21 +486,59 @@ def sealCmd (args : List String) : IO UInt32 := do
     withArgs "seal" 3 args fun a => do
       let (secFile, recFile) ← match a.positional with
         | s :: r :: _ => pure (s, r)
-        | _ => throw (IO.userError "usage: seal SECRETKEY RECIPIENTKEY [FILE] [--time T] [-o OUT]")
+        | _ => throw (IO.userError "usage: seal SECRETKEY RECIPIENTKEY [FILE] [--chat-tag] [--time T] [-o OUT]")
       let me ← readSecretKey secFile
       let recipient ← readPublicKey recFile
       let sub ← match recipient.encryptionKey with
         | .ok k => pure k
         | .error e => throw (IO.userError s!"{recFile}: {e}")
-      let seed : Crypto.Ed25519.Seed ← orFail "secret key" (BytesN.ofBytes? (Bytes.ofList me.primarySecret))
       let created ← timeOrNow time
       let data ← readInput a.positional[2]?
       let rnd ← match fixed with
         | some h => fixedRandomness h
         | none => EncryptionRandomness.generate
-      let some m := sealMessage seed me.pub.primary sub rnd created (Bytes.toList data)
-        | throw (IO.userError "sealing failed (not an Ed25519 signing key, or a primitive broke its contract)")
+      let sm ← devSign me.primary chatTag created (Bytes.toList data)
+      let some m := encryptSigned sm sub rnd
+        | throw (IO.userError "sealing failed (a primitive broke its contract)")
       writeOutput a.output (Armor.encode { kind := .message, data := Bytes.ofList m.serialize }).toUTF8
+
+/--
+`compose SECRETKEY RECIPIENTKEY [FILE] [--seq N] [--time T] [--id HEX] [-o OUT]`: a lean-chat message
+from SECRETKEY to RECIPIENTKEY with the text in FILE, numbered N (0 by default), built exactly as
+`lean-chat send` builds it (`Protocol.Concrete.compose`, Stage 48): the way to make a tagged chat
+message by hand. `--insecure-fixed-random HEX` is for reproducible test fixtures only.
+-/
+def composeCmd (args : List String) : IO UInt32 := do
+  match takeOption "--seq" args with
+  | .error e => IO.eprintln s!"lean-chat dev compose: {e}"; return 2
+  | .ok (seqArg, args) =>
+  let some seq := (seqArg.getD "0").toNat?
+    | IO.eprintln s!"lean-chat dev compose: --seq: not a number"; return 2
+  match takeOption "--time" args with
+  | .error e => IO.eprintln s!"lean-chat dev compose: {e}"; return 2
+  | .ok (time, args) =>
+  match takeOption "--id" args with
+  | .error e => IO.eprintln s!"lean-chat dev compose: {e}"; return 2
+  | .ok (id, args) =>
+  match takeOption "--insecure-fixed-random" args with
+  | .error e => IO.eprintln s!"lean-chat dev compose: {e}"; return 2
+  | .ok (fixed, args) =>
+    withArgs "compose" 3 args fun a => do
+      let (secFile, recFile) ← match a.positional with
+        | s :: r :: _ => pure (s, r)
+        | _ => throw (IO.userError "usage: compose SECRETKEY RECIPIENTKEY [FILE] [--seq N] [--time T] [--id HEX] [-o OUT]")
+      let me ← readSecretKey secFile
+      let recipient ← readPublicKey recFile
+      let msgId ← match id with
+        | some h => pure (Bytes.toList (← hexArg "--id" 16 h).val)
+        | none => Protocol.Concrete.freshId
+      let rnd ← match fixed with
+        | some h => fixedRandomness h
+        | none => EncryptionRandomness.generate
+      let body := Bytes.toList (← readInput a.positional[2]?)
+      match Protocol.Concrete.compose me recipient msgId seq (← timeOrNow time) rnd body with
+      | .ok w => writeOutput a.output (Armor.encode { kind := .message, data := Bytes.ofList w }).toUTF8
+      | .error e => throw (IO.userError e)
 
 def openUsage : String := "usage: lean-chat dev open [--require-tag] SECRETKEY SENDERKEY [FILE] [-o OUT]"
 
@@ -669,10 +720,12 @@ def spec : Cli.Spec where
       stage := 4, handler := some ed25519Verify },
     { name := "pgp-dump", summary := "list OpenPGP packets:  pgp-dump [--gpg] [FILE] (binary or armored; --gpg: gpg --list-packets format)",
       stage := 6, handler := some pgpDump },
-    { name := "pgp-sign", summary := "make a signed message with the chat tag:  pgp-sign SECRETKEY [FILE] [--time T] [-o OUT]",
+    { name := "pgp-sign", summary := "make a signed message (no lean-chat tag; --chat-tag: the chat tag, refused on envelopes):  pgp-sign SECRETKEY [FILE] [--chat-tag] [--time T] [-o OUT]",
       stage := 10, handler := some pgpSign },
-    { name := "seal", summary := "sign and encrypt:  seal SECRETKEY RECIPIENTKEY [FILE] [--time T] [-o OUT]",
+    { name := "seal", summary := "sign and encrypt (no lean-chat tag; --chat-tag as pgp-sign):  seal SECRETKEY RECIPIENTKEY [FILE] [--chat-tag] [--time T] [-o OUT]",
       stage := 12, handler := some sealCmd },
+    { name := "compose", summary := "a lean-chat message, as send makes it:  compose SECRETKEY RECIPIENTKEY [FILE] [--seq N] [--time T] [--id HEX] [-o OUT]",
+      stage := 48, handler := some composeCmd },
     { name := "open", summary := "decrypt and verify:  open [--require-tag] SECRETKEY SENDERKEY [FILE] [-o OUT] (exit 0 good, 1 bad)",
       stage := 12, handler := some openCmd },
     { name := "envelope", summary := "a chat envelope:  envelope FROMKEY TOKEY [FILE] [--id HEX] [--seq N] [--time T] [-o OUT]",

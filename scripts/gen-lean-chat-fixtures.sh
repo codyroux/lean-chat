@@ -14,8 +14,8 @@
 #   hello-enc-to-bob.gpg       ../gpg/hello.txt encrypted by gpg to the subkey; the script checks that gpg
 #                              decrypts it with the imported secret subkey (lean-chat decrypts it in S11)
 # Signed messages (Stage 10):
-#   hello-signed-by-us.asc     ../gpg/hello.txt signed by `lean-chat dev pgp-sign` (reproducible: Ed25519
-#                              is deterministic and the time is fixed); carries the chat tag
+#   hello-signed-by-us.asc     ../gpg/hello.txt signed by `lean-chat dev pgp-sign --chat-tag` (reproducible:
+#                              Ed25519 is deterministic and the time is fixed); carries the chat tag
 #   hello-signed-by-us.verify  gpg's status lines for `--verify` of it; the script fails unless gpg
 #                              reports a good signature and the notation, and returns the data unchanged
 #   hello-signed-by-gpg.gpg    gpg --sign -z 0 of ../gpg/hello.txt with Bob's imported key (no chat tag)
@@ -42,8 +42,8 @@
 # and a `.packets` file (`gpg --list-only --list-packets`: outer packets only) for each.
 # Sealed messages (Stage 12), between Bob and Dana, a second reproducible lean-chat key:
 #   dana.pub.asc, dana.sec.asc     Dana's key, from fixed secrets like Bob's
-#   hello-sealed-by-us.asc     ../gpg/hello.txt sealed by `lean-chat dev seal`: signed by Dana (with the chat
-#                              tag) and encrypted to Bob; reproducible
+#   hello-sealed-by-us.asc     ../gpg/hello.txt sealed by `lean-chat dev seal --chat-tag`: signed by Dana
+#                              (with the chat tag) and encrypted to Bob; reproducible
 #   hello-sealed-by-us.decrypt gpg's status lines for decrypting it; the script fails unless gpg decrypts it
 #                              (good MDC) to exactly ../gpg/hello.txt and reports a good signature by Dana
 #                              with the lean-chat notation
@@ -107,7 +107,7 @@ fi
 
 # Signed messages: ours, checked by gpg, and gpg's, for lean-chat to check.
 rm -f hello-signed-by-us.asc
-(cd "$root" && lake exe lean-chat dev pgp-sign "$out/bob.sec.asc" "$hello" --time "$created" \
+(cd "$root" && lake exe lean-chat dev pgp-sign --chat-tag "$out/bob.sec.asc" "$hello" --time "$created" \
   -o "$out/hello-signed-by-us.asc")
 gpg --batch --status-fd 1 --verify hello-signed-by-us.asc > hello-signed-by-us.verify 2>/dev/null || true
 for want in '^\[GNUPG:\] GOODSIG ' '^\[GNUPG:\] NOTATION_NAME protocol@lean-chat$' '^\[GNUPG:\] NOTATION_DATA v1$'; do
@@ -186,7 +186,7 @@ rm -f dana.pub.asc dana.sec.asc
 gpg_ --import dana.pub.asc
 gpg_ --import dana.sec.asc
 dana_keyid="$(gpg --with-colons --list-keys dana@example.org | awk -F: '/^pub:/ { print $5; exit }')"
-(cd "$root" && lake exe lean-chat dev seal "$out/dana.sec.asc" "$out/bob.pub.asc" "$hello" \
+(cd "$root" && lake exe lean-chat dev seal --chat-tag "$out/dana.sec.asc" "$out/bob.pub.asc" "$hello" \
   --time "$created" --insecure-fixed-random "$fixed_random" -o "$out/hello-sealed-by-us.asc")
 gpg_ --status-fd 1 --output decrypted.tmp --decrypt hello-sealed-by-us.asc > hello-sealed-by-us.decrypt || true
 for want in '^\[GNUPG:\] DECRYPTION_OKAY$' '^\[GNUPG:\] GOODMDC$' "^\\[GNUPG:\\] GOODSIG $dana_keyid " \

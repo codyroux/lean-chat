@@ -95,12 +95,38 @@ def signMessage (seed : Crypto.Ed25519.Seed) (key : PublicKey) (created : Nat) (
   return { onePass := ⟨0x00, 8, Bytes.toList key.keyId, true⟩,
            literal := ⟨0x62, [], created, data⟩, sig }
 
-/-- Sign with a secret key; fails if it is not an Ed25519 signing key. -/
+/-- Sign with a secret key; fails if it is not an Ed25519 signing key. With the chat tag: only the
+    protocol (`Concrete.scheme`, for `compose`) and the guarded developer signing
+    (`Protocol.DevSign`) may call it, which `trust-report` checks (Stage 48, red-team F3). -/
 def SecretKey.signMessage (k : SecretKey) (created : Nat) (data : List UInt8) :
     Except String SignedMessage :=
   match k.pub.material, (BytesN.ofBytes? (Bytes.ofList k.secret) : Option Crypto.Ed25519.Seed) with
   | .ed25519 _, some seed =>
     match OpenPGP.signMessage seed k.pub created data with
+    | some m => .ok m
+    | none => .error "signing failed: a primitive returned a result of the wrong size"
+  | .ed25519 _, none => .error "malformed Ed25519 secret"
+  | .cv25519 .., _ => .error "an encryption key cannot make signatures"
+
+/-- The hashed subpackets of a signature without a lean-chat tag (Stage 48): issuer fingerprint and
+    creation time. -/
+def plainSubpackets (key : PublicKey) (created : Nat) : List RawSubpacket :=
+  [Subpacket.issuerFingerprint (Bytes.toList key.fingerprint), Subpacket.creationTime created]
+
+/-- Sign `data` with the Ed25519 seed of `key`, at time `created`, **without** a lean-chat tag: what
+    `lean-chat dev pgp-sign` and `dev seal` make by default (Stage 48). As `gpg --sign` makes. -/
+def signPlainMessage (seed : Crypto.Ed25519.Seed) (key : PublicKey) (created : Nat) (data : List UInt8) :
+    Option SignedMessage := do
+  let sig ← sign seed 0x00 8 (plainSubpackets key created) (issuerHints key) data
+  return { onePass := ⟨0x00, 8, Bytes.toList key.keyId, true⟩,
+           literal := ⟨0x62, [], created, data⟩, sig }
+
+/-- `signPlainMessage` with a secret key; fails if it is not an Ed25519 signing key. -/
+def SecretKey.signPlain (k : SecretKey) (created : Nat) (data : List UInt8) :
+    Except String SignedMessage :=
+  match k.pub.material, (BytesN.ofBytes? (Bytes.ofList k.secret) : Option Crypto.Ed25519.Seed) with
+  | .ed25519 _, some seed =>
+    match OpenPGP.signPlainMessage seed k.pub created data with
     | some m => .ok m
     | none => .error "signing failed: a primitive returned a result of the wrong size"
   | .ed25519 _, none => .error "malformed Ed25519 secret"
@@ -124,9 +150,16 @@ def verifyMessage (key : PublicKey) (m : SignedMessage) : Except String Unit := 
   checkOnePass key m
   verifyDocument key m.sig m.literal.data
 
-/-- The chat tag must be in the hashed area (`docs/PLAN.md` §2.2, check 3). -/
+/-- The error for a signature that is not binary. -/
+def notBinaryError (sig : Signature) : String :=
+  s!"a lean-chat signature must be a binary document signature (type 0x00), not type 0x{upperHex (ByteArray.mk #[sig.sigType])}"
+
+/-- The chat tag must be in the hashed area (`docs/PLAN.md` §2.2, check 3), on a binary document
+    signature (Stage 48, red-team F7b: a text signature, type 0x01, also verifies over the data with
+    its line endings changed). -/
 def checkChatTag (sig : Signature) : Except String Unit :=
-  if sig.hasChatTag then .ok ()
+  if sig.sigType ≠ 0x00 then .error (notBinaryError sig)
+  else if sig.hasChatTag then .ok ()
   else if (notations sig.unhashed).contains chatTag then
     .error "the lean-chat tag is only in the unhashed area, which the signature does not cover"
   else .error "the signature does not carry the lean-chat tag (protocol@lean-chat=v1): it was not made for lean-chat"
@@ -137,6 +170,13 @@ def verifyChatMessage (key : PublicKey) (m : SignedMessage) : Except String Unit
   checkChatTag m.sig
 
 /-! ## Proofs -/
+
+/-- **A chat signature is binary** (Stage 48, F7b): whatever passes check 3 has type 0x00. -/
+theorem checkChatTag_binary {sig : Signature} (h : checkChatTag sig = .ok ()) : sig.sigType = 0x00 := by
+  unfold checkChatTag at h
+  split at h
+  · cases h
+  · rename_i hb; exact Classical.not_not.mp hb
 
 theorem parseSignedMessage_packets (m : SignedMessage) (hv : m.Valid) :
     parseSignedMessage m.packets = .ok m := by
@@ -196,7 +236,34 @@ theorem verifyChatMessage_signMessage (h : Trust.Contracts.Primitives) (seed : C
       Signature.creationTime?, Signature.hasChatTag, notations, Subpacket.find?, Subpacket.time?, hlen,
       Subpacket.issuerFingerprint, Subpacket.creationTime, Subpacket.issuerKeyId, Notation.subpacket,
       chatTag_decode, Subpacket.creationTimeType, Subpacket.issuerFingerprintType, Subpacket.issuerKeyIdType,
-      Subpacket.notationType, hhd, hun, hc, List.forIn_cons, List.forIn_nil, chatTag_beq]
+      Subpacket.notationType, hhd, hun, hc, List.forIn_cons, List.forIn_nil, chatTag_beq, hty]
     rfl
+
+/-- **A plain signature carries no lean-chat tag** (Stage 48, F3): neither the chat tag nor the
+    rotation tag, so what `dev pgp-sign` and `dev seal` make by default fails check 3. -/
+theorem signPlainMessage_no_tags {seed : Crypto.Ed25519.Seed} {key : PublicKey} {created : Nat}
+    {data : List UInt8} {m : SignedMessage} (hs : signPlainMessage seed key created data = some m) :
+    m.sig.hasChatTag = false ∧ m.sig.hasRotationTag = false ∧ m.literal.data = data := by
+  unfold signPlainMessage at hs
+  cases hsig : sign seed 0x00 8 (plainSubpackets key created) (issuerHints key) data with
+  | none => simp [hsig] at hs
+  | some sig =>
+    simp only [hsig, Option.bind_eq_bind, Option.bind_some, Option.pure_def, Option.some.injEq] at hs
+    subst hs
+    obtain ⟨-, -, hhd, -⟩ := sign_fields hsig
+    simp [Signature.hasChatTag, Signature.hasRotationTag, hhd, plainSubpackets, notations,
+      Subpacket.issuerFingerprint, Subpacket.creationTime, Subpacket.issuerFingerprintType,
+      Subpacket.creationTimeType, Subpacket.notationType]
+
+theorem SecretKey.signPlain_no_tags {k : SecretKey} {created : Nat} {data : List UInt8}
+    {m : SignedMessage} (hs : k.signPlain created data = .ok m) :
+    m.sig.hasChatTag = false ∧ m.sig.hasRotationTag = false ∧ m.literal.data = data := by
+  unfold SecretKey.signPlain at hs
+  split at hs
+  · split at hs
+    · rename_i hp; cases hs; exact signPlainMessage_no_tags hp
+    · cases hs
+  · cases hs
+  · cases hs
 
 end LeanChat.OpenPGP

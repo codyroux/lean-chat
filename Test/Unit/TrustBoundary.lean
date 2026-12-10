@@ -3,6 +3,7 @@ import Test.Framework
 -- Imported so that the fixture's .olean files are built before the test runs.
 import Test.Fixtures.TrustViolations
 import Test.Fixtures.References
+import Test.Fixtures.SigningRefs
 import Audit.References
 
 /-!
@@ -72,9 +73,26 @@ def referencesSuite : Suite := .mk "reference-rules" do
   check "fixture: the allowed namespace and its callers are accepted"
     (!v.any fun x => (`RefFixture.Out).isPrefixOf x.decl || x.decl == `RefFixture.good ||
       x.decl == `RefFixture.goodAll)
+  -- The signing and randomness rules (Stage 48), each scoped to a fixture that breaks it.
+  let signEnv ← Audit.load { root := `Test.Fixtures.SigningRefs }
+  let inFixture (n : Nat) : Array Name :=
+    match Audit.leanChatRules[n]? with
+    | some r => ({ r with scope := `Test.Fixtures.SigningRefs } : Audit.ReferenceRule).check signEnv |>.map (·.decl)
+    | none => #[]
+  checkEq "fixture: the chat-tag rule finds tagging around the guard (directly and through the scheme)"
+    (sorted (inFixture 1)) (sorted #[`SigningFixture.badTag, `SigningFixture.badScheme])
+  checkEq "fixture: the rotation-tag rule finds a notice signed outside rotateTo"
+    (sorted (inFixture 2)) (sorted #[`SigningFixture.badRotation])
+  checkEq "fixture: the randomness rule finds IO.getRandomBytes and IO.rand"
+    (sorted (inFixture 3)) (sorted #[`SigningFixture.badId, `SigningFixture.badRand])
   let env ← Audit.load { root := `LeanChat }
   let refs := Audit.checkReferences env Audit.leanChatRules
   checkEq "LeanChat: no reference rule is broken" (refs.map (·.decl.toString)) #[]
+  checkEq "LeanChat: four rules" Audit.leanChatRules.length 4
+  -- The chat-tag rule sees the protocol: `Concrete.scheme` mentions `SecretKey.signMessage`.
+  check "LeanChat: the chat-tag rule sees Concrete.scheme sign"
+    ((env.find? `LeanChat.Protocol.Concrete.scheme).any fun ci =>
+      (Audit.mentioned ci).contains `LeanChat.OpenPGP.SecretKey.signMessage)
   -- The rule sees the client: `Client.Out.emit` mentions `IO.println`, and is allowed.
   let emit := env.find? `LeanChat.Client.Out.emit
   check "LeanChat: the rule sees Client.Out.emit print"

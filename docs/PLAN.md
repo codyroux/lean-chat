@@ -64,7 +64,7 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S45 Persons | ✅ done | §10.4. Keys have owners; pins obtained by rotation from unleaked keys belong to the contact's owner; authenticity per person. Docs |
 | S46 Safe output | ✅ done | §10.5, red-team F1. All client output through `Client.Out`: no printed line holds a control character, and only messages start like one (proved, for any output); a `trust-report` reference rule keeps the rest of the client from printing. `contact fetch` asks for the fingerprint's last group (D25) |
 | S47 Counters per receiving key | ✅ done | §10.5, red-team F2. The inbox, held messages, skips and archived counters are per stream (sender, our receiving key), as the run counts them; `inbox.jsonl` version 3, version 2 read into streams. Proved: `receiveOne_exec` (one state, any of a profile's keys, any interleaving: a run of `Exec` with `localStateIntegrity` for every key), `release_accounted` (no held message lost unreported, D27), `release_other_key`. The report's reproduction is a test |
-| S48 One way to make a lean-chat signature | ⏳ planned | §10.5, F3, F7. Tags only from `compose`/`rotateTo` (audited); binary signatures, AES-256, `Crypto.Random` |
+| S48 One way to make a lean-chat signature | ✅ done | §10.5, red-team F3, F7. Only the protocol tags: the chat tag through `Concrete.scheme` (for `compose`) and a guarded `--chat-tag` that refuses envelopes and notices, the rotation tag through `rotateTo` (reference rules); `dev pgp-sign`/`dev seal` sign without a tag; `dev compose`. Chat and rotation signatures must be binary, messages AES-256, ids from `Crypto.Random` (audited). Proved: `devSignTagged_not_received`, `signPlainMessage_no_tags`, `receive_binary_aes256`, `verifyRotation_binary` |
 | S49 Mailbox access | ⏳ planned | §10.5, F4a/b. Signed reads and deletes, no eviction, per-mailbox ids (proved on `handle`) |
 | S50 Server resources | ⏳ planned | §10.5, F4c/d. Parsing outside the lock (proved equivalent); limits |
 | S51 Rotation hygiene | ⏳ planned | §10.5, F5, F6. One successor per key (two successors ⇒ leaked, proved); republish; former keys expire; operator rebind |
@@ -1839,8 +1839,8 @@ which constants mention a given constant directly. Examples: only `Client.Out` m
 `IO.getRandomBytes`. `trust-report` lists violations as it does for the trust boundary, and a test
 suite runs the rules on a fixture that breaks each one.
 
-**Decisions.** D30 is marked **to confirm**: it trades metadata for availability, which is the
-user's call.
+**Decisions.** D30 trades metadata for availability, which is the user's call: confirmed by the
+user after Stage 48 (a full mailbox refuses new posts; old messages are never dropped).
 
 | # | Decision | Alternative | Why |
 |---|---|---|---|
@@ -1850,7 +1850,7 @@ user's call.
 | D27 | **`release` never drops a message silently.** A held message that fails on release (wrong key, or stale after a long hold) is reported as rejected, with its reason. The user can then skip its number. Held messages for another receiving key are not touched. | Keep retrying it | A message that failed once fails again. The user must be told, and D10's skip is the remedy. |
 | D28 | **Only the protocol path makes lean-chat tags.** `signEnvelope` takes a `ByteEnvelope` and is the only signer that adds the chat tag. A reference rule allows it only in `Concrete.compose`, and likewise `signRotation` only in `rotateTo`. `dev pgp-sign` and `dev seal` sign without tags by default. With `--chat-tag` (kept so the fixtures stay reproducible), they refuse data that decodes as an envelope or a notice, or starts with `LCv2` or `LCr1`. `dev compose` builds a real message from fields, as `send` does. | Remove the dev tools from release builds | The fixtures and interop rows use them. The guard plus the rule leaves no way, within lean-chat, to tag attacker-chosen envelope bytes. |
 | D29 | **Chat and rotation signatures must be binary** (`0x00`), and **a chat message's PKESK must name AES-256** (algorithm 9). `freshId` uses `Crypto.Random`. | Status quo | They narrow what is accepted to what lean-chat and its key preferences make. |
-| D30 | **Mailbox reads and deletions are signed by the mailbox key** over a one-time server challenge. This is a new signature kind (`"LCa1" ‖ nonce ‖ mailbox ‖ action`, notation `access@lean-chat=v1`). **Posts stay anonymous.** A full mailbox refuses new posts (`507`) instead of evicting old ones. The sender's outbox keeps the message (D11) and says why. Message ids are per mailbox. **To confirm.** | Signed posts with a quota per sender: strangers could no longer fill a mailbox, but the server would learn who writes to whom, which today it does not | A flood then causes a refusal the sender sees, not a silent loss. Who writes to whom stays hidden from the server. |
+| D30 | **Mailbox reads and deletions are signed by the mailbox key** over a one-time server challenge. This is a new signature kind (`"LCa1" ‖ nonce ‖ mailbox ‖ action`, notation `access@lean-chat=v1`). **Posts stay anonymous.** A full mailbox refuses new posts (`507`) instead of evicting old ones. The sender's outbox keeps the message (D11) and says why. Message ids are per mailbox. **Confirmed** (after Stage 48). | Signed posts with a quota per sender: strangers could no longer fill a mailbox, but the server would learn who writes to whom, which today it does not | A flood then causes a refusal the sender sees, not a silent loss. Who writes to whom stays hidden from the server. |
 | D31 | **A key names one successor.** An honest client never rotates the same key twice (`Exec.rotate` gains that premise). A client that sees two notices from one key naming different successors treats the key as compromised (D23's suspension). `rotate` records its notice until it is published. `rotate --republish` re-sends it, and `rotate` refuses while a notice is unpublished. `former/` keys are deleted `maxAge` (30 days) after the rotation, with a notice, unless `--keep-former`. | Keep `former/` keys forever | Two successors are evidence of a leak (provable). After `maxAge`, messages sealed to the old key before the rotation are stale anyway. |
 | D32 | **A name locked by a revocation is rebound only by the operator** (`lean-chat-server rebind NAME KEYFILE`, offline, a logged event). `keygen` explains that its certificate locks the name and suspends rotated pins if it leaks. | Rebind in the protocol | Once a key is revoked, the server cannot tell its owner from whoever revoked it. Only an out-of-band check can. |
 
@@ -1975,6 +1975,33 @@ user's call.
   - A text-mode signature and an AES-128 message are refused.
   - The fixtures regenerate byte for byte.
   - Every interop row still passes.
+- *As built:* the same guarantees with less change to the signing API.
+  - **No `signEnvelope`.** The protocol already signs only what `Core.compose` encoded
+    (`S.sign me time (S.encode env)`), so instead of a new type, the reference rule names who may
+    call the tagging functions (`OpenPGP.signMessage`, `SecretKey.signMessage`, `sealMessage`, and
+    the scheme's `sign`): `Concrete.scheme`, `Core.compose`, the guarded `Protocol.devSignTagged`, the
+    tagging functions themselves, and `Scheme.Correct` (a proposition about `sign`). `signRotation`
+    only `rotateTo`. Theorems are not checked by reference rules (a proof never runs); the rule
+    tests show each new rule finds its fixture's violations (`Test/Fixtures/SigningRefs.lean`).
+    `sealMessage` is kept for its theorem and no longer run: `dev seal` signs, then `encryptSigned`.
+  - **The developer tools.** `SecretKey.signPlain` signs with issuer and time only. `dev pgp-sign`
+    and `dev seal` use it unless `--chat-tag`; `--chat-tag` goes through `devSignTagged`, which
+    refuses data starting with `LCv2` or `LCr1`, or decoding as an envelope or a notice. The fixture
+    and interop scripts pass `--chat-tag` where they check the notation, so the fixtures are
+    unchanged (the in-process regeneration tests pass byte for byte). `dev compose` builds a chat
+    message with `Concrete.compose`.
+  - **Binary only:** `checkChatTag` (check 3) and `checkRotationTag` refuse a signature whose type is
+    not 0x00, with the reason. General verification (`verifyMessage`, `dev pgp-verify`) still
+    accepts gpg's text signatures.
+  - **AES-256 only:** `decryptPackets` and `decryptWithKey` refuse a session key for another cipher,
+    for chat and for `dev pgp-decrypt` alike; lean-chat keys prefer only AES-256, so gpg uses it
+    (the interop rows pass).
+  - **Proved:** `checkChatTag_binary`, `verifyRotation_binary`, `decryptWithKey_aes256`,
+    `Concrete.receive_binary_aes256`, `signPlainMessage_no_tags`, `SecretKey.signPlain_no_tags`,
+    `devSignTagged_not_protocol`, `devSignTagged_not_received` (for any receiver, contacts, clock and
+    counters, a message whose signed content is dev-tagged is refused).
+  - Suites `signing-domain` (23 checks); `reference-rules` 9 checks (was 4); `signed-verify` updated.
+
 
 **S49 · Mailbox access** (F4a, F4b)
 - Server:

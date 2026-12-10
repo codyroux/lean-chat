@@ -97,9 +97,11 @@ def _root_.LeanChat.OpenPGP.SecretKeyBlock.rotateTo (old : SecretKeyBlock) (new 
   | .ed25519 _, none => .error "malformed Ed25519 secret"
   | .cv25519 .., _ => .error "an encryption key cannot make signatures"
 
-/-- The rotation tag must be in the hashed area, and the chat tag must not be. -/
+/-- The rotation tag must be in the hashed area, and the chat tag must not be, on a binary document
+    signature (Stage 48, red-team F7b). -/
 def checkRotationTag (sig : Signature) : Except String Unit :=
-  if !sig.hasRotationTag then
+  if sig.sigType ≠ 0x00 then .error (notBinaryError sig)
+  else if !sig.hasRotationTag then
     .error "the signature does not carry the lean-chat rotation tag (rotation@lean-chat=v1)"
   else if sig.hasChatTag then
     .error "the signature carries both the rotation tag and the chat tag"
@@ -181,7 +183,23 @@ theorem verifyRotation_signRotation (h : Trust.Contracts.Primitives) (seed : Cry
       Subpacket.find?, Subpacket.time?, hlen, Subpacket.issuerFingerprint, Subpacket.creationTime,
       Subpacket.issuerKeyId, Notation.subpacket, rotationTag_decode, Subpacket.creationTimeType,
       Subpacket.issuerFingerprintType, Subpacket.issuerKeyIdType, Subpacket.notationType, hhd, hun,
-      hc, List.forIn_cons, List.forIn_nil, rotationTag_beq, rotationTag_ne_chatTag, bind, Except.bind, pure, Except.pure]
+      hc, List.forIn_cons, List.forIn_nil, rotationTag_beq, rotationTag_ne_chatTag, bind, Except.bind, pure, Except.pure,
+      hty]
+
+/-- **A rotation notice's signature is binary** (Stage 48, F7b). -/
+theorem verifyRotation_binary {old new : KeyBlock} {m : SignedMessage} {r : Rotation}
+    (h : verifyRotation old new m = .ok r) : m.sig.sigType = 0x00 := by
+  unfold verifyRotation at h
+  cases hv : verifyMessage old.primary m with
+  | error => simp [hv, bind, Except.bind] at h
+  | ok u =>
+    cases hc : checkRotationTag m.sig with
+    | error => simp [hv, hc, bind, Except.bind] at h
+    | ok u' =>
+      unfold checkRotationTag at hc
+      split at hc
+      · cases hc
+      · rename_i hb; exact Classical.not_not.mp hb
 
 /-- **A notice is not a chat message**: its signature has no chat tag, so check 3 refuses it. -/
 theorem signRotation_not_chat {seed : Crypto.Ed25519.Seed} {key : PublicKey} {created : Nat}

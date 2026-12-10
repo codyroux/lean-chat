@@ -111,8 +111,10 @@ def verifySuite : Suite := .mk "signed-verify" do
     | .ok m =>
       checkEq s!"gpg ({name}): signature verifies" (errorOf (verifyMessage key m)) "ok"
       checkEq s!"gpg ({name}): data" m.literal.data data
-      check s!"gpg ({name}): reported as untagged"
-        (contains (errorOf (verifyChatMessage key m)) "does not carry the lean-chat tag")
+      -- A text signature is refused first for not being binary (Stage 48, F7b).
+      check s!"gpg ({name}): reported as untagged, or not binary"
+        (contains (errorOf (verifyChatMessage key m))
+          (if m.sig.sigType == 0x00 then "does not carry the lean-chat tag" else "binary"))
     | .error e => check s!"gpg ({name}): reads" false e
   match ← readFixture "lean-chat/hello-signed-by-gpg-text.gpg" with
   | .ok m => checkEq "text mode: format t, signature type 0x01" (m.literal.format, m.sig.sigType) (0x74, 0x01)

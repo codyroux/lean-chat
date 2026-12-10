@@ -86,7 +86,12 @@ keygen_gpg() {
   done
 }
 sign_us() {
-  lc dev pgp-sign lena.sec.asc msg.txt -o signed-by-us.asc
+  # Without a lean-chat tag by default (Stage 48), as gpg signs.
+  lc dev pgp-sign lena.sec.asc msg.txt -o plain-by-us.asc
+  gpg --batch --status-fd 1 --verify plain-by-us.asc > st.txt 2>/dev/null
+  has '^\[GNUPG:\] GOODSIG ' st.txt
+  lacks 'NOTATION_NAME' st.txt
+  lc dev pgp-sign --chat-tag lena.sec.asc msg.txt -o signed-by-us.asc
   gpg --batch --status-fd 1 --verify signed-by-us.asc > st.txt 2>/dev/null
   has '^\[GNUPG:\] GOODSIG ' st.txt
   has '^\[GNUPG:\] NOTATION_NAME protocol@lean-chat$' st.txt
@@ -113,7 +118,7 @@ encrypt_gpg() {
   cmp out.txt msg.txt
 }
 seal_us() {
-  lc dev seal lena.sec.asc greg.pub.asc msg.txt -o sealed-by-us.asc
+  lc dev seal --chat-tag lena.sec.asc greg.pub.asc msg.txt -o sealed-by-us.asc
   gpg_ --status-fd 1 --output out.txt --decrypt sealed-by-us.asc > st.txt
   has '^\[GNUPG:\] GOODMDC$' st.txt
   has '^\[GNUPG:\] GOODSIG ' st.txt
@@ -127,10 +132,10 @@ seal_gpg() {
   cmp out.txt msg.txt
 }
 gpg_keys_in_lean_chat() {
-  lc dev seal greg.sec.asc lena.pub.asc msg.txt -o sealed-with-greg.asc
+  lc dev seal --chat-tag greg.sec.asc lena.pub.asc msg.txt -o sealed-with-greg.asc
   lc dev open --require-tag lena.sec.asc greg.pub.asc sealed-with-greg.asc -o out.txt
   cmp out.txt msg.txt
-  lc dev seal lena.sec.asc greg.pub.asc msg.txt -o sealed-to-greg.asc
+  lc dev seal --chat-tag lena.sec.asc greg.pub.asc msg.txt -o sealed-to-greg.asc
   lc dev open --require-tag greg.sec.asc lena.pub.asc sealed-to-greg.asc -o out2.txt
   cmp out2.txt msg.txt
 }
