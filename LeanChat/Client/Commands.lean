@@ -334,24 +334,37 @@ def openUsage : String := "usage: lean-chat open FILE   (FILE may be - for stdin
     (`Out.deliveredLines`), so the text cannot pass for another heading or control the terminal. -/
 def showDelivered (d : Delivered) : IO Unit := Out.message d
 
+/-- Show what happened to the held messages retried in their turn (D27): those delivered as
+    messages, those rejected as warnings with the reason. -/
+def showReleased (p : Profile) (released : List Released) : IO Unit := do
+  for x in released do
+    match x with
+    | .delivered _ d => showDelivered d
+    | .rejected h r =>
+      let contacts ← p.loadContacts
+      let why := explainRejection (← p.loadSecret) contacts h.wire r
+      Out.warn s!"held message {h.seq + 1} from {senderName contacts h.fromFpr} rejected when its turn came (not shown): {why}"
+
 def «open» (args : List String) : IO UInt32 :=
   command "open" openUsage args fun o p => do
     match o.positional with
     | [file] =>
       let raw ← if file == "-" then readStdin else IO.FS.readBinFile file
       let data ← orFail file (Dump.binaryOrArmored raw)
-      match ← p.acceptMessage (Bytes.toList data) with
-      | (.delivered d, released) =>
-        showDelivered d
-        for d' in released do showDelivered d'
-        return 0
-      | (.held sender expected got, _) =>
-        Out.warn s!"lean-chat open: message {got + 1} from {sender} held: message {expected + 1} has not arrived yet; it will be shown after it"
-        return 0
-      | (.rejected r, _) =>
-        let why := explainRejection (← p.loadSecret) (← p.loadContacts) (Bytes.toList data) r
-        Out.warn s!"lean-chat open: message rejected: {why}"
-        return 1
+      let (dec, released) ← p.acceptMessage (Bytes.toList data)
+      let code ← match dec with
+        | .delivered d =>
+          showDelivered d
+          pure 0
+        | .held sender expected got =>
+          Out.warn s!"lean-chat open: message {got + 1} from {sender} held: message {expected + 1} has not arrived yet; it will be shown after it"
+          pure 0
+        | .rejected r =>
+          let why := explainRejection (← p.loadSecret) (← p.loadContacts) (Bytes.toList data) r
+          Out.warn s!"lean-chat open: message rejected: {why}"
+          pure 1
+      showReleased p released
+      return code
     | _ => usageError openUsage
 
 /-! ## `skip` -/
@@ -369,15 +382,14 @@ def «skip» (args : List String) : IO UInt32 :=
     let [name] := o.positional | usageError skipUsage
     let c ← findContact p name
     let r ← p.withLock do
-      p.skipLocked (← p.loadSecret) (← p.loadContacts) c.fingerprint
-    match r with
-    | some ((first, upto), released) =>
-      Out.say (skipLine name first upto)
-      for d in released do showDelivered d
-      return 0
-    | none =>
+      p.skipLocked (← p.loadKeys) (← p.loadContacts) c.fingerprint
+    if r.isEmpty then
       Out.warn s!"lean-chat skip: nothing from {name} is held, so there is no gap to skip"
       return 1
+    for ((first, upto), released) in r do
+      Out.say (skipLine name first upto)
+      showReleased p released
+    return 0
 
 /-! ## `archive` -/
 

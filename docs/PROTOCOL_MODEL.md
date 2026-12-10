@@ -667,27 +667,34 @@ sequenceDiagram
     participant D as Terminal
     B->>F: take the profile lock, load the state, check State.Inv
     S->>B: any bytes x
-    Note over B: Client.accept skB contacts now st x runs Concrete.receive skB (pinned contacts) now st.next x<br/>st.next f is read from the inbox: one past the last entry from f
-    Note over B: checks 1–5 (parse strictly, decrypt, MDC, decode, contact, signature, tag, names)<br/>7: signed time in window now   6: seq = st.next fromFpr
+    Note over B: Client.accept skB contacts now st x runs Concrete.receive skB (pinned contacts) now (st.next B) x<br/>st.next B f is read from the inbox: one past the last entry of the stream from f to B
+    Note over B: checks 1–5 (parse strictly, decrypt, MDC, decode, contact, signature, tag, names)<br/>7: signed time in window now   6: seq = st.next B fromFpr
     alt early: seq above the number expected (and 1–5, 7 hold)
-        B->>F: hold x in held.jsonl (once per sender and number)
+        B->>F: hold x in held.jsonl, with B (once per stream and number)
         B->>D: message got+1 from NAME held: message expected+1 has not arrived
     else another refusal
         B->>D: rejected, with the reason (in chat, a line starting with !)
     else every check passes
-        Note over B: the inbox gets the message, st'.next fromFpr = seq + 1
+        Note over B: the inbox gets the message, st'.next B fromFpr = seq + 1
         Note over B: local event: delivered B e.fromFpr e.msgId e.seq e.timestamp e.body now
-        Note over B: release: each held message whose turn has come goes through Client.accept again
-        B->>F: atomic write of inbox.jsonl, then held.jsonl
-        B->>D: show the message, then the released ones, control characters escaped
     end
+    Note over B: release: each message held for B whose turn has come goes through Client.accept again
+    B->>F: atomic write of inbox.jsonl, then held.jsonl
+    B->>D: show the message, then each released one, or the reason it was rejected (D27)
 ```
 
 `Security.accept_exec` proves that a delivery by `Client.accept` is an `Exec.recv` step, from a
 state whose counters are the run's (`localStateIntegrity`), and that the new state's counters are
 again the run's. A released held message goes through `Client.accept` again, so it is one more
 `recv` step: the Spy could have delivered those bytes at that moment. A held message that has gone
-stale by its turn is refused by check 7 and dropped.
+stale by its turn is refused by check 7 and reported (D27, `Client.release_accounted`).
+
+**Several keys** (Stage 47). A profile that rotated runs this step with its current key and with
+each former key, on one state: the inbox counts per stream, a sender and one of our keys, as
+`nextOf evs B A` does. `Security.receiveOne_exec` proves that the whole step (accept, then
+release), with any of the profile's keys, extends the run by one `recv` per message shown, in the
+order shown, and keeps `localStateIntegrity` for every key of the profile; a message held for one
+key is never retried with another (`Client.release_other_key`).
 
 ### 6.4 `Exec.skip`: accepting a gap
 
@@ -697,7 +704,7 @@ sequenceDiagram
     participant B as Client B (State.skipGap, then release)
     participant F as Profile (inbox.jsonl)
     U->>B: skip A
-    B->>F: load: m = st.next fpr(A), j = the lowest number held from A
+    B->>F: load, for each of B's keys K: m = st.next K fpr(A), j = the lowest number held from A for K
     alt nothing held from A, or the lowest held is m itself
         B->>U: nothing from A is held, so there is no gap to skip
     else m < j
@@ -710,7 +717,8 @@ sequenceDiagram
 ```
 
 `Security.skip_exec` proves that `State.skipGap` is the `Exec.skip` step under
-`localStateIntegrity`. A skipped message that arrives later is below the counter: a replay.
+`localStateIntegrity`, and `Security.skipRelease_exec` the skip with what it releases, for every key
+of the profile. A skipped message that arrives later is below the counter: a replay.
 
 ### 6.5 `Exec.net` and `Exec.outside`
 
@@ -1108,26 +1116,38 @@ covered it.
 ```lean
 inductive Entry where
   | message (d : Delivered)
-  | skip (sender : String) (fromFpr : List UInt8) (first upto : Nat)
+  | skip (sender : String) (fromFpr toFpr : List UInt8) (first upto : Nat)
+abbrev StreamKey := List UInt8 × List UInt8            -- (sender, our receiving key), Stage 47
+def Entry.stream (e : Entry) : StreamKey := (e.fromFpr, e.toFpr)
 def Entry.covers (e : Entry) : List Nat := List.range' e.first (e.next - e.first)
-def nextAfter (base : Counters) (l : List Entry) (f : List UInt8) : Nat
-def State.next (st : State) (f : List UInt8) : Nat := nextAfter st.archived st.inbox f
+def nextAfter (base : Archived) (l : List Entry) (s : StreamKey) : Nat
+def State.next (st : State) (t f : List UInt8) : Nat := nextAfter st.archived st.inbox (f, t)
 def State.Inv (st : State) : Prop := orderedFrom st.archived [] st.inbox = true  -- decidable
 
-theorem inbox_in_order (hi : st.Inv) (f : List UInt8) :
-    (st.inbox.filter (·.fromFpr == f)).flatMap Entry.covers =
-      List.range' (st.archived.get f) (st.next f - st.archived.get f)
+theorem inbox_in_order (hi : st.Inv) (t f : List UInt8) :
+    (st.inbox.filter (·.stream == (f, t))).flatMap Entry.covers =
+      List.range' (st.archived.get (f, t)) (st.next t f - st.archived.get (f, t))
 theorem State.Inv.nodup (hi : st.Inv) : (st.messages.map Delivered.key).Nodup
 theorem accept_delivered (h : (accept me contacts now st w).2 = .delivered d) :
-    receive me (pinned contacts) now st.next w = .ok d.env ∧
-      (accept me contacts now st w).1.inbox = st.inbox ++ [.message d] ∧ d.receivedAt = now
+    receive me (pinned contacts) now (st.next (fingerprint me.pub)) w = .ok d.env ∧
+      (accept me contacts now st w).1.inbox = st.inbox ++ [.message d] ∧ d.receivedAt = now ∧
+      d.env.toFpr = fingerprint me.pub
+theorem accept_next_other (ht : t ≠ fingerprint me.pub) (f : List UInt8) :
+    (accept me contacts now st w).1.next t f = st.next t f
+theorem release_other_key (ht : t ≠ fingerprint me.pub) (fuel : Nat) (st : State) :
+    (∀ f, (release me contacts now fuel st).1.next t f = st.next t f) ∧
+      ∀ h ∈ st.held, h.toFpr = t → h ∈ (release me contacts now fuel st).1.held
+theorem release_accounted (fuel : Nat) (st : State) : ∀ h ∈ st.held,
+    h ∈ (release me contacts now fuel st).1.held ∨
+      (∃ x ∈ (release me contacts now fuel st).2, x.held = h) ∨
+      h.seq < (release me contacts now fuel st).1.next h.toFpr h.fromFpr
 theorem accept_inv (hi : st.Inv) : (accept me contacts now st w).1.Inv
 theorem receiveOne_inv (hi : st.Inv) : (receiveOne me contacts now st w).1.Inv
-theorem skipGap_eq_some (h : st.skipGap contacts f = some (st', a, j)) :
-    a = st.next f ∧ a < j ∧ st'.inbox = st.inbox ++ [.skip (senderName contacts f) f a j] ∧
+theorem skipGap_eq_some (h : st.skipGap contacts t f = some (st', a, j)) :
+    a = st.next t f ∧ a < j ∧ st'.inbox = st.inbox ++ [.skip (senderName contacts f) f t a j] ∧
       st'.held = st.held ∧ st'.sent = st.sent ∧ st'.outbox = st.outbox ∧ st'.archived = st.archived
 theorem skip_inv (hi : st.Inv) (h : skip me contacts now st f = some r) : r.1.Inv
-theorem archive_next (st : State) (n : Nat) (f : List UInt8) : (st.archive n).1.next f = st.next f
+theorem archive_next (st : State) (n : Nat) (t f : List UInt8) : (st.archive n).1.next t f = st.next t f
 theorem archive_inv (hi : st.Inv) (n : Nat) : (st.archive n).1.Inv
 theorem prepareSend_eq_ok (h : st.prepareSend me c id time rnd body = .ok (st', o, w)) :
     compose me c.key id (st.nextSent c.fingerprint) time rnd body = .ok w ∧
@@ -1273,8 +1293,17 @@ theorem accept_exec (h : Exec w evs) (hB : w.honest B) (hsk : w.secretKey B = so
         (.delivered B d.env.fromFpr d.env.msgId d.env.seq d.env.timestamp d.env.body now :: evs) B
         (Client.accept skB contacts now st x).1
 theorem skip_exec (h : Exec w evs) (hB : w.honest B) (hint : Environment.localStateIntegrity evs B st)
-    (hs : st.skipGap contacts f = some (st', a, j)) :
+    (hs : st.skipGap contacts B f = some (st', a, j)) :
     Exec w (.skipped B f j :: evs) ∧ Environment.localStateIntegrity (.skipped B f j :: evs) B st'
+-- with all of a profile's keys (Stage 47): the step inbox, open and chat run for each message
+theorem receiveOne_exec (h : Exec w evs) (hBk : B ∈ keys) (hB : w.honest B)
+    (hsk : w.secretKey B = some skB) (hc : Client.pinned contacts = pinsOf w evs B)
+    (hint : ∀ B' ∈ keys, Environment.localStateIntegrity evs B' st) :
+    Exec w (((Client.receiveOne skB contacts now st x).2.1.shown ++
+        Client.deliveredOf (Client.receiveOne skB contacts now st x).2.2).reverse.map
+          (deliveredEvent B now) ++ evs) ∧
+      ∀ B' ∈ keys, Environment.localStateIntegrity (…the same events… ++ evs) B'
+        (Client.receiveOne skB contacts now st x).1
 theorem send_exec (h : Exec w evs) (hA : w.honest A) (hsk : w.secretKey A = some skA)
     (hc : (w.contacts A).lookup c.fingerprint = some c.key)
     (hint : Environment.sendStateIntegrity evs A st)

@@ -124,11 +124,14 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
 * `LeanChat.Client.Contacts` — contacts with their former keys; revocations and rotation notices
   applied to them, and the update files that carry them (Stage 42).
 * `LeanChat.Client.State` — the profile's state (inbox of messages and skips, held messages, sent
-  counters, outbox, archived counters), `accept`, holding early messages and releasing them in order,
+  counters, outbox, archived counters), counted per stream (sender, our receiving key; Stage 47),
+  `accept`, holding early messages and releasing them in order, reporting those that fail (D27),
   `skip`, `archive` (with the
-  proofs that the inbox covers each sender's numbers in order without gaps, and that nothing is
-  delivered twice);
-  `LeanChat.Client.Store` — the profile directory: atomic writes, the lock; `LeanChat.Client.Commands` — `whoami`, `export-key`,
+  proofs that the inbox covers each stream's numbers in order without gaps, that nothing is
+  delivered twice, that one key's steps leave another's counters and held messages alone, and that
+  no held message is lost unreported);
+  `LeanChat.Client.Store` — the profile directory: atomic writes, the lock, inbox version 3 (version 2
+  read into streams); `LeanChat.Client.Commands` — `whoami`, `export-key`,
   `contact`, `seal`, `open`, `skip`, and `keygen` for profiles.
 * `LeanChat.OpenPGP.KeyFile` — keys and fingerprints as files and text (shared by client and server).
 * `LeanChat.Server.Api` — the server's API as a pure function, its changes as events (with mailbox and

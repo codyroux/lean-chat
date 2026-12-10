@@ -661,10 +661,20 @@ theorem no_delivery_after_unpin {later : List CEvent} {ev : CEvent} (h : Exec w 
 
 /-! ## The client is the `recv` and `skip` steps -/
 
-/-- **`Client.accept` is the `recv` step of `Exec`**: a message the client delivers, from a state
-    whose counters are the run's (`localStateIntegrity`: the inbox records what this user
-    delivered and skipped), extends the run by a `recv`, and the new state's counters are again the
-    run's. -/
+/-- The `delivered` event of honest `B`'s client showing `d`, its clock reading `now`. -/
+def deliveredEvent (B : Fpr) (now : Nat) (d : Client.Delivered) : CEvent :=
+  .delivered B d.env.fromFpr d.env.msgId d.env.seq d.env.timestamp d.env.body now
+
+/-- A state with the same inbox and archived counters has the same counters. -/
+theorem integrity_congr {B : Fpr} {st st' : Client.State} (hin : st'.inbox = st.inbox)
+    (har : st'.archived = st.archived) (hint : Environment.localStateIntegrity evs B st) :
+    Environment.localStateIntegrity evs B st' :=
+  fun a => (Client.State.next_congr hin har B a).trans (hint a)
+
+/-- **`Client.accept` is the `recv` step of `Exec`**: a message the client delivers with `B`'s key,
+    from a state whose counters for `B` are the run's (`localStateIntegrity`: the inbox records what
+    this key delivered and skipped), extends the run by a `recv`, and the new state's counters for
+    `B` are again the run's. -/
 theorem accept_exec (h : Exec w evs) {B : Fpr} {skB : OpenPGP.SecretKeyBlock}
     {contacts : List Client.Contact} {now : Nat} {st : Client.State} {x : List UInt8}
     {d : Client.Delivered}
@@ -675,30 +685,181 @@ theorem accept_exec (h : Exec w evs) {B : Fpr} {skB : OpenPGP.SecretKeyBlock}
       Environment.localStateIntegrity
         (.delivered B d.env.fromFpr d.env.msgId d.env.seq d.env.timestamp d.env.body now :: evs) B
         (Client.accept skB contacts now st x).1 := by
-  obtain ⟨hrecv, hin, -⟩ := Client.accept_delivered hacc
-  rw [hc] at hrecv
-  have hseq : d.env.seq = st.next d.env.fromFpr := Core.receive_in_order (S := Concrete.scheme) hrecv
+  obtain ⟨hrecv, hin, -, hto⟩ := Client.accept_delivered hacc
+  have hfB : fingerprint skB.pub = B := w.named B skB hsk
+  rw [hc, hfB] at hrecv
+  rw [hfB] at hto
+  have hseq : d.env.seq = st.next B d.env.fromFpr := Core.receive_in_order (S := Concrete.scheme) hrecv
   refine ⟨Exec.recv h hB hsk hint hrecv, fun a => ?_⟩
-  simp only [Client.State.next, hin, Client.accept_archived, Client.nextAfter_append, Client.Entry.fromFpr, Client.Entry.next,
-    nextOf_cons, CEvent.nextStep, true_and]
+  simp only [Client.State.next, hin, Client.accept_archived, Client.nextAfter_append, Client.Entry.stream,
+    Client.Entry.fromFpr, Client.Entry.toFpr, hto, Client.Entry.next, nextOf_cons, CEvent.nextStep,
+    Prod.mk.injEq, and_true, true_and]
   have ha := hint a
   simp only [Client.State.next] at ha hseq
   split <;> simp_all
 
-/-- **`Client.State.skipGap` is the `skip` step of `Exec`**: a gap the client's user accepts, from a
-    state whose counters are the run's, extends the run by a `skip` to the lowest held number, and
-    the new state's counters are again the run's. -/
+/-- **A profile with several keys** (D26, Stage 47): a message the client delivers with one of the
+    profile's keys `B`, from a state whose counters are the run's for every key of the profile,
+    extends the run by a `recv`, and the new state's counters are again the run's for every key.
+    One state serves the current key and the former ones (`Client.accept_next_other`). -/
+theorem accept_exec_keys (h : Exec w evs) {keys : List Fpr} {B : Fpr} {skB : OpenPGP.SecretKeyBlock}
+    {contacts : List Client.Contact} {now : Nat} {st : Client.State} {x : List UInt8}
+    {d : Client.Delivered} (hBk : B ∈ keys)
+    (hB : w.honest B) (hsk : w.secretKey B = some skB) (hc : Client.pinned contacts = pinsOf w evs B)
+    (hint : ∀ B' ∈ keys, Environment.localStateIntegrity evs B' st)
+    (hacc : (Client.accept skB contacts now st x).2 = .delivered d) :
+    Exec w (deliveredEvent B now d :: evs) ∧
+      ∀ B' ∈ keys, Environment.localStateIntegrity (deliveredEvent B now d :: evs) B'
+        (Client.accept skB contacts now st x).1 := by
+  obtain ⟨hex, hintB⟩ := accept_exec h hB hsk hc (hint B hBk) hacc
+  refine ⟨hex, fun B' hB' a => ?_⟩
+  by_cases hBB : B' = B
+  · subst hBB; exact hintB a
+  · have hfB : fingerprint skB.pub = B := w.named B skB hsk
+    rw [Client.accept_next_other (by rw [hfB]; exact hBB) a, hint B' hB' a]
+    simp [deliveredEvent, nextOf_cons, CEvent.nextStep, Ne.symm hBB]
+
+/-- **`Client.release` is a sequence of `recv` steps** (D27): the held messages it delivers with
+    `B`'s key extend the run by one `recv` each, in order, and the counters stay the run's for every
+    key of the profile. -/
+theorem release_exec {keys : List Fpr} {B : Fpr} {skB : OpenPGP.SecretKeyBlock}
+    {contacts : List Client.Contact} {now : Nat}
+    (hBk : B ∈ keys) (hB : w.honest B) (hsk : w.secretKey B = some skB) :
+    ∀ (fuel : Nat) (st : Client.State) (evs : List CEvent), Exec w evs →
+      Client.pinned contacts = pinsOf w evs B →
+      (∀ B' ∈ keys, Environment.localStateIntegrity evs B' st) →
+      Exec w ((Client.deliveredOf (Client.release skB contacts now fuel st).2).reverse.map
+          (deliveredEvent B now) ++ evs) ∧
+      ∀ B' ∈ keys, Environment.localStateIntegrity
+        ((Client.deliveredOf (Client.release skB contacts now fuel st).2).reverse.map
+          (deliveredEvent B now) ++ evs) B' (Client.release skB contacts now fuel st).1
+  | 0, st, evs, h, _, hint => by
+    simp only [Client.release, Client.deliveredOf, List.filterMap_nil, List.reverse_nil, List.map_nil,
+      List.nil_append]
+    exact ⟨h, hint⟩
+  | fuel + 1, st, evs, h, hc, hint => by
+    unfold Client.release
+    split
+    · simp only [Client.deliveredOf, List.filterMap_nil, List.reverse_nil, List.map_nil, List.nil_append]
+      exact ⟨h, fun B' hB' => integrity_congr rfl rfl (hint B' hB')⟩
+    · rename_i h0 _
+      have hint0 : ∀ B' ∈ keys, Environment.localStateIntegrity evs B' { st with held := st.held.erase h0 } :=
+        fun B' hB' => integrity_congr rfl rfl (hint B' hB')
+      have hnd : ∀ st' dec, Client.accept skB contacts now { st with held := st.held.erase h0 } h0.wire = (st', dec) →
+          (∀ d, dec ≠ .delivered d) →
+          ∀ B' ∈ keys, Environment.localStateIntegrity evs B' st' := by
+        intro st' dec hr hne B' hB'
+        have hin := Client.accept_inbox_of_not_delivered (me := skB) (contacts := contacts) (now := now)
+          (st := { st with held := st.held.erase h0 }) (w := h0.wire) (by rw [hr]; exact hne)
+        have har := Client.accept_archived skB contacts now { st with held := st.held.erase h0 } h0.wire
+        rw [hr] at hin har
+        exact integrity_congr hin har (hint0 B' hB')
+      generalize hr : Client.accept skB contacts now { st with held := st.held.erase h0 } h0.wire = r
+      obtain ⟨st', dec⟩ := r
+      cases dec with
+      | delivered d =>
+        have hacc : (Client.accept skB contacts now { st with held := st.held.erase h0 } h0.wire).2 =
+            .delivered d := by rw [hr]
+        obtain ⟨hex, hint'⟩ := accept_exec_keys h hBk hB hsk hc hint0 hacc
+        rw [hr] at hint'
+        have hc' : Client.pinned contacts = pinsOf w (deliveredEvent B now d :: evs) B := hc
+        obtain ⟨ih1, ih2⟩ := release_exec hBk hB hsk fuel st' _ hex hc' hint'
+        simp only [Client.deliveredOf, List.filterMap_cons, Client.Released.delivered?, List.reverse_cons,
+          List.map_append, List.map_cons, List.map_nil, List.append_assoc, List.cons_append,
+          List.nil_append] at ih1 ih2 ⊢
+        exact ⟨ih1, ih2⟩
+      | held _ n m =>
+        obtain ⟨ih1, ih2⟩ := release_exec hBk hB hsk fuel st' evs h hc (hnd _ _ hr (by simp))
+        simp only [Client.deliveredOf, List.filterMap_cons, Client.Released.delivered?] at ih1 ih2 ⊢
+        exact ⟨ih1, ih2⟩
+      | rejected x =>
+        obtain ⟨ih1, ih2⟩ := release_exec hBk hB hsk fuel st' evs h hc (hnd _ _ hr (by simp))
+        simp only [Client.deliveredOf, List.filterMap_cons, Client.Released.delivered?] at ih1 ih2 ⊢
+        exact ⟨ih1, ih2⟩
+
+/-- **The deployed receiving step, with all of a profile's keys** (D26, D27, Stage 47):
+    `Client.receiveOne` with one of the profile's keys `B` (what `inbox`, `open` and `chat` run for
+    every message, with the current key or a former one, in any interleaving) extends the run by one
+    `recv` for each message it shows, in the order shown, and keeps the counters the run's for every
+    key of the profile. -/
+theorem receiveOne_exec (h : Exec w evs) {keys : List Fpr} {B : Fpr} {skB : OpenPGP.SecretKeyBlock}
+    {contacts : List Client.Contact} {now : Nat} {st : Client.State} {x : List UInt8}
+    (hBk : B ∈ keys) (hB : w.honest B) (hsk : w.secretKey B = some skB)
+    (hc : Client.pinned contacts = pinsOf w evs B)
+    (hint : ∀ B' ∈ keys, Environment.localStateIntegrity evs B' st) :
+    Exec w (((Client.receiveOne skB contacts now st x).2.1.shown ++
+        Client.deliveredOf (Client.receiveOne skB contacts now st x).2.2).reverse.map
+          (deliveredEvent B now) ++ evs) ∧
+      ∀ B' ∈ keys, Environment.localStateIntegrity
+        (((Client.receiveOne skB contacts now st x).2.1.shown ++
+          Client.deliveredOf (Client.receiveOne skB contacts now st x).2.2).reverse.map
+            (deliveredEvent B now) ++ evs) B' (Client.receiveOne skB contacts now st x).1 := by
+  unfold Client.receiveOne
+  generalize hr : Client.accept skB contacts now st x = r
+  obtain ⟨st1, dec⟩ := r
+  cases dec with
+  | delivered d =>
+    have hacc : (Client.accept skB contacts now st x).2 = .delivered d := by rw [hr]
+    obtain ⟨hex, hint'⟩ := accept_exec_keys h hBk hB hsk hc hint hacc
+    rw [hr] at hint'
+    obtain ⟨ih1, ih2⟩ := release_exec (contacts := contacts) (now := now) hBk hB hsk st1.held.length st1 _ hex hc hint'
+    simp only [Client.Decision.shown, List.reverse_cons, List.map_append,
+      List.map_cons, List.map_nil, List.append_assoc, List.cons_append, List.nil_append] at ih1 ih2 ⊢
+    exact ⟨ih1, ih2⟩
+  | held _ n m | rejected _ =>
+    have hin := Client.accept_inbox_of_not_delivered (me := skB) (contacts := contacts) (now := now)
+      (st := st) (w := x) (by rw [hr]; simp)
+    have har := Client.accept_archived skB contacts now st x
+    rw [hr] at hin har
+    obtain ⟨ih1, ih2⟩ := release_exec (contacts := contacts) (now := now) hBk hB hsk st1.held.length st1 evs h hc
+      (fun B' hB' => integrity_congr hin har (hint B' hB'))
+    simp only [Client.Decision.shown, List.nil_append] at ih1 ih2 ⊢
+    exact ⟨ih1, ih2⟩
+
+/-- **`Client.State.skipGap` is the `skip` step of `Exec`**: a gap the client's user accepts in a
+    stream to key `B`, from a state whose counters for `B` are the run's, extends the run by a `skip`
+    to the lowest held number, and the new state's counters for `B` are again the run's. -/
 theorem skip_exec (h : Exec w evs) {B : Fpr} {contacts : List Client.Contact} {st st' : Client.State}
     {f : Fpr} {a j : Nat} (hB : w.honest B) (hint : Environment.localStateIntegrity evs B st)
-    (hs : st.skipGap contacts f = some (st', a, j)) :
+    (hs : st.skipGap contacts B f = some (st', a, j)) :
     Exec w (.skipped B f j :: evs) ∧ Environment.localStateIntegrity (.skipped B f j :: evs) B st' := by
   obtain ⟨rfl, hlt, hin, -, -, -, har⟩ := Client.skipGap_eq_some hs
   refine ⟨Exec.skip h hB (by rw [← hint f]; exact hlt), fun a' => ?_⟩
-  simp only [Client.State.next, hin, har, Client.nextAfter_append, Client.Entry.fromFpr, Client.Entry.next,
-    nextOf_cons, CEvent.nextStep, true_and]
+  simp only [Client.State.next, hin, har, Client.nextAfter_append, Client.Entry.stream, Client.Entry.fromFpr,
+    Client.Entry.toFpr, Client.Entry.next, nextOf_cons, CEvent.nextStep, Prod.mk.injEq, and_true, true_and]
   have ha := hint a'
   simp only [Client.State.next] at ha
   split <;> simp_all
+
+/-- **`lean-chat skip` with all of a profile's keys** (Stage 47): `Client.skip` with one of the
+    profile's keys `B` (the gap, then the held messages released after it) extends the run by the
+    `skip` and then a `recv` for each message it shows, and keeps the counters the run's for every
+    key of the profile. -/
+theorem skipRelease_exec (h : Exec w evs) {keys : List Fpr} {B : Fpr} {skB : OpenPGP.SecretKeyBlock}
+    {contacts : List Client.Contact} {now : Nat} {st : Client.State} {f : Fpr}
+    {r : Client.State × (Nat × Nat) × List Client.Released}
+    (hBk : B ∈ keys) (hB : w.honest B) (hsk : w.secretKey B = some skB)
+    (hc : Client.pinned contacts = pinsOf w evs B)
+    (hint : ∀ B' ∈ keys, Environment.localStateIntegrity evs B' st)
+    (hs : Client.skip skB contacts now st f = some r) :
+    Exec w ((Client.deliveredOf r.2.2).reverse.map (deliveredEvent B now) ++ .skipped B f r.2.1.2 :: evs) ∧
+      ∀ B' ∈ keys, Environment.localStateIntegrity
+        ((Client.deliveredOf r.2.2).reverse.map (deliveredEvent B now) ++ .skipped B f r.2.1.2 :: evs) B' r.1 := by
+  have hfB : fingerprint skB.pub = B := w.named B skB hsk
+  unfold Client.skip at hs
+  split at hs
+  · rename_i st' a j hg
+    cases hs
+    rw [hfB] at hg
+    obtain ⟨hex, hintB⟩ := skip_exec h hB (hint B hBk) hg
+    have hint' : ∀ B' ∈ keys, Environment.localStateIntegrity (.skipped B f j :: evs) B' st' := by
+      intro B' hB' a'
+      by_cases hBB : B' = B
+      · subst hBB; exact hintB a'
+      · rw [Client.skipGap_next_other hg hBB a', hint B' hB' a']
+        simp [nextOf_cons, CEvent.nextStep, Ne.symm hBB]
+    exact release_exec (contacts := contacts) (now := now) hBk hB hsk st'.held.length st' _ hex hc hint'
+  · cases hs
 
 /-- **`Client.State.prepareSend` is the `send` step of `Exec`**: a message the client composes, from
     a state whose sent counters are the run's (`sendStateIntegrity`: `sent.json` records what this

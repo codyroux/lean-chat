@@ -63,7 +63,7 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S44 Pins in the run | ✅ done | §10.4. `Exec` with pins that change; no delivery from a key after its revocation or rotation is recorded (no assumption); the bridge extended |
 | S45 Persons | ✅ done | §10.4. Keys have owners; pins obtained by rotation from unleaked keys belong to the contact's owner; authenticity per person. Docs |
 | S46 Safe output | ✅ done | §10.5, red-team F1. All client output through `Client.Out`: no printed line holds a control character, and only messages start like one (proved, for any output); a `trust-report` reference rule keeps the rest of the client from printing. `contact fetch` asks for the fingerprint's last group (D25) |
-| S47 Counters per receiving key | ⏳ planned | §10.5, F2. Inbox streams per (sender, our key); the multi-key `inbox` is a run of `Exec`; no held message lost unreported (proved) |
+| S47 Counters per receiving key | ✅ done | §10.5, red-team F2. The inbox, held messages, skips and archived counters are per stream (sender, our receiving key), as the run counts them; `inbox.jsonl` version 3, version 2 read into streams. Proved: `receiveOne_exec` (one state, any of a profile's keys, any interleaving: a run of `Exec` with `localStateIntegrity` for every key), `release_accounted` (no held message lost unreported, D27), `release_other_key`. The report's reproduction is a test |
 | S48 One way to make a lean-chat signature | ⏳ planned | §10.5, F3, F7. Tags only from `compose`/`rotateTo` (audited); binary signatures, AES-256, `Crypto.Random` |
 | S49 Mailbox access | ⏳ planned | §10.5, F4a/b. Signed reads and deletes, no eviction, per-mailbox ids (proved on `handle`) |
 | S50 Server resources | ⏳ planned | §10.5, F4c/d. Parsing outside the lock (proved equivalent); limits |
@@ -1919,6 +1919,40 @@ user's call.
   - Interleaved streams to B and B' are both delivered in their own order.
   - A message held for B is not retried with B'.
   - A stale held message is reported.
+- *As built:* as planned, with these choices.
+  - **A stream** is `(fromFpr, toFpr)` (`StreamKey`). `State.next t f` is what our key `t` expects
+    from `f`, read from the inbox as before; `archived` is a counter per stream (`Archived`). A
+    message entry already held its `toFpr`; a skip and a held message now carry it.
+    `localStateIntegrity evs B st` is `∀ a, st.next B a = nextOf evs B a`.
+  - **`release`** retries only messages held for its key, and reports each one it retries:
+    `Released.delivered` or `Released.rejected` with the reason (D27). It drops only messages
+    whose number the inbox already covers, and only for its key. `receiveOne` now releases after
+    every message, not only after a delivery, so a message left ready by a crash is not stuck.
+    `inbox`, `open`, `skip` and `chat` print a rejected held message as a warning, and count it as
+    rejected.
+  - **Proved** (`Client.State`, no assumption): `accept_next_other`, `release_other_key`
+    (counters and held messages of another key unchanged), `release_accounted` (every message held
+    before `release` is still held, or reported, or its number is in the inbox), `skipGap_next_other`,
+    and the invariant and no-replay theorems per stream. (`Security`, under `localStateIntegrity`
+    for every key of the profile): `accept_exec_keys`, `release_exec` (each delivery `release`
+    reports is a `recv` step, in order), `receiveOne_exec` (the plan's `profile_exec`: the deployed
+    step with any of the profile's keys extends the run by one `recv` per message shown, in the
+    order shown, and keeps the integrity for every key), `skipRelease_exec` (`lean-chat skip`).
+    `accept_exec` and `skip_exec` are restated for the stream counters.
+  - **The loop over keys** is `Commands.receiveAllKeys`: the current key's mailbox, then each former
+    key's, each with its own key; `chat` now polls it too, so a `chat` session also reads former
+    keys. `skip NAME` skips the gap in each stream from that contact that has one. What is still
+    held is reported once, for all keys, after the loop; a stream to a former key says so.
+  - **Version 2 files** are read: `migrateInbox` gives each archived counter the stream of the
+    sender's first message in the inbox (else the current key), and each skip the one stream whose
+    number it starts at, refusing a skip that fits none or two; `placeHeld` gives a held message
+    the key that opens it (else the current key, so it is reported when retried). The next save
+    writes version 3. D26's "the inbox notes where a stream moves to our new key" is the held
+    report's note; a delivered message is shown as before.
+  - Not claimed, as planned: the order between a contact's messages to our old key and to our new
+    key.
+  - Suites `streams` (33 checks) and `streams-online` (7, the report's live reproduction);
+    `client-state` updated (a stale held message is now reported, not dropped).
 
 **S48 · One way to make a lean-chat signature** (F3, F7)
 - `signEnvelope` / `signPlain` replace `signMessage`. The dev tools follow D28: `--chat-tag` and

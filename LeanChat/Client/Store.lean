@@ -23,7 +23,8 @@ Each profile lives in `<home>/<profile>/`, where `<home>` is `--home`, else `$LE
 **Accepting a message** (`acceptMessage`) holds the lock, loads the state, computes the new state with
 the pure `Client.receiveOne`, and writes it: the inbox, then the held messages, each to a temporary
 file that is flushed and then renamed over the old one. Only then is anything shown. The number
-expected from each sender is read from the inbox (`State.next`), so:
+expected in each stream (a sender and one of our keys, Stage 47) is read from the inbox
+(`State.next`), so:
 * a crash before the inbox is renamed leaves the old state: the message was never shown, and can be
   opened again;
 * after that, the message is in the inbox and its number is used: it is never accepted again, even
@@ -40,7 +41,9 @@ never writes the inbox, so a `chat` session's sender and poller do not overwrite
 Loading checks the invariant of `Client.State` (the inbox is in order: from each sender, 0, 1, 2, …)
 and refuses an inconsistent profile, and checks that each contact's key has the fingerprint it is
 pinned under. A profile from before Stage 31 (an inbox without sequence numbers, and a `seen.json`)
-is refused with an explanation.
+is refused with an explanation. An inbox from before Stage 47 (version 2, counters per sender) is
+read into streams (`migrateInbox`), and held messages without their receiving key are given the
+key that opens them (`placeHeld`); the next save writes version 3.
 
 `flush` hands the data to the operating system; Lean exposes no `fsync`, so after a power failure (not
 a process crash) a write may be lost. That, rolling a profile back from a backup, and using one key
@@ -142,52 +145,117 @@ def Delivered.fromJson? (j : Lean.Json) : Except String Delivered := do
   return { sender, env := { fromFpr, toFpr, msgId, seq, timestamp, body := Bytes.toList text.toUTF8 },
            receivedAt }
 
-/-- A message as `Delivered.toJson`; a skip as `{"skip": true, "from", "fromFpr", "first", "upto"}`. -/
+/-- A message as `Delivered.toJson`; a skip as
+    `{"skip": true, "from", "fromFpr", "toFpr", "first", "upto"}`. -/
 def Entry.toJson : Entry → Lean.Json
   | .message d => d.toJson
-  | .skip sender f a j => Lean.Json.mkObj [("skip", true), ("from", sender), ("fromFpr", hexOf f),
-      ("first", a), ("upto", j)]
+  | .skip sender f t a j => Lean.Json.mkObj [("skip", true), ("from", sender), ("fromFpr", hexOf f),
+      ("toFpr", hexOf t), ("first", a), ("upto", j)]
 
+/-- An entry; a skip written before Stage 47 has no `toFpr`, read as empty (`migrateInbox` fills it). -/
 def Entry.fromJson? (j : Lean.Json) : Except String Entry := do
   match j.getObjValAs? Bool "skip" with
   | .ok true =>
     let some f := Hex.decode (← j.getObjValAs? String "fromFpr") | throw "inbox: fromFpr is not hex"
-    return .skip (← j.getObjValAs? String "from") (Bytes.toList f) (← j.getObjValAs? Nat "first")
+    let t ← match j.getObjValAs? String "toFpr" with
+      | .ok s => match Hex.decode s with
+        | some t => pure (Bytes.toList t)
+        | none => throw "inbox: toFpr is not hex"
+      | .error _ => pure []
+    return .skip (← j.getObjValAs? String "from") (Bytes.toList f) t (← j.getObjValAs? Nat "first")
       (← j.getObjValAs? Nat "upto")
   | _ => return .message (← Delivered.fromJson? j)
 
-/-- The inbox file: if entries were archived, a first line `{"archived": [[fingerprint, number], ...]}`
-    (D12); then one entry per line. -/
-def renderInbox (inbox : List Entry) (archived : Counters := {}) : String :=
-  let header := if archived.entries.isEmpty then ""
-    else (Lean.Json.mkObj [("archived", archived.toJson)]).compress ++ "\n"
-  header ++ String.join (inbox.map fun e => e.toJson.compress ++ "\n")
+/-- `[[sender fingerprint, our fingerprint, number], ...]`, fingerprints in hex. -/
+def Archived.toJson (c : Archived) : Lean.Json :=
+  Lean.Json.arr ((c.entries.map fun ((f, t), n) => Lean.Json.arr #[hexOf f, hexOf t, n]).toArray)
+
+def Archived.fromJson? (j : Lean.Json) : Except String Archived := do
+  let items ← j.getArr?
+  let entries ← items.toList.mapM fun item => do
+    let #[f, t, n] ← item.getArr? | throw "an archived counter must be [fingerprint, fingerprint, number]"
+    let some fb := Hex.decode (← f.getStr?) | throw "an archived counter's fingerprint is not hex"
+    let some tb := Hex.decode (← t.getStr?) | throw "an archived counter's fingerprint is not hex"
+    pure ((Bytes.toList fb, Bytes.toList tb), ← n.getNat?)
+  return ⟨entries⟩
+
+/-- The version of `inbox.jsonl` written (Stage 47: streams per receiving key, D26). -/
+def inboxVersion : Nat := 3
+
+/-- The inbox file: a first line `{"version": 3, "archived": [[from, to, number], ...]}` (D12, D26),
+    then one entry per line. -/
+def renderInbox (inbox : List Entry) (archived : Archived := {}) : String :=
+  (Lean.Json.mkObj [("version", inboxVersion), ("archived", archived.toJson)]).compress ++ "\n" ++
+    String.join (inbox.map fun e => e.toJson.compress ++ "\n")
 
 /-- The entries of an inbox file. -/
 def renderEntries (entries : List Entry) : String :=
   String.join (entries.map fun e => e.toJson.compress ++ "\n")
 
-def parseInboxFile (text : String) : Except String (List Entry × Counters) := do
-  let lines := (text.splitOn "\n").filter (· ≠ "")
-  let (archived, rest) ← match lines with
-    | first :: rest =>
-      let j ← Lean.Json.parse first
-      match j.getObjVal? "archived" with
-      | .ok a => pure (← Counters.fromJson? a, rest)
-      | .error _ => pure ({}, lines)
-    | [] => pure ({}, [])
-  return (← rest.mapM fun line => (Lean.Json.parse line).bind Entry.fromJson?, archived)
+/-- An inbox file as read: its entries, and its archived counters, per stream (version 3) or, written
+    before Stage 47, per sender only (version 2: no version line, maybe `{"archived": …}`). -/
+inductive InboxFile where
+  | v3 (entries : List Entry) (archived : Archived)
+  | v2 (entries : List Entry) (archived : Counters)
 
-def parseInbox (text : String) : Except String (List Entry) := (parseInboxFile text).map (·.1)
+def parseInboxFile (text : String) : Except String InboxFile := do
+  let lines := (text.splitOn "\n").filter (· ≠ "")
+  let entries (ls : List String) := ls.mapM fun line => (Lean.Json.parse line).bind Entry.fromJson?
+  match lines with
+  | first :: rest =>
+    let j ← Lean.Json.parse first
+    match j.getObjValAs? Nat "version" with
+    | .ok v =>
+      if v ≠ inboxVersion then throw s!"unsupported inbox version {v}"
+      return .v3 (← entries rest) (← Archived.fromJson? (← j.getObjVal? "archived"))
+    | .error _ =>
+      match j.getObjVal? "archived" with
+      | .ok a => return .v2 (← entries rest) (← Counters.fromJson? a)
+      | .error _ => return .v2 (← entries lines) {}
+  | [] => return .v3 [] {}
+
+/-- **Reading an inbox from before Stage 47** (D26). Version 2 counted per sender only, so its skips
+    and archived counters do not say which of our keys they were for. Each archived counter goes to
+    the stream of the sender's first message in the inbox (else our current key `current`); each
+    skip goes to the one stream, among those of the sender's messages and `current`, whose number it
+    starts at. A skip that fits no stream, or more than one, is refused. -/
+def migrateInbox (current : List UInt8) (entries : List Entry) (archived2 : Counters) :
+    Except String (List Entry × Archived) := do
+  let messages := entries.filterMap Entry.message?
+  let keysOf (f : List UInt8) : List UInt8 :=
+    ((messages.find? (·.env.fromFpr == f)).map (·.env.toFpr)).getD current
+  let archived : Archived := ⟨archived2.entries.map fun (f, n) => ((f, keysOf f), n)⟩
+  let mut acc : Array Entry := #[]
+  for e in entries do
+    match e with
+    | .skip sender f [] a j =>
+      let candidates := ((messages.filter (·.env.fromFpr == f)).map (·.env.toFpr) ++ [current]).eraseDups
+      match candidates.filter (fun t => nextAfter archived acc.toList (f, t) == a) with
+      | [t] => acc := acc.push (.skip sender f t a j)
+      | _ => throw s!"inbox (written before Stage 47): the skip of messages {a + 1} to {j} from {sender} cannot be placed in one stream; move inbox.jsonl out of the profile to start a new inbox"
+    | e => acc := acc.push e
+  return (acc.toList, archived)
+
+def parseInbox (text : String) : Except String (List Entry) :=
+  (parseInboxFile text).map fun
+    | .v3 es _ => es
+    | .v2 es _ => es
 
 def Held.toJson (h : Held) : Lean.Json :=
-  Lean.Json.mkObj [("fromFpr", hexOf h.fromFpr), ("seq", h.seq), ("message", hexOf h.wire)]
+  Lean.Json.mkObj [("fromFpr", hexOf h.fromFpr), ("toFpr", hexOf h.toFpr), ("seq", h.seq),
+    ("message", hexOf h.wire)]
 
+/-- A held message; one written before Stage 47 has no `toFpr`, read as empty (`Profile.loadState`
+    finds the key it was sealed to). -/
 def Held.fromJson? (j : Lean.Json) : Except String Held := do
   let hexField (name : String) : Except String (List UInt8) := do
     let some b := Hex.decode (← j.getObjValAs? String name) | throw s!"held: {name} is not hex"
     pure (Bytes.toList b)
-  return { fromFpr := ← hexField "fromFpr", seq := ← j.getObjValAs? Nat "seq", wire := ← hexField "message" }
+  let toFpr ← match j.getObjVal? "toFpr" with
+    | .ok _ => hexField "toFpr"
+    | .error _ => pure []
+  return { fromFpr := ← hexField "fromFpr", toFpr, seq := ← j.getObjValAs? Nat "seq",
+           wire := ← hexField "message" }
 
 def renderHeld (held : List Held) : String :=
   String.join (held.map fun h => h.toJson.compress ++ "\n")
@@ -357,17 +425,43 @@ def Profile.loadContacts (p : Profile) : IO (List Contact) := do
 def Profile.saveContacts (p : Profile) (cs : List Contact) : IO Unit :=
   writeAtomic p.contactsPath (renderContacts cs)
 
+/-- The profile's keys, current first, then the former ones (Stage 42). -/
+def Profile.loadKeys (p : Profile) : IO (List SecretKeyBlock) := do
+  if ← p.hasSecret then return (← p.loadSecret) :: (← p.loadFormerSecrets)
+  else return []
+
+/-- A held message written before Stage 47 (no `toFpr`): the key of ours it was sealed to is the
+    first of `keys` that authenticates it, else the first key (it is then reported rejected when it
+    is retried, D27). -/
+def placeHeld (keys : List SecretKeyBlock) (contacts : List Contact) (h : Held) : Held :=
+  if h.toFpr ≠ [] then h
+  else
+    let k := (keys.find? fun k => (authenticate k (pinned contacts) h.wire).toBool).orElse fun _ => keys.head?
+    { h with toFpr := (k.map (fingerprint ·.pub)).getD [] }
+
 /-- Load the inbox, the held messages and the sent counters; refuse an inbox that is not in order
-    (`State.Inv`), and a profile from before Stage 31. Held messages already delivered are dropped. -/
+    (`State.Inv`), and a profile from before Stage 31. An inbox or held messages from before Stage 47
+    are read into streams (`migrateInbox`, `placeHeld`). Held messages already delivered are
+    dropped. -/
 def Profile.loadState (p : Profile) : IO State := do
   if ← p.oldSeenPath.pathExists then
     throw (IO.userError s!"{p.dir} was written by lean-chat before messages were numbered (Stage 31): move seen.json and inbox.jsonl out of the profile to start a new inbox")
-  let (inbox, archived) ← match ← readTextIfExists p.inboxPath with
+  let file ← match ← readTextIfExists p.inboxPath with
     | some text => orThrowAt p.inboxPath (parseInboxFile text)
-    | none => pure ([], {})
+    | none => pure (.v3 [] {})
   let held ← match ← readTextIfExists p.heldPath with
     | some text => orThrowAt p.heldPath (parseHeld text)
     | none => pure []
+  let old := (file matches .v2 ..) || held.any (·.toFpr == [])
+  let keys ← if old then p.loadKeys else pure []
+  let current := (keys.head?.map (fingerprint ·.pub)).getD []
+  let (inbox, archived) ← match file with
+    | .v3 es a => pure (es, a)
+    | .v2 es a => orThrowAt p.inboxPath (migrateInbox current es a)
+  let held ← if held.any (·.toFpr == []) then do
+      let contacts ← p.loadContacts
+      pure (held.map (placeHeld keys contacts))
+    else pure held
   let (sent, outbox) ← match ← readTextIfExists p.sentPath with
     | some text => orThrowAt p.sentPath (parseSent text)
     | none => pure ({}, [])
@@ -409,7 +503,7 @@ def Profile.saveReceived (p : Profile) (st : State) (crash : Crash := {}) : IO S
     happened to the message, and the held messages delivered after it. The caller shows them only
     after this returns. -/
 def Profile.receiveLocked (p : Profile) (me : SecretKeyBlock) (contacts : List Contact) (w : List UInt8)
-    (crash : Crash := {}) : IO (Decision × List Delivered) := do
+    (crash : Crash := {}) : IO (Decision × List Released) := do
   let st ← p.loadState
   let (st', d, released) := receiveOne me contacts (← KeyGen.now) st w
   if st' != st then discard <| p.saveReceived st' crash
@@ -428,7 +522,7 @@ def Profile.archiveLocked (p : Profile) (keep : Option Nat) (before : Option Nat
 
 /-- `receiveLocked`, holding the profile lock. -/
 def Profile.acceptMessage (p : Profile) (w : List UInt8) (crash : Crash := {}) :
-    IO (Decision × List Delivered) :=
+    IO (Decision × List Released) :=
   p.withLock do
     p.receiveLocked (← p.loadSecret) (← p.loadContacts) w crash
 
@@ -463,21 +557,27 @@ def Profile.unqueueLocked (p : Profile) (o : Outgoing) : IO Unit := do
   let st ← p.loadState
   p.saveSent { st with outbox := st.outbox.filter (· != o) }
 
-/-- Accept the gap before the lowest held message from `f`, and release what follows it (`Client.skip`),
-    the caller holding the lock: the gap `[first, upto)` and the messages delivered after it, or
-    nothing if no message from `f` is held. -/
-def Profile.skipLocked (p : Profile) (me : SecretKeyBlock) (contacts : List Contact) (f : List UInt8) :
-    IO (Option ((Nat × Nat) × List Delivered)) := do
-  let st ← p.loadState
-  match skip me contacts (← KeyGen.now) st f with
-  | some (st', gap, released) =>
-    discard <| p.saveReceived st'
-    return some (gap, released)
-  | none => return none
+/-- For each of our `keys`, accept the gap before the lowest message held from `f` for it, and
+    release what follows (`Client.skip`), the caller holding the lock: for each stream with a gap, the
+    gap `[first, upto)` and what happened to the messages retried after it. Empty if no message from
+    `f` is held beyond the number expected. -/
+def Profile.skipLocked (p : Profile) (keys : List SecretKeyBlock) (contacts : List Contact) (f : List UInt8) :
+    IO (List ((Nat × Nat) × List Released)) := do
+  let mut st ← p.loadState
+  let now ← KeyGen.now
+  let mut out := #[]
+  for k in keys do
+    if let some (st', gap, released) := skip k contacts now st f then
+      st := st'
+      out := out.push (gap, released)
+  unless out.isEmpty do discard <| p.saveReceived st
+  return out.toList
 
-/-- Senders with held messages, by name: the number expected (counting from 1) and how many are held. -/
-def heldReport (contacts : List Contact) (st : State) : List String :=
-  st.heldSummary.map fun (f, next, n) =>
-    s!"{n} message(s) from {senderName contacts f} held: message {next + 1} has not arrived"
+/-- Streams with held messages, by sender name: the number expected (counting from 1) and how many
+    are held; a stream to a key of ours other than `current` (a former one) says so. -/
+def heldReport (contacts : List Contact) (current : List UInt8) (st : State) : List String :=
+  st.heldSummary.map fun (f, t, next, n) =>
+    s!"{n} message(s) from {senderName contacts f} held: message {next + 1} has not arrived" ++
+      (if t == current then "" else " (they were sent to a former key of yours)")
 
 end LeanChat.Client

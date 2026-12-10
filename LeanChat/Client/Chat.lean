@@ -13,7 +13,8 @@ once:
 * the session reads lines typed by the user; each line is signed, encrypted to `NAME` and posted
   (`Commands.sealTo`, `Remote.post`), and shown as `[HH:MM UTC] you: …` once the server took it, or
   `! not sent: …`;
-* a polling task fetches the mailbox every `--interval` seconds (default 2) with `receiveHeld`, so
+* a polling task fetches the mailboxes (of the current key and the former ones) every `--interval`
+  seconds (default 2) with `receiveAllKeys`, so
   every message goes through `Client.receiveOne` (checks 1–6; early messages held, then released in
   order), and is saved before it is shown, exactly as with `inbox`.
 
@@ -157,10 +158,12 @@ def chatSession (p : Profile) (srv : Remote.Server) (peer : String) (io : ChatIO
       | .held _ sender expected got =>
         warn s!"! message {got + 1} from {sender} held: message {expected + 1} has not arrived yet"
       | .rejected id r => warn s!"! message {id} from the server rejected, not shown: {r}"
+      | .heldRejected sender seq r =>
+        warn s!"! held message {seq + 1} from {sender} rejected when its turn came, not shown: {r}"
     let stop ← IO.mkRef false
     let secs := (intervalMs + 999) / 1000
     let poller ← IO.asTask (prio := .dedicated) <|
-      pollLoop stop intervalMs (stateLock.atomically (discard (receiveHeld p srv report)))
+      pollLoop stop intervalMs (stateLock.atomically (discard (Commands.receiveAllKeys p srv report)))
         (fun e => warn s!"! cannot fetch messages: {e} (trying again every {secs} s)")
         (say ["(the server answers again)"])
     try
@@ -176,12 +179,17 @@ def chatSession (p : Profile) (srv : Remote.Server) (peer : String) (io : ChatIO
           warn s!"unknown command /{cmd}: /help lists the commands (start a line with // to send one that begins with /)"
         | .skipGap =>
           stateLock.atomically do
-            match ← p.skipLocked me (← p.loadContacts) c.fingerprint with
-            | some ((first, upto), released) =>
+            let contacts ← p.loadContacts
+            let r ← p.skipLocked (← p.loadKeys) contacts c.fingerprint
+            if r.isEmpty then warn s!"nothing from {peer} is held, so there is no gap to skip"
+            for ((first, upto), released) in r do
               say [Commands.skipLine peer first upto]
               let now ← KeyGen.now
-              for d in released do shown (.chatReceived peer now d)
-            | none => warn s!"nothing from {peer} is held, so there is no gap to skip"
+              for x in released do
+                match x with
+                | .delivered _ d => shown (.chatReceived peer now d)
+                | .rejected h why =>
+                  warn s!"! held message {h.seq + 1} from {peer} rejected when its turn came, not shown: {explainRejection me contacts h.wire why}"
         | .send text =>
           match ← (sendLine p srv me c text posted).toBaseIO with
           | .ok _ =>

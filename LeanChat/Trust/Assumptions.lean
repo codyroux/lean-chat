@@ -15,9 +15,10 @@ need.
 * `rngFresh`: the ids honest clients generate do not repeat (16 bytes from the OS CSPRNG).
 * `signatureDomain`: an honest user's key never makes a signature with a lean-chat tag (chat, or
   rotation) outside lean-chat.
-* `localStateIntegrity`: an honest client's state records every message it delivered, so the
-  number it expects from each sender is the run's: the inbox is never rolled back or deleted, and
-  a key is used from one profile only.
+* `localStateIntegrity`: an honest client's state records every message it delivered with a key,
+  so the number it expects from each sender at that key is the run's: the inbox is never rolled
+  back or deleted, and a key is used from one profile only. Since Stage 47 the state counts per
+  (sender, receiving key), so one state holds it for all the keys of a profile at once.
 * `sendStateIntegrity`: an honest client's sent counters are the run's: `sent.json` is never rolled
   back, and a key sends from one profile only (Stage 34).
 * `wellFormedKeys`: honest users' keys are as `lean-chat keygen` makes them (one decryption subkey).
@@ -68,11 +69,12 @@ def rngFresh (evs : List CEvent) : Prop :=
 def signatureDomain (evs : List CEvent) : Prop :=
   ∀ a sig, CEvent.outside a sig ∈ evs → sig.hasChatTag = false ∧ sig.hasRotationTag = false
 
-/-- **localStateIntegrity**: `b`'s client state records every message `b` delivered in the run, so
-    the number it expects from each sender is the run's: its inbox is never rolled back or deleted,
-    and the key is used from one profile only. -/
+/-- **localStateIntegrity**: the client state holding key `b` records every message `b` delivered
+    in the run, so the number it expects from each sender at key `b` is the run's: its inbox is never
+    rolled back or deleted, and the key is used from one profile only. The state counts per
+    (sender, receiving key) (D26), so it can hold for every key of a profile at once. -/
 def localStateIntegrity (evs : List CEvent) (b : Fpr) (st : Client.State) : Prop :=
-  ∀ a, st.next a = nextOf evs b a
+  ∀ a, st.next b a = nextOf evs b a
 
 /-- **sendStateIntegrity**: `a`'s client numbers its next message to each contact with how many it
     sent that contact in the run: `sent.json` is never rolled back, and the key sends from one profile

@@ -133,6 +133,7 @@ def stateSuite : Suite := .mk "client-state" do
   let w2 ← orThrow "compose" (compose a b.pub (idOf 2) 1 created rnd (text "two"))
   let w3 ← orThrow "compose" (compose a b.pub (idOf 3) 2 created rnd (text "three"))
   let cs := [contactOf "alice" a]
+  let fb := fingerprint b.pub
   let (st1, d1) := accept b cs (created + 10) {} w1
   check "first message delivered, from 'alice'" (match d1 with
     | .delivered d => d.sender == "alice" && d.env.text == "one"
@@ -143,7 +144,7 @@ def stateSuite : Suite := .mk "client-state" do
   let st := acceptAll b cs (created + 10) {} [w1, w1, w2, w1, w2, text "junk"]
   checkEq "acceptAll: two deliveries out of six" (st.messages.map (·.env.text)) ["one", "two"]
   check "acceptAll: the invariant holds" (decide st.Inv)
-  checkEq "the number expected next from Alice" (st.next (fingerprint a.pub)) 2
+  checkEq "the number expected next from Alice" (st.next fb (fingerprint a.pub)) 2
   -- Out of order: three, then two, then one. Three and two are held; one releases both, in order.
   let (s1, dA, rA) := receiveOne b cs (created + 10) {} w3
   checkEq "message 3 first: held (message 1 expected)" dA (.held "alice" 0 2)
@@ -152,10 +153,12 @@ def stateSuite : Suite := .mk "client-state" do
   checkEq "message 2: held too" dB (.held "alice" 0 1)
   let (s2', dB', _) := receiveOne b cs (created + 10) s2 w3
   checkEq "message 3 again: held once only" (dB', s2'.held.length) (.held "alice" 0 2, 2)
-  checkEq "what is held" (heldReport cs s2) ["2 message(s) from alice held: message 1 has not arrived"]
+  checkEq "what is held" (heldReport cs fb s2) ["2 message(s) from alice held: message 1 has not arrived"]
+  checkEq "held for a key other than the current one: said so" (heldReport cs [9] s2)
+    ["2 message(s) from alice held: message 1 has not arrived (they were sent to a former key of yours)"]
   let (s3, dC, released) := receiveOne b cs (created + 10) s2 w1
   checkEq "message 1: delivered" (match dC with | .delivered d => d.env.text | _ => "") "one"
-  checkEq "then the held messages, in order" (released.map (·.env.text)) ["two", "three"]
+  checkEq "then the held messages, in order" ((deliveredOf released).map (·.env.text)) ["two", "three"]
   checkEq "the inbox is in order, nothing held" (s3.messages.map (·.env.seq), s3.held.length) ([0, 1, 2], 0)
   check "the invariant holds" (decide s3.Inv)
   checkEq "acceptAll, any order: the same inbox"
@@ -168,18 +171,20 @@ def stateSuite : Suite := .mk "client-state" do
   let (h1, hd1, _) := receiveOne b cs (created + 10) {} wB
   checkEq "the old second message, early: held" (hd1, h1.held.length) (.held "alice" 0 1, 1)
   let (h2, hd2, rel2) := receiveOne b cs (created + maxAge + 1) h1 wA
-  checkEq "the first, fresh: delivered; the held one, stale by now: dropped, not shown"
-    ((match hd2 with | .delivered d => d.env.text | _ => ""), rel2.length, h2.held.length) ("fresh first", 0, 0)
+  checkEq "the first, fresh: delivered; the held one, stale by now: not shown, reported rejected (D27)"
+    ((match hd2 with | .delivered d => d.env.text | _ => ""), rel2.map (match · with
+      | .rejected h r => some (h.seq, r) | _ => none), h2.held.length) ("fresh first", [some (1, .stale)], 0)
   checkEq "the receiver's clock is recorded" (h2.messages.map (·.receivedAt)) [created + maxAge + 1]
   -- Skipping (Stage 32): message 1 never arrives; 2 and 3 are held; the skip shows them.
   let fa := fingerprint a.pub
   checkEq "nothing held: no gap to skip" ((skip b cs (created + 10) {} fa).map (·.2.1)) none
-  checkEq "a held message but no gap (it is next): no skip" ((State.skipGap s1 cs (fingerprint b.pub)).map (·.2)) none
+  checkEq "nothing held from that sender: no skip" ((State.skipGap s1 cs fb fb).map (·.2)) none
+  checkEq "nothing held for that key: no skip" ((State.skipGap s1 cs [9] fa).map (·.2)) none
   match skip b cs (created + 10) s2 fa with
   | some (s4, gap, released) =>
     checkEq "skip: the gap is message 1 (number 0)" gap (0, 1)
-    checkEq "skip: then 2 and 3, in order" (released.map (·.env.text)) ["two", "three"]
-    checkEq "the inbox: the skip, then the messages" (s4.inbox.map (·.covers), s4.next fa) ([[0], [1], [2]], 3)
+    checkEq "skip: then 2 and 3, in order" ((deliveredOf released).map (·.env.text)) ["two", "three"]
+    checkEq "the inbox: the skip, then the messages" (s4.inbox.map (·.covers), s4.next fb fa) ([[0], [1], [2]], 3)
     check "the invariant holds after a skip" (decide s4.Inv)
     checkEq "message 1 arriving now: a replay" (accept b cs (created + 10) s4 w1).2 (.rejected .replay)
     checkEq "inbox with a skip: JSON-lines roundtrip" (parseInbox (renderInbox s4.inbox) |>.toOption) (some s4.inbox)
@@ -188,12 +193,12 @@ def stateSuite : Suite := .mk "client-state" do
   match skip b cs (created + 10) s1 fa with
   | some (s5, gap, released) =>
     checkEq "skip of two: the gap is messages 1 and 2" gap (0, 2)
-    checkEq "skip of two: message 3 shown" (released.map (·.env.text)) ["three"]
+    checkEq "skip of two: message 3 shown" ((deliveredOf released).map (·.env.text)) ["three"]
     check "the invariant holds" (decide s5.Inv)
   | none => check "skip of two" false
   check "an inbox whose skip does not start at the number expected is refused"
-    (!decide ({ inbox := [.skip "alice" fa 1 3] } : State).Inv)
-  check "an empty skip is refused" (!decide ({ inbox := [.skip "alice" fa 0 0] } : State).Inv)
+    (!decide ({ inbox := [.skip "alice" fa fb 1 3] } : State).Inv)
+  check "an empty skip is refused" (!decide ({ inbox := [.skip "alice" fa fb 0 0] } : State).Inv)
   -- The sent counters and the outbox.
   let sst := (({} : State).recordSent (fingerprint b.pub)).recordSent (fingerprint b.pub)
   checkEq "two messages sent to Bob: the next is number 2" (sst.nextSent (fingerprint b.pub)) 2
@@ -335,7 +340,8 @@ def offlineSuite : Suite := .mk "offline-chat" do
     checkEq "bob's inbox on disk" (st.messages.map (·.env.text))
       ["hello Bob", "number two", "number three", "number five"]
     check "bob's inbox is in order with the skip, and he expects message 6 from alice"
-      (decide st.Inv && st.next (fingerprint aliceKey) == 5 && st.held.isEmpty && st.inbox.length == 5)
+      (decide st.Inv && st.next (fingerprint (← bob).pub) (fingerprint aliceKey) == 5 && st.held.isEmpty &&
+        st.inbox.length == 5)
     let pa ← Profile.resolve (some home.toString) (some "alice")
     checkEq "alice's next number for bob (six sealed)" ((← pa.loadState).nextSent (fingerprint (← bob).pub)) 6
   finally
@@ -371,10 +377,10 @@ def faultSuite : Suite := .mk "fault-injection" do
       -- What a new process finds.
       let st ← p.loadState
       check s!"crash {where_}: the profile loads, consistent" (decide st.Inv)
-      let key := (fingerprint a.pub, 1)
+      let key := (fingerprint a.pub, fingerprint b.pub, 1)
       let inInbox := st.messages.any (·.key == key)
       check s!"crash {where_}: the counter is the inbox's"
-        (st.next (fingerprint a.pub) == if inInbox then 2 else 1)
+        (st.next (fingerprint b.pub) (fingerprint a.pub) == if inInbox then 2 else 1)
       check s!"crash {where_}: the earlier message is still there" (st.messages.any (·.env.text == "earlier"))
       -- Opening it again.
       let again ← p.acceptMessage w
@@ -400,6 +406,7 @@ def archiveSuite : Suite := .mk "archive" do
   let rnd ← EncryptionRandomness.generate
   let cs := [contactOf "alice" a]
   let fa := fingerprint a.pub
+  let fb := fingerprint b.pub
   let t0 ← KeyGen.now
   let ws ← (List.range 4).mapM fun i =>
     orThrow "compose" (compose a b.pub (idOf (40 + i)) i (t0 - 10 + i) rnd (text s!"m{i}"))
@@ -407,12 +414,12 @@ def archiveSuite : Suite := .mk "archive" do
   -- Pure: archiving the first two entries.
   let (st', old) := st.archive 2
   checkEq "two entries archived, one left" (old.length, st'.inbox.length) (2, 1)
-  checkEq "the counter is unchanged" (st'.next fa) (st.next fa)
+  checkEq "the counter is unchanged" (st'.next fb fa) (st.next fb fa)
   check "the invariant holds" (decide st'.Inv)
-  checkEq "the archived counter" (st'.archived.get fa) 2
+  checkEq "the archived counter" (st'.archived.get (fa, fb)) 2
   checkEq "message 1 again: a replay" (accept b cs (t0 + 10) st' ws[0]!).2 (.rejected .replay)
   checkEq "message 4: accepted" ((accept b cs (t0 + 10) st' ws[3]!).2 matches .delivered _) true
-  checkEq "archiving everything" ((st.archive 10).1.inbox.length, (st.archive 10).1.next fa) (0, 3)
+  checkEq "archiving everything" ((st.archive 10).1.inbox.length, (st.archive 10).1.next fb fa) (0, 3)
   checkEq "older than the second message's time: one entry" (st.olderThan (t0 - 9)) 1
   check "an inbox not starting at the archived number is refused"
     (!decide ({ st' with archived := {} } : State).Inv)
@@ -428,7 +435,7 @@ def archiveSuite : Suite := .mk "archive" do
     check "archive --keep 1: two entries archived" (c == 0 && contains out "archived 2 inbox entries") out
     let st2 ← p.loadState
     checkEq "the inbox keeps the newest" (st2.messages.map (·.env.text)) ["m2"]
-    checkEq "the counter survives on disk" (st2.next fa) 3
+    checkEq "the counter survives on disk" (st2.next fb fa) 3
     let archived ← IO.FS.readFile (home / "bob" / "archive.jsonl")
     check "archive.jsonl holds the two older messages" (contains archived "m0" && contains archived "m1") archived
     checkEq "message 1 again: a replay" (← p.acceptMessage ws[0]!).1 (.rejected .replay)
@@ -438,14 +445,14 @@ def archiveSuite : Suite := .mk "archive" do
     let (c, _, _) ← lc home "bob" Commands.«archive» ["--keep", "1", "--days", "2"]
     checkEq "--keep and --days together: usage error" c 2
     -- Automatic archiving: 2001 entries (skips, made directly) archived down to 1000 when saved.
-    let many : List Entry := (List.range 2001).map fun i => .skip "carol" [7] i (i + 1)
+    let many : List Entry := (List.range 2001).map fun i => .skip "carol" [7] fb i (i + 1)
     let st3 ← p.loadState
     let big : State := { st3 with inbox := st3.inbox ++ many }
     check "a big inbox: in order" (decide big.Inv)
     let saved ← p.saveReceived big
     checkEq "saved with 1000 entries" saved.inbox.length 1000
     let st4 ← p.loadState
-    checkEq "reloaded: 1000 entries, the counters unchanged" (st4.inbox.length, st4.next [7], st4.next fa)
+    checkEq "reloaded: 1000 entries, the counters unchanged" (st4.inbox.length, st4.next fb [7], st4.next fb fa)
       (1000, 2001, 4)
   finally
     IO.FS.removeDirAll home

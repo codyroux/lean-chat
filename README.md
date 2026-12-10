@@ -13,7 +13,10 @@ gpg; it is proved that nothing is delivered from a key a client has given up, an
 by rotation belongs to the person first pinned, unless a key it was rotated from was compromised.
 A red-team audit of that version found seven problems outside what the proofs covered; their fixes
 are stages 46–52 (§10.5). Stage 46 is done: what the server or a contact sends can no longer pass,
-on the terminal, for a message (proved, and checked by `trust-report`).
+on the terminal, for a message (proved, and checked by `trust-report`). So is stage 47: after you
+rotate, your contacts' messages to your old and new keys are numbered and checked apart, so none is
+lost or taken for a replay, and a held message that fails in its turn is reported (proved: the
+client with all its keys is a run of the model).
 
 - **OpenPGP in Lean.** Keys, signatures, encryption and the strict lean-chat message format,
   interoperating with gpg in every direction. C is used only for the primitives (Monocypher, BearSSL),

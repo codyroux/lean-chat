@@ -121,7 +121,10 @@ lean-chat rotate                 # a new key; the notice is published to your se
 lean-chat rotate -o notice.asc   # also written to a file, for contacts without the server
 ```
 
-The old secret key is kept in `former/`, so messages already on their way to it can still be read.
+The old secret key is kept in `former/`, so messages already on their way to it can still be read:
+`inbox` and `chat` read its mailbox too. A contact's messages to your old key and to your new one
+are numbered apart (each from 1), and each set is shown in the order it was written; how the two
+interleave is up to the server.
 Send what is in your outbox first (`lean-chat inbox`): `rotate` refuses while it holds messages.
 
 **Revoking your key** (`revoke`): from then on, nothing is sent with it, and contacts who learn of
@@ -231,6 +234,15 @@ lean-chat skip bob          # in a chat: /skip
 
 The skip is recorded in your inbox. If message 4 turns up later, it is refused as a replay; ask Bob
 what it said. You can only skip a gap that a later message has shown to exist.
+
+A held message is checked again when its turn comes. If it fails then (most often because it was
+held so long that it is now more than 30 days old), it is not shown, and lean-chat says so:
+
+```
+held message 5 from bob rejected when its turn came (not shown): signed more than 30 days ago: …
+```
+
+Messages after it wait for it, as for any missing message: `skip` accepts the gap.
 
 **Archiving.** The inbox keeps every message, so it grows. `lean-chat archive` moves the older
 entries to `archive.jsonl` (keeping the newest 100, or with `--days D` those of the last D days); it

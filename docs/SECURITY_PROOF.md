@@ -152,8 +152,16 @@ This model contains no assumption.
 - `Security.accept_exec`: `Client.accept` is the receiving step. It is the function that
   `lean-chat open`, `inbox` and `chat` run, also on held messages. It needs the client's saved inbox
   to record what it delivered (`localStateIntegrity`).
+- A profile that rotated reads with its current key and its former ones (Stage 47). Its inbox counts
+  per sender *and receiving key*, as the run does, so one inbox serves all its keys:
+  `Security.receiveOne_exec` proves that the step `inbox`, `open` and `chat` run for each message
+  (the message, then the held messages whose turn came), with any of the profile's keys and in any
+  interleaving, extends the run by one receiving step per message shown, in the order shown, and
+  keeps `localStateIntegrity` for every key. A held message that fails when its turn comes is
+  reported, never dropped silently (`Client.release_accounted`), and one held for a key is never
+  retried with another (`Client.release_other_key`).
 - `Security.skip_exec`: `lean-chat skip` (`State.skipGap`) is the skipping step, under the same
-  assumption.
+  assumption; `Security.skipRelease_exec` covers the skip with the messages it releases.
 - `Security.send_exec`: the client's sending (`State.prepareSend`, what `send` and `chat` run) is
   the sending step with the right number. It needs the client's sent counters to record what it sent
   (`sendStateIntegrity`). `seal` takes its number the same way (`takeSeq`), without the outbox,
@@ -307,6 +315,9 @@ register"). It covers:
   key; the theorems then say nothing about that contact (`pins_owned` assumes the keys rotated from
   were not leaked). A revocation for compromise of such a key makes the client stop using the keys
   rotated from it (D23), and asks for a new fingerprint check.
+- **Order across your own rotation is not claimed.** After you rotate, a contact's messages to your
+  old key and to your new key are two streams (Stage 47). Each is delivered in the order it was
+  written, with nothing missing unnoticed, but the server chooses how the two interleave.
 - **One device per key.** Using a key from two profiles, or restoring an old backup of a profile,
   breaks `localStateIntegrity` or `sendStateIntegrity`. A message could then be delivered again, or
   two messages could carry the same number.

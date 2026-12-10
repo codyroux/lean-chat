@@ -24,7 +24,7 @@ defence in depth: it hides metadata from onlookers, but nothing below depends on
 The server is untrusted (D3), so nothing it says is believed without a check:
 * **Keys** (`contact fetch`): the key the server sends for a name is pinned only once its lean-chat
   fingerprint matches the one the user got from the contact out of band: given with `--fingerprint`,
-  or confirmed by typing `yes` at a terminal after seeing it. Otherwise nothing is pinned. This is the
+  or confirmed at a terminal by typing its last group after seeing it (D25). Otherwise nothing is pinned. This is the
   key-binding step of `Environment.keyBinding`.
 * **Messages** (`inbox`): each goes through `Client.receiveOne` (checks 1–6 of
   `Protocol.Core.receive`; early messages held and released in order), exactly as `open` does. A
@@ -51,7 +51,8 @@ one profile never interleave: the second is refused.
 * **Updates**: `send` looks up its contact on the server first, `inbox` all contacts fetched from the
   server, and `contact fetch` a contact it already has; rotation notices and revocations found there
   are applied (`Client.Contacts`), and reported. `inbox` also reads the mailboxes of the profile's
-  former keys.
+  former keys (`receiveAllKeys`); each key's messages are their own streams, numbered, held and
+  skipped apart (D26, Stage 47).
 
 Proved: `ServerConfig.cursor_setCursor`, the cursor saved is the one read back.
 -/
@@ -154,6 +155,9 @@ inductive Fetched where
   /-- Early, so held (D10): from `sender`, message `got` (counting from 0) before message `expected`. -/
   | held (id : Nat) (sender : String) (expected got : Nat)
   | rejected (id : Nat) (reason : String)
+  /-- A held message, message `seq` (counting from 0) from `sender`, retried in its turn and
+      rejected (D27): not shown, and reported. -/
+  | heldRejected (sender : String) (seq : Nat) (reason : String)
 
 structure InboxResult where
   delivered : Nat := 0
@@ -163,10 +167,26 @@ structure InboxResult where
   waiting : List String := []
   deriving Repr, DecidableEq
 
-/-- Fetch the profile's mailbox from its cursor, page by page (at most `pageSize` messages each), and
-    receive each message (`Client.receiveOne`: checks 1–6, early messages held, held messages
-    released in order). What a message changes is saved (inbox, then held messages) before `report`
-    is called; the cursor is saved after each page. At the end, `waiting` says what is still held. The
+/-- Report what happened to the held messages retried after a message (D27): those delivered, and
+    those rejected, with the reason. The counts. -/
+def reportReleased (me : SecretKeyBlock) (contacts : List Contact) (id : Nat) (report : Fetched → IO Unit)
+    (released : List Released) : IO (Nat × Nat) := do
+  let mut n := (0, 0)
+  for x in released do
+    match x with
+    | .delivered _ d =>
+      n := (n.1 + 1, n.2)
+      report (.delivered id d)
+    | .rejected h r =>
+      n := (n.1, n.2 + 1)
+      report (.heldRejected (senderName contacts h.fromFpr) h.seq (explainRejection me contacts h.wire r))
+  return n
+
+/-- Fetch the mailbox of the profile's key `key` (default: its current key) from its cursor, page by
+    page (at most `pageSize` messages each), and receive each message with that key
+    (`Client.receiveOne`: checks 1–6, early messages held, held messages released in order, each in
+    its stream, D26). What a message changes is saved (inbox, then held messages) before `report` is
+    called; the cursor is saved after each page. At the end, `waiting` says what is still held. The
     caller holds the profile lock (`receiveNew`, or `chat` for its whole session). -/
 def receiveHeld (p : Profile) (srv : Remote.Server) (report : Fetched → IO Unit) (pageSize : Nat := 50)
     (key : Option SecretKeyBlock := none) : IO InboxResult := do
@@ -191,21 +211,22 @@ def receiveHeld (p : Profile) (srv : Remote.Server) (report : Fetched → IO Uni
           st ← if st' != st then p.saveReceived st' else pure st'
           match dec with
           | .delivered d =>
-            res := { res with delivered := res.delivered + 1 + released.length }
+            res := { res with delivered := res.delivered + 1 }
             report (.delivered m.id d)
-            for d' in released do report (.delivered m.id d')
           | .held sender expected got =>
             res := { res with held := res.held + 1 }
             report (.held m.id sender expected got)
           | .rejected r =>
             res := { res with rejected := res.rejected + 1 }
             report (.rejected m.id (explainRejection me contacts w r))
+          let (nd, nr) ← reportReleased me contacts m.id report released
+          res := { res with delivered := res.delivered + nd, rejected := res.rejected + nr }
       -- No progress: an empty page (or a server that does not advance).
       if page.next ≤ after then break
       after := page.next
       p.saveServerConfig ((← p.loadServerConfig).setCursor url mailbox after)
       if page.messages.length < pageSize then break
-    return { res with waiting := heldReport contacts st }
+    return { res with waiting := heldReport contacts (fingerprint me.pub) st }
 
 /-- `receiveHeld`, holding the profile lock. -/
 def receiveNew (p : Profile) (srv : Remote.Server) (report : Fetched → IO Unit) (pageSize : Nat := 50) :
@@ -465,6 +486,20 @@ def showFetched : Fetched → IO Unit
   | .held id sender expected got =>
     Out.warn s!"message {id} from the server held: message {got + 1} from {sender}, before message {expected + 1}"
   | .rejected id r => Out.warn s!"message {id} from the server rejected (not shown): {r}"
+  | .heldRejected sender seq r =>
+    Out.warn s!"held message {seq + 1} from {sender} rejected when its turn came (not shown): {r}"
+
+/-- Read the mailboxes of all the profile's keys, current first, then the former ones; each key's
+    messages go to its own streams (D26). What is still held, for all keys, at the end. The caller
+    holds the lock. -/
+def receiveAllKeys (p : Profile) (srv : Remote.Server) (report : Fetched → IO Unit) : IO InboxResult := do
+  let me ← p.loadSecret
+  let mut r ← receiveHeld p srv report (key := some me)
+  for k in ← p.loadFormerSecrets do
+    let r' ← receiveHeld p srv report (key := some k)
+    r := { r with delivered := r.delivered + r'.delivered, held := r.held + r'.held,
+                  rejected := r.rejected + r'.rejected }
+  return { r with waiting := heldReport (← p.loadContacts) (fingerprint me.pub) (← p.loadState) }
 
 def inbox (args : List String) : IO UInt32 :=
   command "inbox" inboxUsage args fun o p => do
@@ -473,12 +508,7 @@ def inbox (args : List String) : IO UInt32 :=
     let r ← p.withLock do
       Out.sayAll (← updateContacts p srv)
       flushOutbox p srv showPosted
-      let mut r ← receiveHeld p srv showFetched
-      for k in ← p.loadFormerSecrets do
-        let r' ← receiveHeld p srv showFetched (key := some k)
-        r := { delivered := r.delivered + r'.delivered, held := r.held + r'.held,
-               rejected := r.rejected + r'.rejected, waiting := r'.waiting }
-      pure r
+      receiveAllKeys p srv showFetched
     if r.delivered == 0 && r.rejected == 0 && r.held == 0 then Out.say "no new messages"
     Out.warnAll r.waiting
     if r.rejected > 0 then
