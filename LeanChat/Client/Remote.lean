@@ -1,4 +1,5 @@
 import LeanChat.Net.HttpClient
+import LeanChat.Client.Display
 
 /-!
 # The server's API, from the client (`docs/PLAN.md` §2.1)
@@ -47,10 +48,11 @@ structure Page where
   next : Nat
   deriving Repr
 
-/-- The server's refusal, as an error message. -/
+/-- The server's refusal, as an error message. The server's text is quoted (`Display.quote`): it
+    stays on one line and cannot pass for the client's own words (Stage 46, red-team F1). -/
 def refusal (status : Nat) (j : Lean.Json) : IO.Error :=
   match j.getObjValAs? String "error" with
-  | .ok e => IO.userError s!"the server refused: {e} (HTTP {status})"
+  | .ok e => IO.userError s!"the server refused (HTTP {status}); it said {quote e}"
   | .error _ => IO.userError s!"the server refused (HTTP {status})"
 
 def field {α : Type} [Lean.FromJson α] (j : Lean.Json) (name : String) : IO α :=

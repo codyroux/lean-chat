@@ -14,6 +14,16 @@ looks like the start of another message.
 
 Proved: `displayLines_safe`, no character of a displayed line is one of these (so neither is a line
 break).
+
+**Every other line the client prints** (Stage 46, red-team F1) is made safe the same way: `clean`
+escapes the unsafe characters of a whole line, and `quote` shows text from outside lean-chat (a
+server's error, a user ID, a revocation's reason) in double quotes, with `"` and `\` escaped too, so
+the end of the quoted text is unambiguous. `guard` keeps a line that is not a message from starting
+like one: lines starting with a `reserved` prefix (`From `, a message heading; `[`, a chat line; a
+space, the text of a message) get `! ` in front. `Client.Out` puts every printed line through these.
+
+Proved: `clean_safe`, `quote_safe`, `guard_safe` (no unsafe character, so no line break), and
+`guard_not_reserved` (a guarded line never starts with a reserved prefix).
 -/
 
 namespace LeanChat.Client
@@ -78,5 +88,96 @@ theorem displayLines_safe (text : String) :
   simp only [String.toList_ofList, List.mem_flatMap] at hc
   obtain ⟨d, _, hd⟩ := hc
   exact escapeChar_safe d c hd
+
+/-! ## Single lines (Stage 46) -/
+
+/-- A line, safe to print: every unsafe character escaped, line breaks included. -/
+def clean (s : String) : String := String.ofList (s.toList.flatMap escapeChar)
+
+/-- A character of quoted text: `"` and `\` escaped, then as `escapeChar`. -/
+def quoteChar (c : Char) : List Char :=
+  if c = '"' then ['\\', '"'] else if c = '\\' then ['\\', '\\'] else escapeChar c
+
+/-- Text from outside lean-chat, shown on one line, in double quotes. -/
+def quote (s : String) : String := String.ofList ('"' :: s.toList.flatMap quoteChar ++ ['"'])
+
+/-- What only a message may start with: its heading (`From `, in `inbox` and `open`), a chat line
+    (`[`), or its text (indented). -/
+def reserved : List String := ["From ", "[", " "]
+
+/-- Whether `s` starts with a reserved prefix. -/
+def reservedStart (s : String) : Bool := reserved.any fun p => p.toList.isPrefixOf s.toList
+
+/-- A line that is not a message, kept from starting like one. -/
+def guard (s : String) : String := if reservedStart s then "! " ++ s else s
+
+theorem clean_safe (s : String) : ∀ c ∈ (clean s).toList, unsafeChar c = false := by
+  intro c hc
+  simp only [clean, String.toList_ofList, List.mem_flatMap] at hc
+  obtain ⟨d, _, hd⟩ := hc
+  exact escapeChar_safe d c hd
+
+theorem quoteChar_safe (c d : Char) (h : d ∈ quoteChar c) : unsafeChar d = false := by
+  unfold quoteChar at h
+  split at h
+  · simp only [List.mem_cons, List.not_mem_nil, or_false] at h; rcases h with rfl | rfl <;> decide
+  · split at h
+    · simp only [List.mem_cons, List.not_mem_nil, or_false] at h; rcases h with rfl | rfl <;> decide
+    · exact escapeChar_safe c d h
+
+theorem quote_safe (s : String) : ∀ c ∈ (quote s).toList, unsafeChar c = false := by
+  intro c hc
+  simp only [quote, String.toList_ofList, List.cons_append, List.mem_cons, List.mem_append,
+    List.mem_flatMap, List.not_mem_nil, or_false] at hc
+  by_cases hq : c = '"'
+  · subst hq; decide
+  · have : ∃ d, d ∈ s.toList ∧ c ∈ quoteChar d := by
+      rcases hc with h | h | h
+      · exact absurd h hq
+      · exact h
+      · exact absurd h hq
+    obtain ⟨d, _, hd⟩ := this
+    exact quoteChar_safe d c hd
+
+/-- Cleaning a line that is already safe changes nothing. -/
+theorem clean_of_safe {s : String} (h : ∀ c ∈ s.toList, unsafeChar c = false) : clean s = s := by
+  have : s.toList.flatMap escapeChar = s.toList := by
+    have : ∀ l : List Char, (∀ c ∈ l, unsafeChar c = false) → l.flatMap escapeChar = l := by
+      intro l hl
+      induction l with
+      | nil => rfl
+      | cons c l ih =>
+        have hc := hl c (by simp)
+        simp only [List.flatMap_cons, escapeChar, hc, Bool.false_eq_true, ite_false, List.singleton_append]
+        rw [ih (fun d hd => hl d (by simp [hd]))]
+    exact this _ h
+  simp only [clean, this, String.ofList_toList]
+
+theorem clean_clean (s : String) : clean (clean s) = clean s := clean_of_safe (clean_safe s)
+
+theorem guard_safe {s : String} (h : ∀ c ∈ s.toList, unsafeChar c = false) :
+    ∀ c ∈ (guard s).toList, unsafeChar c = false := by
+  unfold guard
+  split
+  · intro c hc
+    simp only [String.toList_append, List.mem_append] at hc
+    rcases hc with hc | hc
+    · have : "! ".toList = ['!', ' '] := by decide
+      rw [this] at hc
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at hc
+      rcases hc with rfl | rfl <;> decide
+    · exact h c hc
+  · exact h
+
+/-- **A guarded line never starts like a message.** -/
+theorem guard_not_reserved (s : String) : reservedStart (guard s) = false := by
+  unfold guard
+  split
+  · have h1 : "! ".toList = ['!', ' '] := by decide
+    have h2 : "From ".toList = ['F', 'r', 'o', 'm', ' '] := by decide
+    have h3 : "[".toList = ['['] := by decide
+    have h4 : " ".toList = [' '] := by decide
+    simp [reservedStart, reserved, String.toList_append, h1, h2, h3, h4, List.isPrefixOf]
+  · rename_i h; simpa using h
 
 end LeanChat.Client

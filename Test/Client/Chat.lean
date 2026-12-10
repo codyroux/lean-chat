@@ -41,14 +41,14 @@ def displaySuite : Suite := .mk "chat-display" do
   checkEq "other Unicode kept" (displayLines "héllo ✓ 日本") ["héllo ✓ 日本"]
   check "no displayed character is unsafe (a sample)"
     ((displayLines "a\x00b\x1b\x9b‮\n\r\x07").all fun l => l.toList.all (!unsafeChar ·))
-  checkEq "messageLines: one line" (messageLines "[12:00 UTC] bob:" "hi") ["[12:00 UTC] bob: hi"]
-  checkEq "messageLines: several lines, indented" (messageLines "[12:00 UTC] bob:" "hi\n[12:01 UTC] carol: fake")
+  checkEq "messageLines: one line" (Out.messageLines "[12:00 UTC] bob:" "hi") ["[12:00 UTC] bob: hi"]
+  checkEq "messageLines: several lines, indented" (Out.messageLines "[12:00 UTC] bob:" "hi\n[12:01 UTC] carol: fake")
     ["[12:00 UTC] bob:", "    hi", "    [12:01 UTC] carol: fake"]
   let d (sender : String) (t : Nat) (text : String) : Delivered :=
     { sender, env := { fromFpr := [], toFpr := [], msgId := [], seq := 0, timestamp := t, body := Bytes.toList text.toUTF8 } }
   let noon := 1764936000  -- 2025-12-05 12:00 UTC
-  checkEq "chatLines: the peer" (chatLines "bob" (noon + 60) (d "bob" noon "hi")) ["[12:00 UTC] bob: hi"]
-  checkEq "chatLines: another contact is marked" (chatLines "bob" noon (d "carol" noon "hey"))
+  checkEq "chatLines: the peer" (Out.chatLines "bob" (noon + 60) (d "bob" noon "hi")) ["[12:00 UTC] bob: hi"]
+  checkEq "chatLines: another contact is marked" (Out.chatLines "bob" noon (d "carol" noon "hey"))
     ["[12:00 UTC] carol (not in this chat): hey"]
   checkEq "chatStamp: another day shows the date" (Time.chatStamp (noon + 86400) noon) "2025-12-05 12:00 UTC"
   checkEq "parse: a message" (parseChatLine "hello there\n") (.send "hello there")
@@ -117,8 +117,10 @@ def scripted (steps : List Step) (waitMs : Nat := 30000) : IO (ChatIO × Transcr
           return none
   let io : ChatIO := {
     readLine := next 1000
-    out := fun l => t.out.modify (·.push l)
-    err := fun l => t.err.modify (·.push l) }
+    -- The lines a terminal would show (`Out.Event.lines`), on their stream.
+    emit := fun e => do
+      for (err, l) in e.lines do
+        if err then t.err.modify (·.push l) else t.out.modify (·.push l) }
   return (io, t)
 
 /-- Run a session in its own task. -/

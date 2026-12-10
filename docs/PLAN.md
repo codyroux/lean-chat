@@ -62,7 +62,7 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S43 Rotation in the model | ✅ done | §10.4. A rotation tag and events; `rotation_authentic`: a rotation adopted from an honest key was made by it |
 | S44 Pins in the run | ✅ done | §10.4. `Exec` with pins that change; no delivery from a key after its revocation or rotation is recorded (no assumption); the bridge extended |
 | S45 Persons | ✅ done | §10.4. Keys have owners; pins obtained by rotation from unleaked keys belong to the contact's owner; authenticity per person. Docs |
-| S46 Safe output | ⏳ planned | §10.5, red-team F1. All client output through `Client.Out`; untrusted text cannot pass for a message (proved); audit rule |
+| S46 Safe output | ✅ done | §10.5, red-team F1. All client output through `Client.Out`: no printed line holds a control character, and only messages start like one (proved, for any output); a `trust-report` reference rule keeps the rest of the client from printing. `contact fetch` asks for the fingerprint's last group (D25) |
 | S47 Counters per receiving key | ⏳ planned | §10.5, F2. Inbox streams per (sender, our key); the multi-key `inbox` is a run of `Exec`; no held message lost unreported (proved) |
 | S48 One way to make a lean-chat signature | ⏳ planned | §10.5, F3, F7. Tags only from `compose`/`rotateTo` (audited); binary signatures, AES-256, `Crypto.Random` |
 | S49 Mailbox access | ⏳ planned | §10.5, F4a/b. Signed reads and deletes, no eviction, per-mailbox ids (proved on `handle`) |
@@ -1871,6 +1871,31 @@ user's call.
 - Tests: the report's confirmations. A stub server answers with a multi-line `error` holding
   `From alice …`, and no output line starts with `From ` except real headings. The report also asks
   for checks of `revocationLine`, `Remote.refusal` and `explainRejection` with control characters.
+- *As built:* simpler than planned, and stronger: one theorem covers every command at once.
+  - **Every printed line is cleaned, not only untrusted pieces.** `Display.clean` escapes the whole
+    line, so no `Piece` type is needed: a line holding an error that echoes its input is as safe as
+    any. Text wholly from outside (a server's error, a user ID, a revocation's reason) is also
+    quoted (`Display.quote`, with `"` and `\` escaped), so where it ends is unambiguous.
+  - **One guard instead of per-command reports.** Messages are shown only as `Out.Event.shown`
+    (`inbox`/`open` headings and text, `chat` lines); every other line is a `note`, and
+    `Display.guard` prefixes `! ` to a note that would start like a message: `From `, `[` or a
+    space (`reserved`). `Out.Event.provenance` is then proved for any list of events, so for
+    every command and any interleaving. Fingerprints (shown indented) and usage texts are their
+    own events, also allowed to start with a space.
+  - **Output changed only where it had to.** Notes that started with spaces (instructions,
+    fingerprints, `chat`'s help) were reformatted; `checkTypedFingerprint`'s multi-line error is
+    one line. `ChatIO` now takes events, so the tests see exactly the lines a terminal would.
+  - **Reference rules** (`Audit.References`): a rule names a scope (module prefix), forbidden
+    constants and allowed name prefixes; a constant in scope whose type or value mentions a
+    forbidden constant, outside the allowed prefixes, is a violation. `partial def` bodies
+    (`_unsafe_rec`) and `where` functions are named under their definition, so they are covered.
+    The rule for F1: in `LeanChat.Client`, only `LeanChat.Client.Out` mentions `IO.println`,
+    `IO.eprintln`, `IO.print`, `IO.eprint`, `IO.getStdout`, `IO.getStderr`.
+  - **D25** as planned: user IDs quoted, then the fingerprint, then a question asking for its last
+    group.
+  - **Not covered:** the developer tools (`lean-chat dev`, outside `LeanChat.Client`), and lines
+    wider than the terminal, which it wraps (SECURITY_PROOF §5).
+  - Suites `safe-output` (19 checks), `safe-output-server` (15), `reference-rules` (4).
 
 **S47 · Counters per receiving key** (F2)
 - Data: `Entry.skip`, `Held` and `archived` gain the receiving key. `State.next f t` and

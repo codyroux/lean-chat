@@ -24,6 +24,7 @@ import Test.Net.HttpClient
 import Test.Net.Tls
 import Test.Client.Online
 import Test.Client.Chat
+import Test.Client.SafeOutput
 import Test.E2E.Scenarios
 import Test.Model.Symbolic
 import Test.Model.Reading
@@ -47,6 +48,7 @@ open LeanChat.Test
 def allSuites : List Suite := [
   LeanChat.Test.Unit.Cli.suite,
   LeanChat.Test.Unit.TrustBoundary.suite,
+  LeanChat.Test.Unit.TrustBoundary.referencesSuite,
   LeanChat.Test.Unit.Encoding.hexSuite,
   LeanChat.Test.Unit.Encoding.base64Suite,
   LeanChat.Test.Unit.Encoding.bigEndianSuite,
@@ -125,6 +127,8 @@ def allSuites : List Suite := [
   LeanChat.Test.Client.Online.processSuite,
   LeanChat.Test.Client.Chat.displaySuite,
   LeanChat.Test.Client.Chat.chatSuite,
+  LeanChat.Test.Client.SafeOutput.unitSuite,
+  LeanChat.Test.Client.SafeOutput.serverSuite,
   LeanChat.Test.E2E.honestSuite,
   LeanChat.Test.E2E.evilSuite,
   LeanChat.Test.E2E.httpsSuite,

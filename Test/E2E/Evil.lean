@@ -16,6 +16,8 @@ cannot. Every other request goes to the real handler. It lives under `Test/`, so
 * `stuck`: serve the mailbox from the start and never advance `next`.
 * `unavailable`: refuse every mailbox read (503), as a server that is down would.
 * `inject`: put a message in a mailbox with no check at all, not even that it is an armored message.
+* `refuse text`: refuse every request (500) with `text` as its error, whatever it holds (Stage 46:
+  line breaks, a fake message heading, escape sequences).
 -/
 
 namespace LeanChat.Test.E2E.Evil
@@ -31,6 +33,7 @@ inductive Mode where
   | ignoreCursor
   | stuck
   | unavailable
+  | refuse (text : String)
   deriving DecidableEq, Repr
 
 structure EvilServer where
@@ -68,20 +71,22 @@ def evilFetch (mode : Mode) (st : State) (box : String) (params : List (String �
   | .ignoreCursor => page (all.take limit) (nextOf (all.take limit))
   | .stuck => page (all.take limit) after
   | .unavailable => failure 503 "unavailable"
+  | .refuse text => failure 500 text
 
 instance : Std.Http.Server.Handler EvilServer where
   ResponseBody := Body.Full
   onRequest e req := do
     let method := toString req.line.method
     let target := toString req.line.uri
-    let r ← match method, splitTarget target with
-      | "GET", some (["v1", "mailbox", f], params) =>
+    let r ← match ← e.mode.get, method, splitTarget target with
+      | .refuse text, _, _ => pure (failure 500 text)
+      | _, "GET", some (["v1", "mailbox", f], params) =>
         match mailboxKey f with
         | some box =>
           let st ← e.inner.state.atomically get
           pure (evilFetch (← e.mode.get) st box params)
         | none => pure (failure 400 "not a mailbox")
-      | _, _ => pure (← e.inner.respond method target req.body).2
+      | _, _, _ => pure (← e.inner.respond method target req.body).2
     Response.new |>.status (statusOf r.status) |>.json r.body.compress
   onFailure _ _ := pure ()
 

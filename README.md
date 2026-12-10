@@ -11,6 +11,9 @@ comes down to unforgeability and IND-CCA. A fourth is done too: key rotation and
 (stages 41–45, §10.4). `lean-chat rotate`, `revoke` and `contact import` work, with the server and with
 gpg; it is proved that nothing is delivered from a key a client has given up, and that a key pinned
 by rotation belongs to the person first pinned, unless a key it was rotated from was compromised.
+A red-team audit of that version found seven problems outside what the proofs covered; their fixes
+are stages 46–52 (§10.5). Stage 46 is done: what the server or a contact sends can no longer pass,
+on the terminal, for a message (proved, and checked by `trust-report`).
 
 - **OpenPGP in Lean.** Keys, signatures, encryption and the strict lean-chat message format,
   interoperating with gpg in every direction. C is used only for the primitives (Monocypher, BearSSL),
@@ -70,7 +73,7 @@ lake exe lean-chat-server serve --port 8080 --data ./server-data  # the relay: k
 lake exe lean-chat register alice --server http://127.0.0.1:8080 -p alice   # publishes Alice's key
 lake exe lean-chat register bob --server http://127.0.0.1:8080 -p bob
 lake exe lean-chat contact fetch alice --fingerprint '…' -p bob   # the fingerprint Alice gave Bob
-lake exe lean-chat contact fetch bob -p alice                     # or: see it, and type yes to pin it
+lake exe lean-chat contact fetch bob -p alice                     # or: see it, and type its last group to pin it
 lake exe lean-chat send bob 'hello Bob' -p alice
 lake exe lean-chat inbox -p bob                                   # new messages, checked, each shown once
 lake exe lean-chat chat bob -p alice                              # or interactively (and `chat alice -p bob`)

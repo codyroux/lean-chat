@@ -1,6 +1,7 @@
 import LeanChat.Protocol.Rotation
 import LeanChat.OpenPGP.KeyCheck
 import LeanChat.Util.Time
+import LeanChat.Client.Display
 
 /-!
 # Contacts, and how they change (`docs/PLAN.md` §10.4, Stage 42)
@@ -63,8 +64,16 @@ structure Contact where
 /-- The revocation of a key that verifies, if any. -/
 def revocationOf (k : KeyBlock) : Option Signature := k.revocations.head?
 
+/-- The reason of a revocation, for people: its code's name, and the text its maker gave, quoted
+    (`Display.quote`: it is the key holder's text, so it stays on one line and in quotes, Stage 46). -/
+def revocationReasonLine (sig : Signature) : String :=
+  match sig.revocationReason? with
+  | some (c, []) => revocationReasonName c
+  | some (c, text) => s!"{revocationReasonName c}: {quote ((String.fromUTF8? (Bytes.ofList text)).getD "?")}"
+  | none => revocationReasonName 0
+
 def revocationLine (sig : Signature) : String :=
-  s!"revoked on {Time.utcDate (sig.creationTime?.getD 0)} ({sig.revocationText})"
+  s!"revoked on {Time.utcDate (sig.creationTime?.getD 0)} ({revocationReasonLine sig})"
 
 /-- Why the contact's key is not used, if it is not: revoked, or suspended. -/
 def Contact.refusal (c : Contact) : Option String :=

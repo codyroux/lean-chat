@@ -23,7 +23,9 @@ What is shown:
 * a rejected message: `! message ID from the server rejected, not shown: REASON`, on standard error;
 * the server being unreachable, once, and again when it is back.
 Message text goes through `displayLines` (`Client.Display`): no control characters, and every line
-of a message after the first is indented, so a contact cannot forge a line of the session.
+of a message after the first is indented, so a contact cannot forge a line of the session. The
+session prints only `Out` events (Stage 46): every other line (a rejection's reason, the server's
+error, …) is a note, which never starts like a message (`Out.Event.provenance`).
 
 Lines beginning with `/` are commands: `/help`, `/who` (the two fingerprints), `/skip` (show the
 contact's held messages, accepting that the missing ones are lost, D10), `/quit` (also `/exit`, or
@@ -80,39 +82,30 @@ def parseChatLine (line : String) : ChatInput :=
       | cmd => .unknown cmd
     | _ => .send (String.ofList l)
 
-/-! ## Output lines -/
+/-! ## Output lines
 
-/-- A message as lines: `head text` if the text is one line, else `head` and the text's lines,
-    indented. -/
-def messageLines (head text : String) : List String :=
-  match displayLines text with
-  | [l] => [s!"{head} {l}"]
-  | ls => head :: ls.map ("    " ++ ·)
+Messages are shown as `Out.chatLines` and `Out.messageLines` make them (`Client.Out`); every other
+line is a note, which never starts like a message (`Out.Event.provenance`). -/
 
-/-- A delivered message, in a session with `peer`, at time `now`. -/
-def chatLines (peer : String) (now : Nat) (d : Delivered) : List String :=
-  let who := if d.sender == peer then d.sender else s!"{d.sender} (not in this chat)"
-  messageLines s!"[{Time.chatStamp now d.env.timestamp}] {who}:" d.env.text
-
+/-- The help, as notes: none starts with a space or `[`, so none is changed by `guard`. -/
 def chatHelp : List String := [
   "Type a line and press Enter to send it.",
-  "  /who     the lean-chat fingerprints in this chat",
-  "  /skip    show the contact's held messages, accepting that the missing ones are lost",
-  "  /quit    leave (also /exit, or end of input: Ctrl-D; on Windows Ctrl-Z then Enter)",
-  "  /help    this help",
-  "  //TEXT   send a line that begins with /",
+  "/who     the lean-chat fingerprints in this chat",
+  "/skip    show the contact's held messages, accepting that the missing ones are lost",
+  "/quit    leave (also /exit, or end of input: Ctrl-D; on Windows Ctrl-Z then Enter)",
+  "/help    this help",
+  "//TEXT   send a line that begins with /",
   "Messages are shown only after every check passed: signed by the contact's pinned key,",
   "encrypted to you, in the order the contact wrote them. A message that fails is reported with '!'",
   "and not shown; one that arrives before an earlier one is held until that one arrives."]
 
 /-! ## The session -/
 
-/-- How a session reads lines and prints. `readLine` returns `none` at the end of input. `out` and
-    `err` print one line each; the session never calls them from two tasks at once. -/
+/-- How a session reads lines and prints. `readLine` returns `none` at the end of input. `emit`
+    prints an event (`Out.emit` on a terminal); the session never calls it from two tasks at once. -/
 structure ChatIO where
   readLine : IO (Option String)
-  out : String → IO Unit
-  err : String → IO Unit
+  emit : Out.Event → IO Unit
 
 /-- Run `poll` every `intervalMs` until `stop` is set. A failure is reported (`onError`) when it is
     new, and the recovery once (`onRecover`). -/
@@ -148,8 +141,9 @@ def chatSession (p : Profile) (srv : Remote.Server) (peer : String) (io : ChatIO
     let c ← Commands.findContact p peer
     let printing ← Std.Mutex.new ()
     let say (ls : List String) : IO Unit := printing.atomically do
-      for l in ls do io.out l
-    let warn (l : String) : IO Unit := printing.atomically (io.err l)
+      for l in ls do io.emit (.note false l)
+    let warn (l : String) : IO Unit := printing.atomically (io.emit (.note true l))
+    let shown (s : Out.Shown) : IO Unit := printing.atomically (io.emit (.shown s))
     say [s!"Chat with {peer} ({showFingerprint c.fingerprint}) through {srv.url}.",
          "Type a line and press Enter to send it; /help for commands, /quit to leave."]
     let posted : Posted → IO Unit
@@ -159,7 +153,7 @@ def chatSession (p : Profile) (srv : Remote.Server) (peer : String) (io : ChatIO
     try flushOutbox p srv posted
     catch e => warn s!"! messages kept from before not sent yet: {e}"
     let report : Fetched → IO Unit
-      | .delivered _ d => do say (chatLines peer (← KeyGen.now) d)
+      | .delivered _ d => do shown (.chatReceived peer (← KeyGen.now) d)
       | .held _ sender expected got =>
         warn s!"! message {got + 1} from {sender} held: message {expected + 1} has not arrived yet"
       | .rejected id r => warn s!"! message {id} from the server rejected, not shown: {r}"
@@ -186,13 +180,13 @@ def chatSession (p : Profile) (srv : Remote.Server) (peer : String) (io : ChatIO
             | some ((first, upto), released) =>
               say [Commands.skipLine peer first upto]
               let now ← KeyGen.now
-              for d in released do say (chatLines peer now d)
+              for d in released do shown (.chatReceived peer now d)
             | none => warn s!"nothing from {peer} is held, so there is no gap to skip"
         | .send text =>
           match ← (sendLine p srv me c text posted).toBaseIO with
           | .ok _ =>
             let now ← KeyGen.now
-            say (messageLines s!"[{Time.chatStamp now now}] you:" text)
+            shown (.chatSent now text)
           | .error e => warn s!"! not sent: {e}"
     finally
       stop.set true
@@ -214,18 +208,11 @@ def chat (args : List String) : IO UInt32 :=
       | throw (IO.userError "--interval must be a whole number of seconds, 1 to 3600")
     let srv ← resolveServer o p
     let stdin ← IO.getStdin
-    let stdout ← IO.getStdout
-    let stderr ← IO.getStderr
     let io : ChatIO := {
       readLine := do
         let l ← stdin.getLine
         return if l.isEmpty then none else some l
-      out := fun l => do
-        stdout.putStrLn l
-        stdout.flush
-      err := fun l => do
-        stderr.putStrLn l
-        stderr.flush }
+      emit := Out.emit }
     chatSession p srv name io (secs * 1000)
     return 0
 

@@ -256,9 +256,9 @@ def sendQueued (p : Profile) (srv : Remote.Server) (me : SecretKeyBlock) (c : Co
 
 /-- How the outbox's earlier messages are reported by `send` and `inbox`. -/
 def showPosted : Posted → IO Unit
-  | .sent o id => IO.println s!"sent message {o.seq + 1} to '{o.name}', kept from before (message {id} on the server)"
+  | .sent o id => Out.say s!"sent message {o.seq + 1} to '{o.name}', kept from before (message {id} on the server)"
   | .dropped o reason =>
-    IO.eprintln s!"message {o.seq + 1} to '{o.name}' dropped from the outbox: {reason}"
+    Out.warn s!"message {o.seq + 1} to '{o.name}' dropped from the outbox: {reason}"
 
 namespace Commands
 
@@ -311,18 +311,18 @@ def «register» (args : List String) : IO UInt32 :=
     | some u =>
       unless parseFingerprint u.fingerprint == some fpr do
         throw (IO.userError s!"the name '{name}' is already taken on {srv.url} by another key")
-      IO.println s!"'{name}' is already registered on {srv.url} with this profile's key"
+      Out.say s!"'{name}' is already registered on {srv.url} with this profile's key"
     | none =>
       let reported ← Remote.register srv name (armorKey me.pub)
       unless parseFingerprint reported == some fpr do
         throw (IO.userError s!"the server reported the fingerprint {reported} for this profile's key, which has {hexOf fpr}: it is misbehaving")
-      IO.println s!"registered '{name}' on {srv.url}"
+      Out.say s!"registered '{name}' on {srv.url}"
     p.withLock do
       p.saveServerConfig { (← p.loadServerConfig) with server := some (toString srv.url), name := some name,
                                                        pin := r.pin, ca := r.ca }
-    IO.println "Your lean-chat fingerprint (give it to your contacts over a channel you trust):"
-    IO.println s!"      {showFingerprint fpr}"
-    IO.println s!"They add you with: lean-chat contact fetch {name} --fingerprint '<this fingerprint>'"
+    Out.say "Your lean-chat fingerprint (give it to your contacts over a channel you trust):"
+    Out.sayFingerprint fpr
+    Out.say s!"They add you with: lean-chat contact fetch {name} --fingerprint '<this fingerprint>'"
     return 0
 
 /-! ## Updates from the server -/
@@ -371,14 +371,23 @@ def updateContacts (p : Profile) (srv : Remote.Server) (only : Option String := 
 
 /-! ## `contact fetch` -/
 
+/-- The last group of four hex digits of a fingerprint, as `showFingerprint` shows it. -/
+def lastGroup (f : List UInt8) : String :=
+  (((showFingerprint f).splitOn " ").filter (· ≠ "")).getLast?.getD ""
+
+/-- Whether the user typed the fingerprint's last group (any case, spaces around ignored). -/
+def lastGroupMatches (f : List UInt8) (typed : String) : Bool :=
+  let g := lastGroup f
+  g ≠ "" && typed.trimAscii.toString.toUpper == g.toUpper
+
 /-- Fetch `name`'s key from the server and pin it, if its fingerprint is confirmed. -/
 def contactFetch (o : Opts) (p : Profile) (name : String) : IO UInt32 := do
   checkContactName name
   let srv ← resolveServer o p
   if (← p.loadContacts).any (·.name == name) then
     let said ← p.withLock (updateContacts p srv (some name))
-    if said.isEmpty then IO.println s!"'{name}' is up to date"
-    for l in said do IO.println l
+    if said.isEmpty then Out.say s!"'{name}' is up to date"
+    Out.sayAll said
     return 0
   let some u ← Remote.lookup srv name
     | throw (IO.userError s!"{srv.url} knows no user named '{name}'")
@@ -394,22 +403,23 @@ def contactFetch (o : Opts) (p : Profile) (name : String) : IO UInt32 := do
     pinContact p name key (some name)
     return 0
   | none =>
-    IO.eprintln s!"{srv.url} sent this key for '{name}':"
-    for (uid, _) in key.userIds do IO.eprintln s!"  user ID: {userIdText uid}"
-    IO.eprintln s!"  lean-chat fingerprint: {showFingerprint fpr}"
-    let stdin ← IO.getStdin
-    if ← stdin.isTty then
-      IO.eprint s!"Is this exactly the fingerprint {name} gave you over a channel you trust (in person, by phone)?\nType yes to pin it: "
-      (← IO.getStderr).flush
-      if (← stdin.getLine).trimAscii.toString == "yes" then
+    -- D25: the key's user IDs first (quoted: whoever made the key chose them), the fingerprint last,
+    -- and the user types its last group, so the fingerprint is read, not just agreed to.
+    Out.warn s!"{srv.url} sent this key for '{name}':"
+    for (uid, _) in key.userIds do Out.warn s!"user ID: {userIdText uid}"
+    Out.warn "lean-chat fingerprint:"
+    Out.warnFingerprint fpr
+    if ← (← IO.getStdin).isTty then
+      let answer ← Out.ask s!"If this is exactly the fingerprint {name} gave you over a channel you trust (in person, by phone), type its last group of four to pin it: "
+      if lastGroupMatches fpr answer then
         pinContact p name key (some name)
         return 0
-      IO.eprintln "Nothing pinned."
+      Out.warn "That is not the fingerprint's last group. Nothing pinned."
       return 1
     else
-      IO.eprintln "The server is not trusted. Nothing pinned. Ask the contact for their lean-chat fingerprint"
-      IO.eprintln "over a channel you trust (in person, by phone), then run"
-      IO.eprintln s!"  lean-chat contact fetch {name} --fingerprint '<the fingerprint they gave you>'"
+      Out.warn "The server is not trusted. Nothing pinned. Ask the contact for their lean-chat fingerprint"
+      Out.warn "over a channel you trust (in person, by phone), then run:"
+      Out.warn s!"lean-chat contact fetch {name} --fingerprint '<the fingerprint they gave you>'"
       return 1
 
 /-- `contact`, with `contact fetch` added to the offline subcommands. -/
@@ -436,15 +446,15 @@ def send (args : List String) : IO UInt32 :=
       -- Look for the contact's rotation or revocation first. If the server cannot be reached, go on:
       -- the message waits in the outbox, and a server can always withhold updates anyway.
       try
-        for l in ← p.withLock (updateContacts p srv (some name)) do IO.println l
+        Out.sayAll (← p.withLock (updateContacts p srv (some name)))
       catch e =>
-        IO.eprintln s!"could not look for updates to '{name}' on the server: {e}"
+        Out.warn s!"could not look for updates to '{name}' on the server: {e}"
       let c ← findContact p name
       let body ← if words.isEmpty then pure (dropFinalNewline (Bytes.toList (← readStdin)))
         else pure (Bytes.toList (Bytes.ofString (" ".intercalate words)))
       checkKeys me c
       let id ← p.withLock (sendQueued p srv me c body showPosted)
-      IO.println s!"sent to '{name}' (message {id} on {srv.url})"
+      Out.say s!"sent to '{name}' (message {id} on {srv.url})"
       return 0
     | [] => usageError sendUsage
 
@@ -453,15 +463,15 @@ def inboxUsage : String := "usage: lean-chat inbox [--server URL]"
 def showFetched : Fetched → IO Unit
   | .delivered _ d => showDelivered d
   | .held id sender expected got =>
-    IO.eprintln s!"message {id} from the server held: message {got + 1} from {sender}, before message {expected + 1}"
-  | .rejected id r => IO.eprintln s!"message {id} from the server rejected (not shown): {r}"
+    Out.warn s!"message {id} from the server held: message {got + 1} from {sender}, before message {expected + 1}"
+  | .rejected id r => Out.warn s!"message {id} from the server rejected (not shown): {r}"
 
 def inbox (args : List String) : IO UInt32 :=
   command "inbox" inboxUsage args fun o p => do
     unless o.positional.isEmpty do return ← usageError inboxUsage
     let srv ← resolveServer o p
     let r ← p.withLock do
-      for l in ← updateContacts p srv do IO.println l
+      Out.sayAll (← updateContacts p srv)
       flushOutbox p srv showPosted
       let mut r ← receiveHeld p srv showFetched
       for k in ← p.loadFormerSecrets do
@@ -469,10 +479,10 @@ def inbox (args : List String) : IO UInt32 :=
         r := { delivered := r.delivered + r'.delivered, held := r.held + r'.held,
                rejected := r.rejected + r'.rejected, waiting := r'.waiting }
       pure r
-    if r.delivered == 0 && r.rejected == 0 && r.held == 0 then IO.println "no new messages"
-    for l in r.waiting do IO.eprintln l
+    if r.delivered == 0 && r.rejected == 0 && r.held == 0 then Out.say "no new messages"
+    Out.warnAll r.waiting
     if r.rejected > 0 then
-      IO.eprintln s!"{r.rejected} message(s) rejected; the server, or someone using it, sent messages that fail the checks"
+      Out.warn s!"{r.rejected} message(s) rejected; the server, or someone using it, sent messages that fail the checks"
       return 1
     return 0
 
@@ -493,13 +503,13 @@ def reasonCode : String → Option UInt8
 def publish (o : Opts) (p : Profile) (what : String) (post : Remote.Server → String → IO String) :
     IO Unit := do
   let cfg ← p.loadServerConfig
-  let some name := cfg.name | IO.println s!"not registered with a server: give the {what} to your contacts"
+  let some name := cfg.name | Out.say s!"not registered with a server: give the {what} to your contacts"
   try
     let srv ← resolveServer o p
     discard <| post srv name
-    IO.println s!"published the {what} for '{name}' on {srv.url}"
+    Out.say s!"published the {what} for '{name}' on {srv.url}"
   catch e =>
-    IO.eprintln s!"the {what} was not published: {e}; run the command again to retry"
+    Out.warn s!"the {what} was not published: {e}; run the command again to retry"
 
 def «revoke» (args : List String) : IO UInt32 :=
   command "revoke" revokeUsage args fun o p => do
@@ -517,7 +527,7 @@ def «revoke» (args : List String) : IO UInt32 :=
             let sig ← orFail "cannot revoke the key"
               (me.revoke (← KeyGen.now) code (Bytes.toList (Bytes.ofString (o.text.getD ""))))
             p.replaceSecret { me with pub := me.pub.addRevocation sig }
-            IO.println s!"this profile's key is {revocationLine sig}: nothing more is sent with it"
+            Out.say s!"this profile's key is {revocationLine sig}: nothing more is sent with it"
             pure sig
     let cert := armorRevocation sig
     publish o p "revocation" fun srv name => Remote.postRevocation srv name cert
@@ -547,7 +557,7 @@ def «rotate» (args : List String) : IO UInt32 :=
       p.saveFormerSecret old
       p.replaceSecret new
       p.saveSent { st with sent := {} }
-      IO.println s!"new key for profile '{p.name}'; the old one is kept in {p.formerDir} to read messages still on their way"
+      Out.say s!"new key for profile '{p.name}'; the old one is kept in {p.formerDir} to read messages still on their way"
       writeRevocationAhead p new
       printIdentity p new
       pure text

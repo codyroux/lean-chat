@@ -2,6 +2,8 @@ import Audit.TrustBoundary
 import Test.Framework
 -- Imported so that the fixture's .olean files are built before the test runs.
 import Test.Fixtures.TrustViolations
+import Test.Fixtures.References
+import Audit.References
 
 /-!
 Tests for the trust-boundary audit (`Audit.TrustBoundary`):
@@ -53,5 +55,29 @@ def suite : Suite := .mk "trust-boundary" do
     let short := a.decl.components.getLast!.toString
     if (doc.splitOn s!"`{short}`").length > 1 then none else some a.decl
   checkEq "docs/ASSUMPTIONS.md names every stated assumption" missing []
+
+/-- The reference rules (`Audit.References`, Stage 46): on a fixture, the rule finds exactly the
+    constants that print around the allowed namespace; on `LeanChat`, no rule is broken. -/
+def referencesSuite : Suite := .mk "reference-rules" do
+  let fixtureEnv ← Audit.load { root := `Test.Fixtures.References }
+  let rule : Audit.ReferenceRule :=
+    { name := "fixture prints only through Out", scope := `Test.Fixtures.References,
+      forbidden := Audit.printing, allowed := [`RefFixture.Out] }
+  let v := rule.check fixtureEnv
+  -- `badLoop` is a `partial def`: its body is `badLoop._unsafe_rec`; `badLocal`'s is `badLocal.go`.
+  checkEq "fixture: the constants that print directly"
+    (sorted (v.map (·.decl)))
+    (sorted #[`RefFixture.badPrint, `RefFixture.badStream, `RefFixture.badLoop._unsafe_rec,
+              `RefFixture.badLocal.go])
+  check "fixture: the allowed namespace and its callers are accepted"
+    (!v.any fun x => (`RefFixture.Out).isPrefixOf x.decl || x.decl == `RefFixture.good ||
+      x.decl == `RefFixture.goodAll)
+  let env ← Audit.load { root := `LeanChat }
+  let refs := Audit.checkReferences env Audit.leanChatRules
+  checkEq "LeanChat: no reference rule is broken" (refs.map (·.decl.toString)) #[]
+  -- The rule sees the client: `Client.Out.emit` mentions `IO.println`, and is allowed.
+  let emit := env.find? `LeanChat.Client.Out.emit
+  check "LeanChat: the rule sees Client.Out.emit print"
+    (emit.any fun ci => (Audit.mentioned ci).contains ``IO.println)
 
 end LeanChat.Test.Unit.TrustBoundary

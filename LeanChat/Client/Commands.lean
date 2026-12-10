@@ -1,6 +1,7 @@
 import LeanChat.Client.Store
 import LeanChat.Client.Keygen
 import LeanChat.Client.Display
+import LeanChat.Client.Out
 
 /-!
 # The offline client commands (Stage 15)
@@ -100,18 +101,18 @@ def parseOpts : List String → Except String Opts
 def command (name usage : String) (args : List String) (body : Opts → Profile → IO UInt32) : IO UInt32 := do
   match parseOpts args with
   | .error e =>
-    IO.eprintln s!"lean-chat {name}: {e}"
-    IO.eprintln usage
+    Out.warn s!"lean-chat {name}: {e}"
+    Out.usage usage
     return 2
   | .ok o =>
     try
       body o (← Profile.resolve o.home o.profile)
     catch e =>
-      IO.eprintln s!"lean-chat {name}: {e}"
+      Out.warn s!"lean-chat {name}: {e}"
       return 1
 
 def usageError (usage : String) : IO UInt32 := do
-  IO.eprintln usage
+  Out.usage usage
   return 2
 
 /-- Read all of standard input. -/
@@ -129,9 +130,10 @@ def orFail {α : Type} (what : String) : Except String α → IO α
 def writeOut (output : Option String) (text : String) : IO Unit :=
   match output with
   | some f => IO.FS.writeFile f text
-  | none => IO.print text
+  | none => Out.document text
 
-def userIdText (u : List UInt8) : String := (String.fromUTF8? (Bytes.ofList u)).getD "?"
+/-- A user ID, for people: quoted (`Display.quote`), since whoever made the key chose it. -/
+def userIdText (u : List UInt8) : String := quote ((String.fromUTF8? (Bytes.ofList u)).getD "?")
 
 /-! ## Keys -/
 
@@ -153,14 +155,14 @@ def writeRevocationAhead (p : Profile) (b : SecretKeyBlock) : IO Unit := do
   let sig ← orFail "cannot make the revocation certificate"
     (b.revoke (← KeyGen.now) RevocationReason.noReason [])
   replaceSecretFile p.revocationPath (armorRevocation sig)
-  IO.println s!"a revocation certificate for this key is in {p.revocationPath}: keep a copy somewhere safe"
+  Out.say s!"a revocation certificate for this key is in {p.revocationPath}: keep a copy somewhere safe"
 
 def printIdentity (p : Profile) (b : SecretKeyBlock) : IO Unit := do
-  IO.println s!"profile: {p.name} ({p.dir})"
-  for (u, _) in b.pub.userIds do IO.println s!"user ID: {userIdText u}"
-  IO.println "lean-chat fingerprint (contacts compare this out of band):"
-  IO.println s!"      {formatFingerprint b.pub.primary.chatFingerprint}"
-  IO.println s!"OpenPGP fingerprint: {formatFingerprint b.pub.primary.fingerprint}"
+  Out.say s!"profile: {p.name} ({p.dir})"
+  for (u, _) in b.pub.userIds do Out.say s!"user ID: {userIdText u}"
+  Out.say "lean-chat fingerprint (contacts compare this out of band):"
+  Out.sayFingerprint (Bytes.toList b.pub.primary.chatFingerprint)
+  Out.say s!"OpenPGP fingerprint: {formatFingerprint b.pub.primary.fingerprint}"
 
 def keygen (args : List String) : IO UInt32 :=
   command "keygen" keygenUsage args fun o p => do
@@ -170,7 +172,7 @@ def keygen (args : List String) : IO UInt32 :=
       checkOwnKey b
       p.withLock do
         p.saveSecret b
-        IO.println s!"imported the key into profile '{p.name}'"
+        Out.say s!"imported the key into profile '{p.name}'"
         writeRevocationAhead p b
         printIdentity p b
       return 0
@@ -179,7 +181,7 @@ def keygen (args : List String) : IO UInt32 :=
         if ← p.hasSecret then throw (IO.userError s!"profile '{p.name}' already has a key ({p.secretPath})")
         let b ← KeyGen.generateIO (Bytes.toList (Bytes.ofString userId))
         p.saveSecret b
-        IO.println s!"new key for profile '{p.name}' (secret key in {p.secretPath}, unprotected: keep it private)"
+        Out.say s!"new key for profile '{p.name}' (secret key in {p.secretPath}, unprotected: keep it private)"
         writeRevocationAhead p b
         printIdentity p b
       return 0
@@ -192,8 +194,8 @@ def whoami (args : List String) : IO UInt32 :=
     let b ← p.loadSecret
     printIdentity p b
     match checkKey b.pub (← KeyGen.now) with
-    | .ok _ => IO.println "status: usable"
-    | .error e => IO.println s!"status: NOT usable: {e}"
+    | .ok _ => Out.say "status: usable"
+    | .error e => Out.say s!"status: NOT usable: {e}"
     return 0
 
 def exportKey (args : List String) : IO UInt32 :=
@@ -222,7 +224,7 @@ def checkTypedFingerprint (typed : String) (fpr : List UInt8) (source : String) 
   let some expected := parseFingerprint typed
     | throw (IO.userError "--fingerprint must be a lean-chat fingerprint: 64 hex digits (spaces allowed)")
   if expected ≠ fpr then
-    throw (IO.userError s!"{source} does not have the fingerprint you gave: it has\n      {showFingerprint fpr}\nDo not add it; check how you got the key.")
+    throw (IO.userError s!"{source} does not have the fingerprint you gave: it has {showFingerprint fpr}. Do not add it; check how you got the key.")
 
 /-- Pin `key` as the contact `name`, once its fingerprint has been confirmed; `serverName` is the
     name it was fetched under, if it was. -/
@@ -235,7 +237,7 @@ def pinContact (p : Profile) (name : String) (key : KeyBlock) (serverName : Opti
     if let some c := cs.find? (·.fingerprint == fpr) then
       throw (IO.userError s!"this key is already pinned as contact '{c.name}'")
     p.saveContacts (cs ++ [{ name, fingerprint := fpr, key, serverName }])
-  IO.println s!"added contact '{name}' ({showFingerprint fpr})"
+  Out.say s!"added contact '{name}' ({showFingerprint fpr})"
 
 def contact (args : List String) : IO UInt32 :=
   command "contact" contactUsage args fun o p => do
@@ -246,10 +248,10 @@ def contact (args : List String) : IO UInt32 :=
       discard <| orFail s!"{file}: this key cannot be used" (checkKey key (← KeyGen.now))
       let fpr := fingerprint key
       let some typed := o.fingerprint
-        | IO.eprintln s!"The key in {file} has the lean-chat fingerprint"
-          IO.eprintln s!"      {showFingerprint fpr}"
-          IO.eprintln s!"Compare it with {name} over a channel you trust (in person, by phone), then run"
-          IO.eprintln s!"  lean-chat contact add {name} {file} --fingerprint '{showFingerprint fpr}'"
+        | Out.warn s!"The key in {file} has the lean-chat fingerprint"
+          Out.warnFingerprint fpr
+          Out.warn s!"Compare it with {name} over a channel you trust (in person, by phone), then run:"
+          Out.warn s!"lean-chat contact add {name} {file} --fingerprint '{showFingerprint fpr}'"
           return 1
       checkTypedFingerprint typed fpr s!"the key in {file}"
       pinContact p name key
@@ -258,7 +260,7 @@ def contact (args : List String) : IO UInt32 :=
       for c in ← p.loadContacts do
         let uid := (c.key.userIds.head?.map (userIdText ·.1)).getD ""
         let status := if c.status == "pinned" then "" else s!"  ({c.status})"
-        IO.println s!"{c.name}  {showFingerprint c.fingerprint}  {uid}{status}"
+        Out.say s!"{c.name}  {showFingerprint c.fingerprint}  {uid}{status}"
       return 0
     | ["import", file] =>
       let u ← orFail file (readUpdate (← IO.FS.readBinFile file))
@@ -266,14 +268,14 @@ def contact (args : List String) : IO UInt32 :=
         let (cs, said) ← orFail file (applyUpdate (← p.loadContacts) u (← KeyGen.now))
         p.saveContacts cs
         pure said
-      for l in said do IO.println l
+      Out.sayAll said
       return 0
     | ["remove", name] =>
       p.withLock do
         let cs ← p.loadContacts
         unless cs.any (·.name == name) do throw (IO.userError s!"no contact named '{name}'")
         p.saveContacts (cs.filter (·.name != name))
-      IO.println s!"removed contact '{name}'"
+      Out.say s!"removed contact '{name}'"
       return 0
     | _ => usageError contactUsage
 
@@ -322,17 +324,15 @@ def «seal» (args : List String) : IO UInt32 :=
     | name :: words =>
       let (_, armored) ← sealFor p name words
       writeOut o.output armored
-      if let some f := o.output then IO.eprintln s!"sealed a message to '{name}' in {f}"
+      if let some f := o.output then Out.warn s!"sealed a message to '{name}' in {f}"
       return 0
     | [] => usageError sealUsage
 
 def openUsage : String := "usage: lean-chat open FILE   (FILE may be - for stdin)"
 
 /-- Show a delivered message: a heading, then the text, indented and made safe to print
-    (`displayLines`), so the text cannot pass for another heading or control the terminal. -/
-def showDelivered (d : Delivered) : IO Unit := do
-  IO.println s!"From {d.sender} ({showFingerprint d.env.fromFpr}), {Time.utcDateTime d.env.timestamp}:"
-  for l in displayLines d.env.text do IO.println s!"  {l}"
+    (`Out.deliveredLines`), so the text cannot pass for another heading or control the terminal. -/
+def showDelivered (d : Delivered) : IO Unit := Out.message d
 
 def «open» (args : List String) : IO UInt32 :=
   command "open" openUsage args fun o p => do
@@ -346,11 +346,11 @@ def «open» (args : List String) : IO UInt32 :=
         for d' in released do showDelivered d'
         return 0
       | (.held sender expected got, _) =>
-        IO.eprintln s!"lean-chat open: message {got + 1} from {sender} held: message {expected + 1} has not arrived yet; it will be shown after it"
+        Out.warn s!"lean-chat open: message {got + 1} from {sender} held: message {expected + 1} has not arrived yet; it will be shown after it"
         return 0
       | (.rejected r, _) =>
         let why := explainRejection (← p.loadSecret) (← p.loadContacts) (Bytes.toList data) r
-        IO.eprintln s!"lean-chat open: message rejected: {why}"
+        Out.warn s!"lean-chat open: message rejected: {why}"
         return 1
     | _ => usageError openUsage
 
@@ -372,11 +372,11 @@ def «skip» (args : List String) : IO UInt32 :=
       p.skipLocked (← p.loadSecret) (← p.loadContacts) c.fingerprint
     match r with
     | some ((first, upto), released) =>
-      IO.println (skipLine name first upto)
+      Out.say (skipLine name first upto)
       for d in released do showDelivered d
       return 0
     | none =>
-      IO.eprintln s!"lean-chat skip: nothing from {name} is held, so there is no gap to skip"
+      Out.warn s!"lean-chat skip: nothing from {name} is held, so there is no gap to skip"
       return 1
 
 /-! ## `archive` -/
@@ -400,7 +400,7 @@ def «archive» (args : List String) : IO UInt32 :=
         | none => throw (IO.userError "--days must be a whole number")
       | none => pure none
     let n ← p.withLock (p.archiveLocked keep before)
-    IO.println s!"archived {n} inbox entr{if n == 1 then "y" else "ies"} to {p.archivePath}"
+    Out.say s!"archived {n} inbox entr{if n == 1 then "y" else "ies"} to {p.archivePath}"
     return 0
 
 end LeanChat.Client.Commands

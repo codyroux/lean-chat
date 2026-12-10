@@ -93,10 +93,19 @@ def onlineSuite : Suite := .mk "online-chat" do
     let (c, out, err) ← lc home "bob" Commands.contactWithFetch ["fetch", "alice", "--fingerprint", hexOf fa]
     check "fetching a contact again: looks for updates, finds none" (c == 0 && contains out "up to date") (out ++ err)
     let (c, _, err) ← lc home "alice" Commands.contactWithFetch ["fetch", "bob"] (input := "no\n") (tty := true)
-    check "at a terminal, answering no: nothing pinned" (c == 1 && contains err "Type yes" && contains err "Nothing pinned") err
+    check "at a terminal, answering no: nothing pinned"
+      (c == 1 && contains err "type its last group" && contains err "Nothing pinned") err
+    -- D25 (Stage 46): the user IDs, quoted, come before the fingerprint, which is the last thing shown
+    -- before the question.
+    check "at a terminal: the user ID quoted, before the fingerprint, which comes last"
+      (contains err "user ID: \"Bob <bob@example.org>\"" && before err "user ID:" (showFingerprint fb) &&
+        before err (showFingerprint fb) "If this is exactly") err
+    let (c, _, err) ← lc home "alice" Commands.contactWithFetch ["fetch", "bob"] (input := "yes\n") (tty := true)
+    check "at a terminal, answering yes: not enough, nothing pinned" (c == 1 && contains err "Nothing pinned") err
     checkEq "alice's contacts: still none" (← contactsOf "alice") []
-    let (c, out, err) ← lc home "alice" Commands.contactWithFetch ["fetch", "bob"] (input := "yes\n") (tty := true)
-    check "at a terminal, answering yes: pinned" (c == 0 && contains out "added contact 'bob'") (out ++ err)
+    let (c, out, err) ← lc home "alice" Commands.contactWithFetch ["fetch", "bob"]
+      (input := s!"{(Commands.lastGroup fb).toLower}\n") (tty := true)
+    check "at a terminal, typing the fingerprint's last group: pinned" (c == 0 && contains out "added contact 'bob'") (out ++ err)
     let (c, _, err) ← lc home "carol" Commands.contactWithFetch ["fetch", "nobody"]
     check "contact fetch of an unknown name" (c == 1 && contains err "knows no user") err
     let (c, _, err) ← lc home "carol" Commands.contactWithFetch ["fetch", "bob", "--fingerprint", hexOf fb]

@@ -1,6 +1,7 @@
 import LeanChat.OpenPGP.KeyGen
 import LeanChat.OpenPGP.Armor
 import LeanChat.OpenPGP.Dump
+import LeanChat.Client.Out
 
 /-!
 # `lean-chat keygen`
@@ -32,6 +33,17 @@ def writeNew (path : System.FilePath) (content : String) (secret : Bool) : IO Un
     IO.setAccessRights path { user := { read := true, write := true } }
   IO.FS.writeFile path content
 
+/-- Print a key the way `gpg --fingerprint --with-subkey-fingerprints` lists it (`Dump.keyBlockLines`),
+    with its fingerprints as `Out.sayFingerprint` shows them. -/
+def sayKeyListing (b : KeyBlock) : IO Unit := do
+  let mut fprs := (b.primary :: b.subkeys.map (·.1)).map (Bytes.toList ·.fingerprint)
+  for l in Dump.keyBlockLines b do
+    match fprs, l.startsWith " " with
+    | f :: rest, true =>
+      Out.sayFingerprint f
+      fprs := rest
+    | _, _ => Out.say l
+
 /-- Write both key files and print the identity. -/
 def writeKeys (b : SecretKeyBlock) (pathPrefix : String) : IO Unit := do
   let pubPath : System.FilePath := pathPrefix ++ ".pub.asc"
@@ -40,12 +52,12 @@ def writeKeys (b : SecretKeyBlock) (pathPrefix : String) : IO Unit := do
     if ← p.pathExists then throw (IO.userError s!"{p} already exists; not overwriting it")
   writeNew pubPath (armored .publicKey b.pub.packets) false
   writeNew secPath (armored .privateKey b.packets) true
-  IO.println s!"wrote {pubPath} (public key) and {secPath} (secret key, unprotected: keep it private)"
-  IO.println ""
-  IO.println "lean-chat fingerprint (contacts compare this out of band):"
-  IO.println s!"      {formatFingerprint b.pub.primary.chatFingerprint}"
-  IO.println ""
-  for l in Dump.keyBlockLines b.pub do IO.println l
+  Out.say s!"wrote {pubPath} (public key) and {secPath} (secret key, unprotected: keep it private)"
+  Out.say ""
+  Out.say "lean-chat fingerprint (contacts compare this out of band):"
+  Out.sayFingerprint (Bytes.toList b.pub.primary.chatFingerprint)
+  Out.say ""
+  sayKeyListing b.pub
 
 def usage : String := "usage: lean-chat keygen USERID PREFIX   (e.g. keygen 'Alice <alice@example.org>' alice)"
 
@@ -56,7 +68,7 @@ def run (args : List String) : IO UInt32 := do
       let b ← KeyGen.generateIO (Bytes.toList (Bytes.ofString userId))
       writeKeys b pathPrefix
       return 0
-    catch e => IO.eprintln s!"lean-chat keygen: {e}"; return 1
-  | _ => IO.eprintln usage; return 2
+    catch e => Out.warn s!"lean-chat keygen: {e}"; return 1
+  | _ => Out.usage usage; return 2
 
 end LeanChat.Client.Keygen

@@ -98,7 +98,8 @@ lean-chat contact fetch bob --fingerprint '7942 2CC6 05DE B256 …'
 ```
 
 The key is pinned only if its fingerprint is the one you typed. Without `--fingerprint`, lean-chat
-shows the key's fingerprint and asks you to type `yes` if it is exactly what Bob gave you; only do
+shows the key's user IDs (in quotes: whoever made the key chose them) and then its fingerprint, and
+asks you to type the fingerprint's last group of four if it is exactly what Bob gave you; only do
 that while comparing with Bob.
 
 Without a server, from a file Bob gave you (`lean-chat export-key -o bob.asc` on his side):
@@ -244,6 +245,12 @@ outright is dropped from the outbox, with the reason.
 Message text is shown as received, except that control characters (which could move the cursor or
 recolour the terminal) are shown as escapes like `\x1b`, and a message's lines are indented, so a
 message cannot imitate a line of lean-chat's own.
+
+Only messages that passed every check start with `From ` (in `inbox` and `open`), with `[` (in
+`chat`), or with spaces. Text that comes from the server, from a key or from a revocation (an error,
+a user ID, a reason) is shown on one line, in double quotes, and any other line that would start like
+a message is shown after `! `. So the server cannot make its words look like a message from one of
+your contacts.
 
 **A rejected message** is not shown; lean-chat says why. `inbox` exits with code 1 when it rejected
 something; in `chat` the line begins with `!`.

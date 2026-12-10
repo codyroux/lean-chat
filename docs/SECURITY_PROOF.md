@@ -225,6 +225,20 @@ from the real one:
   These follow from checks 6 and 7 of the concrete code. With `accept_exec` they hold for the real
   client as long as its state is intact.
 
+**What the user sees** (Stage 46, no assumption). The theorems above are about what the client
+delivers; the user reads a terminal. Every line the client prints is a `Client.Out` event, and
+`trust-report` checks that no other code in `LeanChat.Client` prints (a reference rule,
+`Audit.References`).
+- `Out.Event.lines_safe`: no printed line holds a control character, a line break or a
+  bidirectional control. A server's error, a key's user ID, a revocation's reason or a rejected
+  message's bytes can neither start a new line nor drive the terminal.
+- `Out.Event.provenance`: a printed line that starts like a message (`From `, a chat line's `[`, or
+  the indentation of a message's text) is a line of a message the client delivered, of a
+  fingerprint, or of a usage text. Any other line that would start like one is shown after `! `.
+  So a hostile server, or a contact, cannot make text that passes for a message it did not send.
+- Text from outside lean-chat inside a line is shown in quotes, with quotes escaped
+  (`Display.quote`).
+
 ## 4. The assumptions
 
 Each assumption is a named Lean proposition under `LeanChat.Trust`, taken as an explicit hypothesis.
@@ -284,6 +298,10 @@ register"). It covers:
   probability", and it covers neither side channels (timing, power) nor bugs in the C libraries.
 - **Pinning must be done right.** If you accept a key without checking its fingerprint with the
   contact (`keyBinding` fails), the server can impersonate the contact.
+- **What the user sees is proved line by line.** A line longer than the terminal is wrapped by the
+  terminal, and the wrapped part can start with anything, so a long quoted text could be padded to
+  look like a new line. The output of the developer tools (`lean-chat dev`), which dump packets as
+  they are, is not covered.
 - **A rotation is only as good as the key that made it.** If a contact's key was already
   compromised when the client adopted a rotation from it, the attacker could have named its own
   key; the theorems then say nothing about that contact (`pins_owned` assumes the keys rotated from
