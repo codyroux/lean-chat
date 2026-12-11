@@ -1302,14 +1302,29 @@ theorem authenticity (asm : Assumptions w evs) (h : Exec w evs)
 theorem delivered_only_to (asm : Assumptions w evs) (h : Exec w evs)
     (hs : CEvent.sent A B n q time t ∈ evs) (hd : CEvent.delivered C A n q' time' t' now' ∈ evs) :
     C = B ∧ q' = q ∧ time' = time ∧ t' = t
+-- the run's own counterpart (Stage 54): γ = concretize evs, sevs = abstract evs
 theorem confidentiality (asm : Assumptions w evs) (h : Exec w evs) :
-    ∃ (γ : Concretization) (sevs : List Model.Event),
-      Model.Trace (γ.bad w) sevs ∧ evs.filterMap CEvent.obs = sevs.filterMap γ.obs ∧
+    Model.Trace (badAgents w) (abstract evs) ∧
+      evs.filterMap CEvent.obs = (abstract evs).filterMap (concretize evs).obs ∧
       ∀ A B n q time t, CEvent.sent A B n q time t ∈ evs → w.honest B →
-        ∃ a b n' t', Model.Event.sent a b n' q time t' ∈ sevs ∧ γ.agent a = A ∧ γ.agent b = B ∧
-          γ.nonce n' = n ∧ γ.text t' = t ∧
-          Model.Msg.text t' ∉ Model.analz (Model.spies (γ.bad w) sevs) ∧
-          ∀ C a'' m r time' now, Model.Event.delivered C a'' m r time' t' now ∈ sevs → C = b
+        ∃ a b n' t', Model.Event.sent a b n' q time t' ∈ abstract evs ∧ (concretize evs).agent a = A ∧
+          (concretize evs).agent b = B ∧ (concretize evs).nonce n' = n ∧ (concretize evs).text t' = t ∧
+          Model.Msg.text t' ∉ Model.analz (Model.spies (badAgents w) (abstract evs)) ∧
+          ∀ C a'' m r time' now, Model.Event.delivered C a'' m r time' t' now ∈ abstract evs → C = b
+-- what is proved on bytes (Security.Bytes, Stage 54), with keyBinding only
+theorem sent_bytes_sealed (kb : Environment.keyBinding w) (h : Exec w evs)
+    (hj : evs.reverse[j]? = some (.sent A B id q time body)) :
+    ∃ x skA skB rnd p sm sub pk ct,
+      evs.reverse[j + 1]? = some (.wire x) ∧ w.secretKey A = some skA ∧ w.secretKey B = some skB ∧
+      encodeEnvelope (Core.envelope scheme skA skB.pub id q time body) = .ok p ∧
+      skA.primary.signMessage time p = .ok sm ∧ skB.pub.encryptionKey = .ok sub ∧
+      encryptParts sub rnd sm.serialize = some (pk, ct) ∧
+      encryptSessionKey sub rnd.ephemeral sessionCipher (Bytes.toList rnd.sessionKey.val) = some pk ∧
+      x = (⟨[pk], ct⟩ : Message).serialize
+-- the limit: the counterpart's secrecy ignores what is on the network
+theorem secrecy_ignores_wire (w : World) (evs : List CEvent) (x : List UInt8) (y : Model.Msg) :
+    (y ∈ Model.analz (Model.spies (badAgents w) (abstract (.wire x :: evs)))) ↔
+      y ∈ Model.analz (Model.spies (badAgents w) (abstract evs))
 theorem delivered_within (asm : Assumptions w evs) (h : Exec w evs)
     (hd : CEvent.delivered B A n q time t now ∈ evs) (hA : w.honest A) :
     CEvent.sent A B n q time t ∈ evs ∧ now ≤ time + maxAge

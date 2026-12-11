@@ -248,12 +248,23 @@ building the symbolic run from the real one:
 - **Delivered only to the recipient** (`Security.delivered_only_to`, under `Assumptions`). A message
   an honest user sent, identified by sender and id, is delivered as such only by its recipient,
   with its number, time and body.
-- **Confidentiality** (`Security.confidentiality`, under `Assumptions`). The run's symbolic
-  counterpart keeps the text of every message to an honest recipient secret, and only that
-  recipient delivers it.
+- **Confidentiality** (`Security.confidentiality`, under `Assumptions`). The run's own symbolic
+  counterpart, its abstraction built from the run's bytes (Stage 54: not "some trace"), keeps the
+  text of every message to an honest recipient secret, and only that recipient delivers it.
   - This is a statement about the symbolic counterpart, not about the bytes. `NoForgery` is about
     what clients accept (integrity); it does not say what the attacker learns from the bytes. That
     is the IND-CCA claim of §4, which is not proved in Lean. Section 5 discusses this.
+- **What honest code puts on the network** (`Security.sent_bytes_sealed`, Stage 54, with
+  `keyBinding` only). The bytes of each honest send are one PKESK made for the recipient's genuine
+  encryption subkey, then the SEIPD encryption of the signed envelope under the session key it wraps
+  (`Concrete.compose_bytes`). So lean-chat never puts a message's plaintext on the network, and
+  wraps its session key for the recipient alone. The other bytes honest clients send carry no
+  message text:
+  - rotation notices and revocations name keys;
+  - access signatures (Stage 49) sign a nonce, a mailbox and an action;
+  - the outbox re-posts a message's bytes unchanged.
+
+  The client also keeps plaintext on disk (inbox, outbox, archives), which `localSecrecy` covers.
 - **Ordered delivery** (`Security.delivered_prefix`, `Security.delivered_except_skips`, under
   `Assumptions`). The same statements as in the model, about the deployed code's runs.
 - **With no assumption at all:**
@@ -335,6 +346,15 @@ None of the theorems above needs the server: it is the attacker. Since Stage 49 
 So a third party can no longer drop a user's messages by flooding the mailbox, nor read a mailbox's
 size, timing or ciphertexts. A flood can still fill a mailbox, but the senders are told.
 
+**Until Stage 55, this holds only for a user of one server, over HTTPS** (red-team round 2, S3).
+An access statement names no server. The client signs the challenge of whichever server it talks
+to, and deletes up to the `next` that server returns. So a hostile server that Alice also uses, with
+the same key, can relay an honest server's challenges, and read or empty her mailbox there. So can
+anyone on the path of a plain `http://` connection, who can also move her cursor past messages she
+has not fetched. The theorems above stay true: they are about what the server accepts, and the
+signatures are the owner's. Stage 55 binds each access to the server's URL, takes the client's
+cursor from the ids it received, and allows plain HTTP only on loopback (PLAN.md §10.6, D39–D41).
+
 Stage 50 (red-team F4c, F4d) bounds what one party can make an honest server hold, and how long one
 request can hold up the others. These are limits, not theorems:
 - a mailbox holds at most `maxMailboxBytes` (64 MiB by default), as well as `maxMailbox` messages;
@@ -373,7 +393,8 @@ The red-team findings (F1–F7), and what remains of each, are in [RED_TEAM.md](
   derive the text from what it sees. It does not measure how guessable a text like "yes" is, and it
   is not about the bytes: in this model the attacker may put any bytes on the network, so a run in
   which the plaintext is broadcast is still a run, and the concrete statement holds of it just the
-  same (red-team round 2, S2, `confidentiality_blind_to_wire`). For the bytes, the claim is IND-CCA
+  same (red-team round 2, S2; in the project, `Security.secrecy_ignores_wire`: the attacker's
+  symbolic knowledge does not change with any bytes added to the network). For the bytes, the claim is IND-CCA
   (§4): an efficient attacker cannot tell which of two equal-length texts was sent. That is a
   probabilistic statement, which a possibilistic model cannot express; it is named, not proved.
   Message length is visible.

@@ -79,6 +79,7 @@ import LeanChat.Security.Simulation
 import LeanChat.Security
 import LeanChat.Security.ReadCases
 import LeanChat.Security.Witness
+import LeanChat.Security.Bytes
 
 /-!
 # LeanChat
@@ -202,5 +203,8 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
   sender, a replay, an honest or leaked key's notice) and what is left, `NoForgeryRest` (Stages 40,
   53); `LeanChat.Security.Witness` — the assumptions can hold (`assumptions_satisfiable`, a run with
   an honest delivery and rotation), and `NoForgery` excludes exactly a forgery
-  (`noForgery_excludes_forgery`) (Stage 53).
+  (`noForgery_excludes_forgery`) (Stage 53); `LeanChat.Security.Bytes` — what is proved about the
+  bytes: an honest send's bytes are sealed to the recipient's genuine encryption subkey
+  (`sent_bytes_sealed`), and the limit, that the symbolic secrecy ignores what is on the network
+  (`secrecy_ignores_wire`; byte-level secrecy is IND-CCA, not stated in Lean) (Stage 54).
 -/

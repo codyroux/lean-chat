@@ -70,7 +70,8 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S51 Rotation hygiene | ✅ done | §10.5, red-team F5/F6, D31, D32. An honest key names one successor (premise of both `rotate` rules); `two_successors_leaked`, symbolic and concrete. A notice from a key a contact moved away from, naming another key, suspends the contact (`applyRotation_conflict`). `rotate` keeps its notice until the server has it, `rotate --republish` brings the server to the profile's key (signing a lost chain again), retry hints per command; former keys deleted 30 days after the rotation (`--keep-former`). `lean-chat-server rebind` (operator, offline, logged); `keygen` says what the certificate locks |
 | S52 Re-test and close | ✅ done | §10.5. Every reproduction in the red-team report is a regression test (`red-team`, `red-team-live`: 36 checks, named by finding); `docs/RED_TEAM.md` has the resolution table (finding, stage, outcome, theorems and rules, tests, what remains); SECURITY_PROOF §5 names what remains (availability, timing, squatting, a stolen retired key) |
 | S53 Assumptions that can hold | ✅ done | §10.6, red-team round 2 S1, D33–D35. The cryptographic assumption is a property of the run (`DolevYao.NoForgery w evs`: each message accepted and each notice adopted in this run is one the attacker could build), not of every run; `recv` takes the bytes it accepts from the `wire` event just before it. `dolevYaoSound` needs no assumption. Proved: non-vacuity (`assumptions_satisfiable`, a run with an honest delivery and rotation), sharpness (`noForgery_excludes_forgery`, the red team's run). `trust-report`'s witness rule: every assumption a theorem takes appears in a witness's conclusion. Docs restated |
-| S54 Confidentiality, stated precisely | ⏳ planned | §10.6, red-team round 2 S2, D36–D38. Byte-level secrecy is probabilistic (IND-CCA) and this model cannot state it: the docs present concrete confidentiality as symbolic, and the register names IND-CCA as a claim with no Lean counterpart (done with the plan). The theorem is pinned to the run's own abstraction (`abstract evs`, `concretize evs`) instead of "some trace". Proved: honest code never puts a message's plaintext on the network (`sent_bytes_sealed`: an honest send's bytes are one PKESK to the recipient's encryption subkey and the SEIPD encryption of the signed envelope). `confidentiality_blind_to_wire` kept as a documented property |
+| S54 Confidentiality, stated precisely | ✅ done | §10.6, red-team round 2 S2, D36–D38. Byte-level secrecy is probabilistic (IND-CCA) and this model cannot state it: the docs present concrete confidentiality as symbolic, and the register names IND-CCA as a claim with no Lean counterpart. `confidentiality` is stated of the run's own abstraction. Proved on bytes: `compose_bytes`, `sent_bytes_sealed` (an honest send's bytes: one PKESK for the recipient's genuine encryption subkey, then the SEIPD encryption of the signed envelope). The limit as a theorem: `secrecy_ignores_wire` |
+| S55 Access bound to a server | ⏳ planned | §10.6, red-team round 2 S3, D39–D41. An access statement names the server's URL (`"LCa2"`, the SHA-256 of the canonical URL), and the server accepts only its own URLs (`--public-url`), so a signature made for one server cannot be used at another (`authorize_other_server`). The client's cursor, and what it deletes, come from the ids it received, not from the server's `next` (`pageCursor_received`). Plain HTTP only on loopback, in the client and the server |
 
 ---
 
@@ -2198,7 +2199,8 @@ user after Stage 48 (a full mailbox refuses new posts; old messages are never dr
 ### 10.6 Red-team round 2 (S53–)
 
 **Source.** `red-team-report/` round 2 (audit of `498d2f3`, 2026-12-10): five findings about the
-specification, S1–S5. This section plans S1. S2–S5 are planned after it.
+specification, S1–S5. This section plans S1–S3, one stage each (S53–S55). S4 and S5 are planned
+after them.
 
 **S1, checked.** The report's `proofs/Vacuity.lean` compiles against `498d2f3`, with standard
 axioms only. In any deployment where honest `B` has pinned honest `A`, and `A`'s client can compose a
@@ -2421,3 +2423,104 @@ possibilistic model.
 - None to the proofs: the restated theorem has the same proof, with `γ` and `sevs` fixed.
 - The real change is in what is claimed. Readers must not take "Only Bob can read" as a byte-level
   theorem. The docs now say so in each place it appears.
+
+*As built (S54):* as planned, with these choices.
+- **The theorem pinned to the run.** `confidentiality` states its conclusion of `abstract evs`,
+  `concretize evs` and `badAgents w`, through `trace_abstract` and `obs_abstract`; the proof is the
+  same (`concretize_bad` is `rfl`).
+- **Bytes.** `encryptParts_some` and `compose_bytes` in `Protocol.Concrete`, by unfolding
+  `Core.compose`, `sealSigned` and `encryptParts`. `sent_bytes_sealed` (by position, from
+  `Exec.send_at`) and `sent_bytes_sealed_of_mem` in a new module, `Security.Bytes`, with
+  `secrecy_ignores_wire` and `broadcast_is_run`.
+- **The limit, as a theorem.** Instead of the report's `confidentiality_blind_to_wire`, which needs
+  lemmas about `concretize` across a new head event, `secrecy_ignores_wire` states its core: the
+  counterpart's attacker knowledge is the same with any bytes added to the network (by `rfl`:
+  `abstract` ignores `wire` events). With `broadcast_is_run`, a run with the plaintext broadcast
+  is a run, and the secrecy stated holds of it just the same.
+- **What "the plaintext does not occur in the bytes" means.** It is not a theorem: a ciphertext
+  could contain the plaintext by chance. The theorem is structural (only inside the SEIPD
+  encryption); `protocol-honest` and `red-team` check absence on real messages.
+- Suites: `protocol-honest` 18 checks (was 16); `red-team` 19 (was 17).
+
+**S3, checked**, from the code (the report did not run it).
+- **The statement names no server.** The access statement (`Protocol.Access`, D30) is
+  `"LCa1" ‖ nonce ‖ mailbox ‖ action ‖ upto`. `Server.Api.authorizeWith` checks:
+  - the signature, by the mailbox key, with the access tag;
+  - the mailbox and the action;
+  - that the nonce is an open challenge it issued for that mailbox.
+
+  `challenge` issues nonces to anyone, and the client signs whatever nonce the server it talks to
+  returns (`Remote.access`).
+- **The server chooses the delete.** The client deletes up to `page.next`, a number the server
+  chose (`Online.receiveHeld`).
+
+So take a hostile server S1 that Alice uses with the key she also registered on an honest S2. S1
+can relay S2's challenges. Alice's signatures then read her S2 mailbox, and delete all of it, read
+or not. Anyone on the path of a plain `http://` connection can do the same.
+
+`read_authorized` and `delete_authorized` stay true. SECURITY_PROOF §4b's reading of them does not
+hold, for a user of two servers or over `http://`:
+- "succeeds only with … the mailbox's own key";
+- "a third party can no longer drop a user's messages".
+
+**Also found while checking.** `page.next` is also the client's cursor for that server. An attacker
+on the path of a plain `http://` connection can return a huge `next`. The client then skips the
+server's real messages, which are kept but never fetched, until ids pass it.
+
+**Decisions.**
+
+| # | Decision | Alternative | Why |
+|---|---|---|---|
+| D39 | **An access statement names its server.** `"LCa2" ‖ nonce ‖ mailbox ‖ action ‖ upto ‖ SHA-256(server URL)`: 93 bytes, fixed, read strictly. The URL is the one the client connects to, in canonical form: scheme, lower-case host, port and base path. The server knows its own URLs: `--public-url URL`, repeatable. By default it uses its listen address, and also the `localhost` form when listening on loopback. It refuses any other URL (401, "signed for another server", naming the URLs it accepts). `LCa1` is refused with a request to upgrade. | A server key pinned at `register`; binding to the TLS session | A key is what the server says about itself: a hostile S1 could give S2's key at `register`, and the relay would work again. The URL is what the client knows without asking, and TLS makes it authentic. A TLS channel binding needs exporter support from BearSSL, and says nothing over plain HTTP. |
+| D40 | **The client's cursor, and what it deletes, come from the ids it received.** A page must have strictly increasing ids, all after the cursor, or it is refused. The new cursor is the page's last id, and `page.next` is not used. | Trust `next`, but cap the delete at the ids received (the report's fix 2) | Capping the delete leaves the cursor poisoned. With ids from the page, every message up to the cursor was handled, or was at or below the old cursor. |
+| D41 | **Plain HTTP only on loopback.** The client refuses an `http://` server unless its host is `localhost` or in 127.0.0.0/8, on every path to a server, `dev http-get` and `http-post` included. The server refuses to listen without TLS on an address that is not loopback. A TLS proxy in front of a loopback server is supported, with `--public-url https://…`. | Drop plain HTTP entirely; or only warn | Over plain HTTP, an attacker on the path can relay the owner's own access signatures, and no statement can prevent it. On loopback, that attacker is on the user's machine, which `localSecrecy` already excludes. Dropping HTTP entirely would buy nothing more, and every local test and trial would need a certificate, and code to make one. |
+
+**S55 · Access bound to a server** (S3)
+- **The statement.**
+  - `Access` gains `audience : List UInt8`, 32 bytes in `Valid`, and the magic becomes `"LCa2"`.
+    `Access.decode_encode` is restated.
+  - `Protocol.audienceOf (u : Url)`: the SHA-256 of `Url.canonical u`.
+- **The server.**
+  - `State.audiences`, from the configuration. It is set at startup, after the port is bound, and
+    is not logged.
+  - `--public-url URL`, repeatable, with the default of D39.
+  - `authorizeWith` refuses a statement whose audience is not one of them.
+  - `authorize_ok` gains the conclusion that the statement names one of the server's URLs, and so
+    do `read_authorized`, `delete_authorized` and `handle_deleted` with it.
+  - `authorize_other_server`, the finding as a theorem: an access statement for a URL the server
+    does not list is refused, whatever its signature.
+  - `serve` refuses a non-loopback `--host` without `--tls-cert` (D41).
+- **The client.**
+  - `Remote.access` signs `accessFor srv.url me nonce action`, a pure function.
+    `accessFor_audience`: it names the URL the client connects to.
+  - `Online.pageCursor after page : Except String Nat` checks the page and gives the new cursor
+    (D40). `pageCursor_received`: every id up to the new cursor is at most `after`, or is the id of
+    a message in the page. `receiveHeld` saves the cursor, and deletes, only through it.
+  - `Url.plainAllowed` (D41), checked wherever a `Remote.Server` is made, and by `dev http-get`
+    and `http-post`.
+- **Docs.**
+  - SECURITY_PROOF: §4b restated with the server binding and D41, and §5 (what remains).
+  - PROTOCOL_MODEL: the access statement.
+  - USER-GUIDE and README: HTTPS for a remote server, and `--public-url` behind a proxy.
+  - TESTING, RED_TEAM (the S3 row), and the module docs.
+- **Tests.**
+  - `server-api` and `mailbox-access`: refused, a statement naming another URL and an `LCa1`
+    statement; accepted, a URL given with `--public-url`.
+  - `red-team` S3, pure, with two server states:
+    - Alice's signature made for S1, over S2's nonce, is refused by S2;
+    - a page with a huge `next`, or with ids not after the cursor, moves the cursor no further
+      than the ids received.
+  - `red-team-live` S3:
+    - a real server refuses an access signed for another URL;
+    - the client refuses `http://` to a host that is not loopback;
+    - the server refuses to listen there without TLS.
+
+**Risks.**
+- **Canonical URLs.** A server reachable under several names must list each one. A missing name
+  locks its users out of their mailboxes (401), though nothing is lost. The refusal names the URLs
+  the server accepts, so the operator sees what to add.
+- **Existing profiles.** The URL in `server.json` becomes the audience, so they keep working. A
+  profile with a non-loopback `http://` server stops working, with a message that says why.
+- **What remains.** A hostile server can still drop its own users' messages, as it always could.
+  Over HTTPS, everything rests on the client checking the server's key (the pin or CA given at
+  `register`). No theorem covers TLS.

@@ -205,20 +205,26 @@ theorem delivered_only_to (asm : Assumptions w evs) (h : Exec w evs) {A B C : Fp
     C = B ∧ q' = q ∧ time' = time ∧ t' = t :=
   sent_unique asm.rngFresh (authenticity asm h hd (Exec.sent_honest h hs)) hs
 
-/-- **Confidentiality** (concrete): the run's symbolic counterpart keeps every message to an honest
-    recipient secret. For each such message it has a `sent` event standing for it, whose text the
-    attacker never learns and which no client but the recipient's delivers. A statement about the
-    counterpart, not about the bytes on the network (red-team round 2, S2). -/
+/-- **Confidentiality** (concrete): the run's own symbolic counterpart, its abstraction
+    `abstract evs` concretized by `concretize evs` (built from the run's bytes, Stage 54), keeps
+    every message to an honest recipient secret. For each such message it has a `sent` event
+    standing for it, whose text the attacker never learns and which no client but the recipient's
+    delivers. A statement about the counterpart, not about the bytes on the network: that the bytes
+    reveal nothing is IND-CCA, which this model cannot state (red-team round 2, S2;
+    `secrecy_ignores_wire`). -/
 theorem confidentiality (asm : Assumptions w evs) (h : Exec w evs) :
-    ∃ (γ : Concretization) (sevs : List Model.Event),
-      Model.Trace (γ.bad w) sevs ∧ evs.filterMap CEvent.obs = sevs.filterMap γ.obs ∧
+    Model.Trace (badAgents w) (abstract evs) ∧
+      evs.filterMap CEvent.obs = (abstract evs).filterMap (concretize evs).obs ∧
       ∀ A B n q time t, CEvent.sent A B n q time t ∈ evs → w.honest B →
-        ∃ a b n' t', Model.Event.sent a b n' q time t' ∈ sevs ∧ γ.agent a = A ∧ γ.agent b = B ∧
-          γ.nonce n' = n ∧ γ.text t' = t ∧
-          Model.Msg.text t' ∉ Model.analz (Model.spies (γ.bad w) sevs) ∧
-          ∀ C a'' m r time' now, Model.Event.delivered C a'' m r time' t' now ∈ sevs → C = b := by
-  obtain ⟨γ, sevs, htr, hc⟩ := asm.counterpart h
-  refine ⟨γ, sevs, htr, hc, fun A B n q time t hs hB => ?_⟩
+        ∃ a b n' t', Model.Event.sent a b n' q time t' ∈ abstract evs ∧ (concretize evs).agent a = A ∧
+          (concretize evs).agent b = B ∧ (concretize evs).nonce n' = n ∧ (concretize evs).text t' = t ∧
+          Model.Msg.text t' ∉ Model.analz (Model.spies (badAgents w) (abstract evs)) ∧
+          ∀ C a'' m r time' now, Model.Event.delivered C a'' m r time' t' now ∈ abstract evs → C = b := by
+  let γ := concretize evs
+  let sevs := abstract evs
+  have htr : Model.Trace (γ.bad w) sevs := trace_abstract asm.localSecrecy h asm.signatureDomain asm.noForgery
+  have hc : evs.filterMap CEvent.obs = sevs.filterMap γ.obs := obs_abstract evs
+  refine ⟨htr, hc, fun A B n q time t hs hB => ?_⟩
   have h1 : CEvent.sent A B n q time t ∈ sevs.filterMap γ.obs := by
     rw [← hc]; exact List.mem_filterMap.mpr ⟨_, hs, rfl⟩
   obtain ⟨sev, hsev, ho⟩ := List.mem_filterMap.mp h1

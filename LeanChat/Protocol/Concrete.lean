@@ -31,6 +31,9 @@ Proved:
 * `unsealParts_sealSigned`: the recipient unseals what was sealed to it, with the session key it
   was sealed under (Stage 37; `unsealParts` is `unsealBytes` with that key, `unsealBytes_eq`).
 * `Counters.get_set`: what setting a counter does.
+* `compose_bytes` (Stage 54): what `compose` puts on the network is one PKESK for the recipient
+  key's encryption subkey, then the SEIPD encryption, under the session key it wraps, of the signed
+  envelope. The plaintext occurs in the bytes only inside that encryption.
 -/
 
 namespace LeanChat.Protocol.Concrete
@@ -331,6 +334,67 @@ theorem correct (h : Trust.Contracts.Primitives) {a b : SecretKeyBlock} {k : Sec
     have hu : unsealParts b w = .ok (Bytes.toList r.sessionKey.val, s) :=
       unsealParts_sealSigned h hb hw
     exact (unsealBytes_eq b w).trans (by rw [hu]; rfl)
+
+/-- What `encryptParts` makes: the PKESK wrapping the session key for `r`, and the SEIPD encryption
+    of `plain` under that session key. -/
+theorem encryptParts_some {r : PublicKey} {rnd : EncryptionRandomness} {plain : List UInt8}
+    {pk : Pkesk} {ct : List UInt8} (h : encryptParts r rnd plain = some (pk, ct)) :
+    encryptSessionKey r rnd.ephemeral sessionCipher (Bytes.toList rnd.sessionKey.val) = some pk ∧
+      ∃ k, Aes.Key.ofBytes? rnd.sessionKey.val = some k ∧ Seipd.encrypt k rnd.prefixBlock plain = some ct := by
+  unfold encryptParts at h
+  cases hp : encryptSessionKey r rnd.ephemeral sessionCipher (Bytes.toList rnd.sessionKey.val) with
+  | none => simp [hp] at h
+  | some p =>
+    simp only [hp, Option.bind_eq_bind, Option.bind_some] at h
+    split at h
+    · cases h
+    · cases hk : Aes.Key.ofBytes? rnd.sessionKey.val with
+      | none => simp [hk] at h
+      | some k =>
+        cases hs : Seipd.encrypt k rnd.prefixBlock plain with
+        | none => simp [hk, hs] at h
+        | some c =>
+          simp only [hk, hs, Option.bind_some, Option.pure_def, Option.some.injEq, Prod.mk.injEq] at h
+          obtain ⟨rfl, rfl⟩ := h
+          exact ⟨rfl, k, rfl, hs⟩
+
+/-- **What `compose` puts on the network** (Stage 54, red-team round 2, S2): the message is one
+    PKESK made for the recipient key's encryption subkey `sub`, then the SEIPD encryption of the
+    signed envelope under the session key that PKESK wraps (`encryptParts_some`). The plaintext
+    occurs in the bytes only inside that encryption, and the session key only wrapped for `sub`. -/
+theorem compose_bytes {me : SecretKeyBlock} {to : KeyBlock} {id : List UInt8} {seq time : Nat}
+    {rnd : EncryptionRandomness} {body x : List UInt8} (hx : compose me to id seq time rnd body = .ok x) :
+    ∃ (p : List UInt8) (sm : SignedMessage) (sub : PublicKey) (pk : Pkesk) (ct : List UInt8),
+      encodeEnvelope (Core.envelope scheme me to id seq time body) = .ok p ∧
+      me.primary.signMessage time p = .ok sm ∧ to.encryptionKey = .ok sub ∧
+      encryptParts sub rnd sm.serialize = some (pk, ct) ∧ x = (⟨[pk], ct⟩ : Message).serialize := by
+  change (do
+    let p ← encodeEnvelope (Core.envelope scheme me to id seq time body)
+    let s ← me.primary.signMessage time p
+    sealSigned to rnd s : Except String (List UInt8)) = .ok x at hx
+  cases hp : encodeEnvelope (Core.envelope scheme me to id seq time body) with
+  | error e => rw [hp] at hx; cases hx
+  | ok p =>
+    rw [hp] at hx
+    cases hs : me.primary.signMessage time p with
+    | error e => simp only [hs, bind, Except.bind] at hx; cases hx
+    | ok sm =>
+      have hx' : sealSigned to rnd sm = .ok x := by
+        simpa only [hs, bind, Except.bind] using hx
+      unfold sealSigned at hx'
+      split at hx'
+      · cases hx'
+      · split at hx'
+        · cases hx'
+        · rename_i sub hsub
+          split at hx'
+          · cases hx'
+          · rename_i pk ct hep
+            dsimp only at hx'
+            split at hx'
+            · cases hx'
+              exact ⟨p, sm, sub, pk, ct, rfl, hs, hsub, hep, rfl⟩
+            · cases hx'
 
 /-- **Honest runs work, over OpenPGP.** Under the primitive contracts, a recipient that has pinned the
     sender and expects the sequence number accepts what the sender composed, with exactly the envelope

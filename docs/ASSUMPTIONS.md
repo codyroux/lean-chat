@@ -133,7 +133,11 @@ here (`trust-boundary` suite).
   and the Lean model is possibilistic, with an attacker that may put any bytes on the network, so it
   has no Lean counterpart and no theorem takes it (red-team round 2, S2). Until Stage 53 the docs
   said that `ReadDerivable` covered it; it did not: that assumption, like `NoForgery` now, is about
-  what clients accept, not what the attacker learns.
+  what clients accept, not what the attacker learns. What is proved on bytes (Stage 54) is the
+  setting the claim needs: honest code seals each message to the recipient's genuine encryption
+  subkey alone and never puts the plaintext on the network (`Security.sent_bytes_sealed`,
+  `Concrete.compose_bytes`). The limit is also a theorem: the counterpart's secrecy ignores what is
+  on the network (`Security.secrecy_ignores_wire`).
 
 ### Trusted computing base
 

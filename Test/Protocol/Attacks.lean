@@ -87,6 +87,10 @@ def meetsTheorem (b : SecretKeyBlock) : Bool :=
        | .error _ => false)
     | _ => false
 
+/-- Whether `n` occurs in `h` as a contiguous run of bytes. -/
+def occursIn (n h : List UInt8) : Bool :=
+  (List.range (h.length + 1)).any fun i => (h.drop i).take n.length == n
+
 def honestSuite : Suite := .mk "protocol-honest" do
   let a ← alice
   let b ← bob
@@ -117,6 +121,13 @@ def honestSuite : Suite := .mk "protocol-honest" do
   match parseMessage w with
   | .ok m =>
     check "the wire message is a lean-chat profile message" (decide m.Valid)
+    -- `Concrete.compose_bytes` (Stage 54): one PKESK, for Bob's encryption subkey; the plaintext is
+    -- not in the bytes (a check on this message, not a theorem: a ciphertext could contain it by chance).
+    check "its bytes (compose_bytes): one PKESK, made for Bob's encryption subkey"
+      (match b.pub.encryptionKey with
+       | .ok sub => m.pkesks.map (·.keyId) == [Bytes.toList sub.keyId]
+       | .error _ => false)
+    check "the plaintext does not occur in the bytes" (!occursIn (text "hello Bob") w)
     match openMessage b.decryptionKeys m with
     | .ok sm => check "its signature is Alice's, with the chat tag" (verifyChatMessage a.pub.primary sm matches .ok ())
     | .error err => check "opens" false err

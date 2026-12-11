@@ -179,6 +179,15 @@ def suite : Suite := .mk "red-team" do
   let unsent ← orThrow "compose" (compose a b.pub (idOf 50) 0 created (← rnd) (text "never sent"))
   check "S1 (round 2): Bob's client accepts a message Alice composed but never sent, at the start of a run"
     ((receive b [pin a.pub] created z unsent) matches .ok _)
+  -- Round 2, S2: confidentiality is proved of the run's symbolic counterpart, not of the bytes
+  -- (`secrecy_ignores_wire`). What is proved on bytes is that honest code seals the plaintext to the
+  -- recipient only (`compose_bytes`, `sent_bytes_sealed`); here, on one message, as the code makes it.
+  let secretText := "the plaintext Alice sends Bob"
+  let sealedForBob ← orThrow "compose" (compose a b.pub (idOf 51) 0 created (← rnd) (text secretText))
+  check "S2 (round 2): what Alice's client puts on the network for Bob does not hold the plaintext"
+    (!LeanChat.Test.Protocol.Attacks.occursIn (text secretText) sealedForBob)
+  check "S2 (round 2): it is sealed for Bob alone: Carol's key does not open it, Bob's does"
+    ((unsealBytes c sealedForBob) matches .error _ && (unsealBytes b sealedForBob) matches .ok _)
 
 /-- A server in this process, on a free port. -/
 def startServer (config : Server.Config) : IO (Std.Http.Server × String) := do

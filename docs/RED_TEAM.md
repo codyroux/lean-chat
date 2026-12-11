@@ -44,8 +44,8 @@ statements of the theorems. It found S1–S5.
 | # | Finding (severity) | Status |
 |---|---|---|
 | S1 | `ReadDerivable` and `RotationDerivable` are false whenever two honest users talk, so the 11 theorems under `Assumptions` are vacuous (Critical, for the claims) | **Eliminated in S53.** The report's Lean proof checked against `498d2f3`. The assumption is now `NoForgery w evs`, a property of the run (`recv` records the bytes accepted). Proved: `assumptions_satisfiable` (a run with an honest delivery and rotation where every assumption holds), `noForgery_excludes_forgery` (the report's run fails it), and `dolevYaoSound` with no assumption. `trust-report`'s witness rule fails if a theorem takes an assumption no witness shows can hold. Tests: `witness-rule`, `protocol-honest` (the witness's hypotheses on real keys), `red-team` (the report's run is real). What remains: the step from "negligible probability" to `NoForgery` of the run that happens is the computational-soundness claim, not proved in Lean; and under `NoForgery`, much of authenticity's content sits in the assumption (SECURITY_PROOF §5). |
-| S2 | Concrete `confidentiality` does not mention the bytes (High) | **Confirmed**: `confidentiality_blind_to_wire` checks against the code after S53. Byte-level secrecy is probabilistic (IND-CCA) and cannot be stated in this possibilistic model, so the docs now present confidentiality on the deployed code as symbolic, and the register names IND-CCA as a claim with no Lean counterpart. Planned as S54 (PLAN §10.6): the theorem pinned to the run's own abstraction, and a proof that honest code never puts a message's plaintext on the network. |
-| S3 | Access signatures name no server; the client signs a server-chosen delete (Medium) | Not yet planned |
+| S2 | Concrete `confidentiality` does not mention the bytes (High) | **Confirmed**: `confidentiality_blind_to_wire` checks against the code after S53. Byte-level secrecy is probabilistic (IND-CCA) and cannot be stated in this possibilistic model, so the docs now present confidentiality on the deployed code as symbolic, and the register names IND-CCA as a claim with no Lean counterpart. **Mitigated in S54**: `confidentiality` is stated of the run's own abstraction (built from its bytes), not "some trace"; proved on bytes: an honest send's bytes are one PKESK for the recipient's genuine encryption subkey and the SEIPD encryption of the signed envelope (`compose_bytes`, `sent_bytes_sealed`); the limit is a theorem (`secrecy_ignores_wire`, after the report's `confidentiality_blind_to_wire`). Tests: `protocol-honest` (one PKESK for Bob's subkey, plaintext absent), `red-team` (S2: sealed for Bob alone). What remains: byte-level secrecy itself (IND-CCA), named, not proved. |
+| S3 | Access signatures name no server; the client signs a server-chosen delete (Medium) | **Confirmed** from the code. D30's access statement names no server, so a hostile server Alice also uses can relay an honest server's challenges: her signatures then read her mailbox there and delete all of it. Anyone on the path of a plain `http://` connection can do the same. The client also deletes up to the server's `next`. Also found: the same `next` is the client's cursor, so an attacker on a plain `http://` path can make it skip messages. SECURITY_PROOF §4b now says its claims hold only for a user of one server, over HTTPS. **Planned as S55** (D39–D41): the statement names the server's URL and the server accepts only its own; the cursor and deletes come from the ids received; plain HTTP only on loopback. |
 | S4 | The `*_exec` theorems assume the client's contacts are the model's pins (Medium-Low) | Not yet planned |
 | S5 | Minor items (Low / Info) | Not yet planned |
 
@@ -55,6 +55,10 @@ run in which nothing was forged, as the other theorems under `Assumptions` do. T
 that column took no assumption, or only `localStateIntegrity`, and were never affected. Since S53,
 the client-as-model theorems (`accept_exec`, `receiveOne_exec`, …) extend the run by two events per
 message shown: the bytes handed over, then the delivery.
+
+S3 touches F4a and F4b. Their theorems (`read_authorized`, `delete_authorized`,
+`stored_until_deleted`) hold. But "eliminated for an honest server" held only for a user of one
+server, over HTTPS. That remains true until S55.
 
 ## The report's headline, revisited
 

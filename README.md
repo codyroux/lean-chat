@@ -35,7 +35,10 @@ deployed code was false whenever two honest users talk, so those theorems said n
 fixes it: the assumption is now about the run at hand, that nothing in it was forged (`NoForgery`).
 It is proved that it can hold, in a run with an honest delivery and rotation, and that it fails
 exactly when a forgery is accepted. `trust-report` now fails if a theorem takes an assumption that
-no theorem shows can hold.
+no theorem shows can hold. The second round also found that the signature that opens a mailbox
+names no server. So a hostile server you also use, or anyone on a plain `http://` connection, can
+use your signatures to read and empty your mailbox on another server. Stage 55 (planned) binds each
+signature to its server, and allows plain HTTP only on loopback.
 
 - **OpenPGP in Lean.** Keys, signatures, encryption and the strict lean-chat message format,
   interoperating with gpg in every direction. C is used only for the primitives (Monocypher, BearSSL),
@@ -59,7 +62,9 @@ no theorem shows can hold.
 
   These carry over to the deployed code under named, audited assumptions. Confidentiality carries
   over only symbolically: that the bytes reveal nothing about a message is the security of the
-  encryption (IND-CCA), a claim named in the docs but not proved in Lean.
+  encryption (IND-CCA), a claim named in the docs but not proved in Lean. What is proved on bytes
+  is that the client seals each message to its recipient's key alone and never puts the plaintext
+  on the network.
 
 ## Security
 
