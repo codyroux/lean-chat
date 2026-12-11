@@ -32,11 +32,17 @@ assumptions that connect the two worlds are in `LeanChat.Trust.Assumptions`.
   - `adopt`: an honest user's client moves its pin of a key to the successor a rotation notice
     names, the notice verifying under the pinned key (`verifyRotation`);
   - `unpin`: an honest user's client stops using a pin: a revocation recorded, a suspension (D23),
-    or a contact removed.
+    or a contact removed;
+  - `pin` (Stage 56, D43): an honest user's client pins a key out of band, during the run: a contact
+    added, or pinned again after a suspension. Any key: the user may have been fooled, and
+    `keyBinding` is the assumption that they were not.
 * **Pins are part of the run** (Stage 44): `pinsOf w evs b` is what `b` has pinned after `evs`, the
-  pins made out of band (`w.contacts b`) as `adopt` and `unpin` steps changed them. `send` and `recv`
-  use it. Every key is a key of the deployment (the attacker's keys belong to leaked users), so an
-  adopted pin is the key of its fingerprint.
+  pins made out of band (`w.contacts b`) as `adopt`, `unpin` and `pin` steps changed them. A user's
+  own rotation carries its pins: after `rotated A A'`, the new key has the pins of `A` (Stage 56,
+  D44), so `pinsOf` is computed for all keys together. `send` and `recv` use it. Every key is a key
+  of the deployment (the attacker's keys belong to leaked users), so an adopted pin is the key of its
+  fingerprint. `pinChain evs b f` is where `b`'s pin of `f` came from: the keys it was adopted from,
+  back to the out-of-band pin it started from.
 * A `Concretization` maps the symbolic model's agents, ids and texts to fingerprints and bytes.
   Several symbolic texts may map to the same bytes: two messages saying "hello" are distinct
   messages.
@@ -83,6 +89,8 @@ inductive CEvent where
   | adopted (b a a' : Fpr)
   /-- Honest `b`'s client stopped using its pin of `a`. -/
   | unpinned (b a : Fpr)
+  /-- Honest `b`'s client pinned key `k` under fingerprint `f`, out of band (Stage 56, D43). -/
+  | pinned (b f : Fpr) (k : KeyBlock)
   deriving DecidableEq
 
 /-- How an event changes the number `b` expects next from `a` (as `Model.nextStep`). -/
@@ -126,16 +134,35 @@ def World.pin (w : World) (f : Fpr) : Contacts :=
   | some sk => [(f, sk.pub)]
   | none => []
 
-/-- How an event changes what `b` has pinned. -/
-def CEvent.pinStep (w : World) (b : Fpr) (cs : Contacts) : CEvent → Contacts
-  | .adopted b' a a' => if b' = b then cs.filter (·.1 != a) ++ w.pin a' else cs
-  | .unpinned b' a => if b' = b then cs.filter (·.1 != a) else cs
-  | _ => cs
+/-- How an event changes what `b` has pinned, from what every key had pinned before it (`pins`).
+    An adoption or a pin replaces any earlier pin of the same fingerprint. A user's own rotation
+    gives the new key the old key's pins (Stage 56, D44). -/
+def CEvent.pinStep (w : World) (pins : Fpr → Contacts) (b : Fpr) : CEvent → Contacts
+  | .adopted b' a a' =>
+    if b' = b then (pins b).filter (fun p => p.1 != a && p.1 != a') ++ w.pin a' else pins b
+  | .unpinned b' a => if b' = b then (pins b).filter (·.1 != a) else pins b
+  | .pinned b' f k => if b' = b then (pins b).filter (·.1 != f) ++ [(f, k)] else pins b
+  | .rotated a a' => if a' = b then pins a else pins b
+  | _ => pins b
 
 /-- What `b` has pinned after the run `evs`: its out-of-band pins, as the run changed them. -/
 def pinsOf (w : World) : List CEvent → Fpr → Contacts
   | [], b => w.contacts b
-  | ev :: evs, b => ev.pinStep w b (pinsOf w evs b)
+  | ev :: evs, b => ev.pinStep w (pinsOf w evs) b
+
+/-- **Where `b`'s pin of `f` came from** (Stage 56): the keys it was adopted from, the latest first,
+    back to the out-of-band pin it started from (in `w.contacts`, or a `pinned` event, which ends
+    the chain). Through a user's own rotation, the chain is that of the old key's pin. -/
+def pinChain : List CEvent → Fpr → Fpr → List Fpr
+  | [], _, _ => []
+  | .adopted b' a a' :: evs, b, f => if b' = b ∧ a' = f then a :: pinChain evs b a else pinChain evs b f
+  | .pinned b' f' _ :: evs, b, f => if b' = b ∧ f' = f then [] else pinChain evs b f
+  | .rotated a a' :: evs, b, f => if a' = b then pinChain evs a f else pinChain evs b f
+  | _ :: evs, b, f => pinChain evs b f
+
+/-- `k` was pinned under `f` by `b` out of band: initially, or by a `pinned` event of `evs`. -/
+def PinnedOutOfBand (w : World) (evs : List CEvent) (b f : Fpr) (k : KeyBlock) : Prop :=
+  (f, k) ∈ w.contacts b ∨ CEvent.pinned b f k ∈ evs
 
 /-- The runs of a deployment. -/
 inductive Exec (w : World) : List CEvent → Prop
@@ -174,6 +201,9 @@ inductive Exec (w : World) : List CEvent → Prop
       Exec w (.adopted B A A' :: evs)
   | unpin {evs : List CEvent} {B A : Fpr} :
       Exec w evs → w.honest B → Exec w (.unpinned B A :: evs)
+  /-- An out-of-band pin, of any key (Stage 56, D43). -/
+  | pin {evs : List CEvent} {B f : Fpr} {k : KeyBlock} :
+      Exec w evs → w.honest B → Exec w (.pinned B f k :: evs)
 
 /-- The events the theorems are about: `sent`, `delivered`, `skipped`, `rotated` and `adopted`. -/
 def CEvent.obs : CEvent → Option CEvent

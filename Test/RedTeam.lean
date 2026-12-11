@@ -12,6 +12,7 @@ import Test.E2E.Evil
 import Test.Protocol.Attacks
 import Test.Protocol.Signing
 import Test.Server.Api
+import Test.Model.Contacts
 
 /-!
 The red-team report's reproductions, as regression tests (Stage 52; `docs/RED_TEAM.md`).
@@ -219,6 +220,15 @@ def suite : Suite := .mk "red-team" do
     (r.status == 401 && (stDel.mailbox boxB).size == 1) (Server.Api.errOf r)
   checkEq "the same read, signed for S2: 200 (so the refusal is the server binding)"
     (api stS2 s!"/v1/mailbox/{boxB}/read" (Server.Api.jsonBody [("access", signFor s2 .read)])).2.status 200
+  -- Round 2, S4: the client-as-model theorems took, as their hypothesis, that the contacts equal the
+  -- run's pins as lists; after a contact rotates, they do not, though they agree by lookup
+  -- (`contactsIntegrity`, Stage 56). And a key pinned again out of band after a D23 suspension has
+  -- an empty chain (`pinChain`), so the per-person guarantee holds again.
+  let s4 ← LeanChat.Test.Model.Contacts.run fun _ _ => pure ()
+  check "S4 (round 2): after Alice rotates, Bob's contacts and the run's pins differ as lists, and agree by lookup"
+    (s4.listsDiffer && s4.lookupsAgree)
+  check "S4 (round 2): after a suspension and a re-pin, the chain of Bob's pin of Alice's key is empty"
+    (s4.chainBefore.length == 1 && s4.chainAfter.isEmpty)
   -- The cursor (D40): a page holding messages 4 and 5 that claims `next = 10^9` moves the cursor to 5.
   checkEq "S3 (round 2): the cursor after a page of ids 4 and 5 whose next is 10^9: 5 (pageCursor)"
     (pageCursor 3 [4, 5]) 5

@@ -30,6 +30,10 @@ Changes, all checked here, wherever they come from (a file, or the server):
   (`applyRotation_conflict`).
 * `applyKeyBlock`: a key block (as gpg exports a revoked key) for a key we have pinned: its
   revocations are applied.
+* `addContact`, `removeContact`: what `contact add`, `contact fetch` and `contact remove` do.
+
+`Security.Contacts` (Stage 56) proves each of these is a sequence of steps of the model's runs, and
+keeps the contacts the run's pins.
 
 **Update files** (`readUpdate`): a revocation certificate; a rotation notice file (the notice,
 armored as a message, then the new key, armored); or a key block carrying revocations.
@@ -87,6 +91,11 @@ def Contact.refusal (c : Contact) : Option String :=
 
 def Contact.live (c : Contact) : Bool := c.refusal.isNone
 
+/-- Names and fingerprints are unique among contacts: what `contact add` (`pinContact`) and
+    `applyRotation` check (Stage 56). -/
+def ContactsWF (cs : List Contact) : Prop :=
+  (cs.map (·.name)).Nodup ∧ (cs.map (·.fingerprint)).Nodup
+
 /-- The contacts as `Concrete.receive` takes them: the live keys. -/
 def pinned (cs : List Contact) : Contacts :=
   (cs.filter (·.live)).map fun c => (c.fingerprint, c.key)
@@ -125,44 +134,67 @@ def Contact.rotationChain (c : Contact) : List (List UInt8) :=
     | fuel + 1, some f => f :: go fuel ((c.former.find? (·.fingerprint == f)).bind (·.rotatedFrom))
   go (c.former.length + 1) c.rotatedFrom
 
+/-- `sig` revokes the key `k`: it verifies as `k`'s revocation. -/
+def revokesKey (sig : Signature) (k : KeyBlock) : Bool := (verifyRevocation k.primary sig).toBool
+
+/-- `k` already carries the revocation `sig`. -/
+def hasRevocation (sig : Signature) (k : KeyBlock) : Bool := k.revocations.any (·.serialize == sig.serialize)
+
+/-- `sig` recorded with contact `c`: with its current key, if it revokes it (and once recorded it
+    reads back, so the key is no longer live), and with each former key it revokes. -/
+def revokeContact (sig : Signature) (c : Contact) : Contact :=
+  let k' := c.key.addRevocation sig
+  { c with
+    key := if revokesKey sig c.key && !hasRevocation sig c.key && (revocationOf k').isSome then k' else c.key
+    former := c.former.map fun f =>
+      if revokesKey sig f.key && !hasRevocation sig f.key then { f with key := f.key.addRevocation sig } else f }
+
+/-- The D23 suspension: a contact whose key was pinned by rotation from a key in `revoked`. -/
+def suspendForChain (revoked : List (List UInt8)) (c : Contact) : Contact :=
+  if c.suspended.isNone && c.rotationChain.any (revoked.contains ·) then
+    { c with suspended := some s!"{c.name}'s key was pinned by rotation from a key that was revoked as compromised, so the rotation may not be {c.name}'s; check {c.name}'s fingerprint out of band and pin the key again" }
+  else c
+
 /-- Record the revocation `sig` wherever it revokes a key a contact has or had. A revocation for
     compromise also suspends the contacts pinned by rotation from that key (D23). The new contacts,
-    and what changed, for the user. -/
+    and what changed, for the user. Each contact changes on its own (`revokeContact`, then
+    `suspendForChain`), so a revocation only ever stops keys being used (Stage 56,
+    `revokeContact_shrinks`). -/
 def applyRevocation (cs : List Contact) (sig : Signature) :
     Except String (List Contact × List String) := do
-  let revokes (k : KeyBlock) : Bool := (verifyRevocation k.primary sig).toBool
-  let already (k : KeyBlock) : Bool := k.revocations.any (·.serialize == sig.serialize)
-  let mut out : Array Contact := #[]
-  let mut said : Array String := #[]
-  let mut revoked : Array (List UInt8) := #[]
-  for c in cs do
-    let mut c := c
-    if revokes c.key then
-      revoked := revoked.push c.fingerprint
-      unless already c.key do
-        c := { c with key := c.key.addRevocation sig }
-        said := said.push s!"{c.name}'s key is {revocationLine sig}: nothing from it is accepted, and nothing is sent to it"
-    let mut former : Array FormerKey := #[]
-    for f in c.former do
-      if revokes f.key then
-        revoked := revoked.push f.fingerprint
-        if already f.key then former := former.push f
-        else
-          former := former.push { f with key := f.key.addRevocation sig }
-          said := said.push s!"a former key of {c.name} is {revocationLine sig}"
-      else former := former.push f
-    out := out.push { c with former := former.toList }
+  let revokes := revokesKey sig
+  let already := hasRevocation sig
+  let revoked : List (List UInt8) := cs.flatMap fun c =>
+    (if revokes c.key then [c.fingerprint] else []) ++ (c.former.filter (revokes ·.key)).map (·.fingerprint)
+  let said : List String := cs.flatMap fun c =>
+    (if revokes c.key && !already c.key then
+      [s!"{c.name}'s key is {revocationLine sig}: nothing from it is accepted, and nothing is sent to it"]
+     else []) ++
+    c.former.filterMap fun f =>
+      if revokes f.key && !already f.key then some s!"a former key of {c.name} is {revocationLine sig}" else none
   if revoked.isEmpty then throw "the revocation does not revoke a key any of your contacts has or had"
+  let out := cs.map (revokeContact sig)
   -- D23: a key revoked for compromise vouches for nothing.
   if sig.revokedForCompromise then
-    out := out.map fun c =>
-      if c.suspended.isNone && c.rotationChain.any (revoked.contains ·) then
-        { c with suspended := some s!"{c.name}'s key was pinned by rotation from a key that was revoked as compromised, so the rotation may not be {c.name}'s; check {c.name}'s fingerprint out of band and pin the key again" }
-      else c
-    for c in out do
-      if let some why := c.suspended then
-        if !cs.any (fun c' => c'.name == c.name && c'.suspended.isSome) then said := said.push why
-  return (out.toList, said.toList)
+    let out := out.map (suspendForChain revoked)
+    let suspended := out.filterMap fun c =>
+      c.suspended.bind fun why => if !cs.any (fun c' => c'.name == c.name && c'.suspended.isSome) then some why else none
+    return (out, said ++ suspended)
+  return (out, said)
+/-! ## Adding and removing -/
+
+/-- `contact add` and `contact fetch`, once the fingerprint is confirmed: `c` is added, unless its
+    name or its key is already a contact's. -/
+def addContact (cs : List Contact) (c : Contact) : Except String (List Contact) := do
+  if cs.any (·.name == c.name) then throw s!"there is already a contact named '{c.name}'"
+  if let some other := cs.find? (·.fingerprint == c.fingerprint) then
+    throw s!"this key is already pinned as contact '{other.name}'"
+  return cs ++ [c]
+
+/-- `contact remove`. -/
+def removeContact (cs : List Contact) (name : String) : Except String (List Contact) := do
+  unless cs.any (·.name == name) do throw s!"no contact named '{name}'"
+  return cs.filter (·.name != name)
 
 /-! ## Rotations -/
 

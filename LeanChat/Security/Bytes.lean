@@ -34,7 +34,7 @@ variable {w : World}
 /-- **The bytes of an honest send** (Stage 54, D38): under `keyBinding`, the `wire` event after
     the `sent` event at position `j` is one PKESK for the recipient's genuine encryption subkey,
     then the SEIPD encryption of the signed envelope under the session key that PKESK wraps. -/
-theorem sent_bytes_sealed (kb : Environment.keyBinding w) {evs : List CEvent} (h : Exec w evs)
+theorem sent_bytes_sealed {evs : List CEvent} (kb : Environment.keyBinding w evs) (h : Exec w evs)
     {j : Nat} {A B : Fpr} {id : List UInt8} {q time : Nat} {body : List UInt8}
     (hj : evs.reverse[j]? = some (.sent A B id q time body)) :
     ∃ (x : List UInt8) (skA skB : SecretKeyBlock) (rnd : EncryptionRandomness) (p : List UInt8)
@@ -52,7 +52,7 @@ theorem sent_bytes_sealed (kb : Environment.keyBinding w) {evs : List CEvent} (h
     (encryptParts_some hep).1, rfl⟩
 
 /-- `sent_bytes_sealed` for a `sent` event anywhere in the run. -/
-theorem sent_bytes_sealed_of_mem (kb : Environment.keyBinding w) {evs : List CEvent} (h : Exec w evs)
+theorem sent_bytes_sealed_of_mem {evs : List CEvent} (kb : Environment.keyBinding w evs) (h : Exec w evs)
     {A B : Fpr} {id : List UInt8} {q time : Nat} {body : List UInt8}
     (hs : CEvent.sent A B id q time body ∈ evs) :
     ∃ (j : Nat) (x : List UInt8) (skB : SecretKeyBlock) (rnd : EncryptionRandomness)

@@ -330,7 +330,7 @@ structure KeyBlock where
   userIds : List (List UInt8 × List Packet)
   /-- Each subkey with the signatures that follow it. -/
   subkeys : List (PublicKey × List Packet) := []
-  deriving Inhabited
+  deriving Inhabited, DecidableEq
 
 /-- A component packet followed by its signatures. -/
 abbrev Segment := Packet × List Packet

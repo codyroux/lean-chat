@@ -88,7 +88,7 @@ theorem assumptions_satisfiable (hP : Trust.Contracts.Primitives) {skA skB skA' 
     {id body x : List UInt8} {time t : Nat} {rnd : EncryptionRandomness} {m : SignedMessage}
     (hx : compose skA skB.pub id 0 time rnd body = .ok x) (hm : skA.rotateTo skA'.pub t = .ok m) :
     ∃ (w : World) (evs : List CEvent), Exec w evs ∧ Assumptions w evs ∧
-      Environment.keyBinding w ∧ Environment.localSecrecy w ∧ Environment.wellFormedKeys w ∧
+      Environment.keyBinding w evs ∧ Environment.localSecrecy w ∧ Environment.wellFormedKeys w ∧
       Environment.signatureDomain evs ∧ Environment.rngFresh evs ∧ DolevYao.NoForgery w evs ∧
       w.honest (fingerprint skA.pub) ∧ w.honest (fingerprint skB.pub) ∧
       CEvent.sent (fingerprint skA.pub) (fingerprint skB.pub) id 0 time body ∈ evs ∧
@@ -103,7 +103,7 @@ theorem assumptions_satisfiable (hP : Trust.Contracts.Primitives) {skA skB skA' 
     simp [w, witnessWorld, hA'A, hA'B]
   have hA : w.honest (fingerprint skA.pub) := Or.inl rfl
   have hB : w.honest (fingerprint skB.pub) := Or.inr (Or.inl rfl)
-  have kb : Environment.keyBinding w := by
+  have kbc : ∀ b f k, (f, k) ∈ w.contacts b → ∃ sk, w.secretKey f = some sk ∧ sk.pub = k := by
     intro b f k hmem
     simp only [w, witnessWorld] at hmem
     split at hmem
@@ -115,6 +115,9 @@ theorem assumptions_satisfiable (hP : Trust.Contracts.Primitives) {skA skB skA' 
         obtain ⟨rfl, rfl⟩ := hmem
         exact ⟨skA, hskA, rfl⟩
       · simp at hmem
+  -- The run pins nothing during it, so `keyBinding` is about the initial pins.
+  have kb : ∀ l : List CEvent, (∀ b f k, CEvent.pinned b f k ∉ l) → Environment.keyBinding w l :=
+    fun l hl b f k hp => hp.elim (kbc b f k) (fun hm => absurd hm (hl b f k))
   have ls : Environment.localSecrecy w := fun _ _ h => h
   have hk : Environment.wellFormedKeys w := by
     intro f sk _ hsk
@@ -141,7 +144,7 @@ theorem assumptions_satisfiable (hP : Trust.Contracts.Primitives) {skA skB skA' 
   have h3 := Exec.rotate h2 hA hskA hskA' hA'A (by simp [w, witnessWorld, hA'B, hAB]) hm
     (fun A'' h => by simp at h)
   -- Bob adopts it.
-  have h4 := Exec.adopt h3 hB (by simp [w, witnessWorld, pinsOf, CEvent.pinStep, hBA, Contacts.lookup]) hskA' hA'A
+  have h4 := Exec.adopt h3 hB (by simp [w, witnessWorld, pinsOf, CEvent.pinStep, hBA, hA'B, Contacts.lookup]) hskA' hA'A
     (verifyRotation_rotateTo hP haA hm)
   refine ⟨w, _, h4, ?_⟩
   have nf : DolevYao.NoForgery w (.adopted (fingerprint skB.pub) (fingerprint skA.pub) (fingerprint skA'.pub) ::
@@ -152,7 +155,7 @@ theorem assumptions_satisfiable (hP : Trust.Contracts.Primitives) {skA skB skA' 
     intro skB' X hsk' hX
     rw [hskB] at hsk'
     cases hsk'
-    exact readDerivable_replay hP hk kb h1 hB hskB (j := 0) rfl rfl hX
+    exact readDerivable_replay hP hk (kb _ (by simp)) h1 hB hskB (j := 0) rfl rfl hX
   have sd : Environment.signatureDomain (.adopted (fingerprint skB.pub) (fingerprint skA.pub) (fingerprint skA'.pub) ::
       .wire m.serialize :: .rotated (fingerprint skA.pub) (fingerprint skA'.pub) ::
       .delivered (fingerprint skB.pub) (fingerprint skA.pub) id 0 time body time ::
@@ -164,7 +167,11 @@ theorem assumptions_satisfiable (hP : Trust.Contracts.Primitives) {skA skB skA' 
       .wire x :: .sent (fingerprint skA.pub) (fingerprint skB.pub) id 0 time body :: []) := by
     show List.Nodup [(fingerprint skA.pub, id)]
     simp
-  exact ⟨⟨nf, kb, ls, sd, rf⟩, kb, ls, hk, sd, rf, nf, hA, hB, by simp, by simp, by simp, by simp⟩
+  have kbE := kb (.adopted (fingerprint skB.pub) (fingerprint skA.pub) (fingerprint skA'.pub) ::
+      .wire m.serialize :: .rotated (fingerprint skA.pub) (fingerprint skA'.pub) ::
+      .delivered (fingerprint skB.pub) (fingerprint skA.pub) id 0 time body time ::
+      .wire x :: .sent (fingerprint skA.pub) (fingerprint skB.pub) id 0 time body :: []) (by simp)
+  exact ⟨⟨nf, kbE, ls, sd, rf⟩, kbE, ls, hk, sd, rf, nf, hA, hB, by simp, by simp, by simp, by simp⟩
 
 /-- **The client-state assumptions hold for a new profile**: an empty state's counters are those of
     the empty run. (`accept_exec`, `skip_exec` and `send_exec` show each client step keeps them.) -/

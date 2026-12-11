@@ -80,6 +80,7 @@ import LeanChat.Security
 import LeanChat.Security.ReadCases
 import LeanChat.Security.Witness
 import LeanChat.Security.Bytes
+import LeanChat.Security.Contacts
 
 /-!
 # LeanChat
@@ -206,5 +207,9 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
   (`noForgery_excludes_forgery`) (Stage 53); `LeanChat.Security.Bytes` — what is proved about the
   bytes: an honest send's bytes are sealed to the recipient's genuine encryption subkey
   (`sent_bytes_sealed`), and the limit, that the symbolic secrecy ignores what is on the network
-  (`secrecy_ignores_wire`; byte-level secrecy is IND-CCA, not stated in Lean) (Stage 54).
+  (`secrecy_ignores_wire`; byte-level secrecy is IND-CCA, not stated in Lean) (Stage 54);
+  `LeanChat.Security.Contacts` — contacts in the run: every contact operation is `pin`, `adopt` or
+  `unpin` steps of `Exec` for each key of the profile, and keeps `contactsIntegrity`
+  (`addContact_exec`, `removeContact_exec`, `shrink_exec_keys`, `applyRotation_exec`; a user's own
+  rotation, `rotate_contacts`), with its witness `contactsIntegrity_initial` (Stage 56).
 -/

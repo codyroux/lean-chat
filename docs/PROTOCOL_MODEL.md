@@ -583,9 +583,13 @@ inductive CEvent where
   | rotated (a a' : Fpr)                       -- Stage 44: a's key named its successor a'
   | adopted (b a a' : Fpr)                     -- b's client moved its pin of a to a'
   | unpinned (b a : Fpr)                       -- b's client stopped using its pin of a
+  | pinned (b f : Fpr) (k : KeyBlock)          -- Stage 56: b's client pinned k under f, out of band
 
--- What b has pinned after evs: its out-of-band pins, changed by adoptions and unpins (Stage 44).
+-- What b has pinned after evs: its out-of-band pins, changed by adoptions, unpins and pins (Stage 44);
+-- after rotated A A', the new key A' has A's pins (Stage 56, D44), so it is computed for all keys.
 def pinsOf (w : World) : List CEvent → Fpr → Contacts
+-- Where b's pin of f came from: the keys it was adopted from, back to its out-of-band pin (Stage 56).
+def pinChain : List CEvent → Fpr → Fpr → List Fpr
 
 def nextOf : List CEvent → Fpr → Fpr → Nat               -- as nextIn: deliveries count, skips set
 def sentSeq (evs : List CEvent) (a b : Fpr) : List Item  -- Item = id × seq × time × body
@@ -616,15 +620,19 @@ inductive Exec (w : World) : List CEvent → Prop
       w.secretKey A' = some skA' → A' ≠ A → verifyRotation kA skA'.pub m = .ok r →
       Exec w (.adopted B A A' :: evs)
   | unpin : Exec w evs → w.honest B → Exec w (.unpinned B A :: evs)
+  | pin : Exec w evs → w.honest B → Exec w (.pinned B f k :: evs)   -- any key (Stage 56, D43)
 ```
 
 `Exec` states no assumption.
 
 **Pins are part of the run** (Stage 44). `send` and `recv` use `pinsOf w evs`, which starts from the
-out-of-band pins and changes as `adopt` moves a pin to a successor and `unpin` drops one (a revocation
-recorded, a suspension under D23, a contact removed). Every key is a key of the deployment (the
-attacker's are those of leaked users), so a successor is `skA'.pub` for some user `A'`, and every pin
-is the key of its fingerprint (`Exec.pins_genuine`). `Concrete.compose` and `Concrete.receive` are `Core.compose` and
+out-of-band pins and changes as `adopt` moves a pin to a successor, `unpin` drops one (a revocation
+recorded, a suspension under D23, a contact removed), and `pin` adds one during the run (a contact
+added, or a key pinned again after a suspension; Stage 56). A `pin` may be of any key: the user may
+have been fooled, and `keyBinding` is the assumption that they were not. A user's own rotation gives
+the new key the old key's pins. Every key is a key of the deployment (the
+attacker's are those of leaked users), so a successor is `skA'.pub` for some user `A'`, and, under
+`keyBinding`, every pin is the key of its fingerprint (`Exec.pins_genuine`). `Concrete.compose` and `Concrete.receive` are `Core.compose` and
 `Core.receive` at the OpenPGP scheme (`receive` with the window `window now`), the code the
 executables run. The `net` rule lets the attacker put any bytes on the wire. Receiving is not
 restricted to bytes seen on the wire: `recv` takes any `x`.
@@ -1184,8 +1192,12 @@ Each assumption is a `Prop` definition taken as an explicit hypothesis, never an
 `trust-report` lists them all and fails if an `axiom` appears anywhere.
 
 ```lean
-def Environment.keyBinding (w : World) : Prop :=
-  ∀ b f k, (f, k) ∈ w.contacts b → ∃ sk, w.secretKey f = some sk ∧ sk.pub = k
+def Environment.keyBinding (w : World) (evs : List CEvent) : Prop :=   -- Stage 56: of the run
+  ∀ b f k, PinnedOutOfBand w evs b f k → ∃ sk, w.secretKey f = some sk ∧ sk.pub = k
+  -- PinnedOutOfBand: (f, k) ∈ w.contacts b ∨ CEvent.pinned b f k ∈ evs
+def Environment.contactsIntegrity (w : World) (evs : List CEvent) (b : Fpr)
+    (cs : List Client.Contact) : Prop :=   -- Stage 56, D46
+  Client.ContactsWF cs ∧ ∀ f, (Client.pinned cs).lookup f = (pinsOf w evs b).lookup f
 def Environment.localSecrecy (w : World) : Prop := ∀ f, w.honest f → ¬ w.leaked f
 def Environment.rngFresh (evs : List CEvent) : Prop := (evs.filterMap CEvent.sentId).Nodup
 def Environment.signatureDomain (evs : List CEvent) : Prop :=
@@ -1214,7 +1226,7 @@ def DolevYao.NoForgery (w : World) : List CEvent → Prop
 
 structure Assumptions (w : World) (evs : List CEvent) : Prop where
   noForgery : DolevYao.NoForgery w evs
-  keyBinding : Environment.keyBinding w
+  keyBinding : Environment.keyBinding w evs
   localSecrecy : Environment.localSecrecy w
   signatureDomain : Environment.signatureDomain evs
   rngFresh : Environment.rngFresh evs
@@ -1242,7 +1254,7 @@ theorem assumptions_satisfiable (hP : Trust.Contracts.Primitives)
     (hAB : fingerprint skA.pub ≠ fingerprint skB.pub) (hA'A : …) (hA'B : …)
     (hx : compose skA skB.pub id 0 time rnd body = .ok x) (hm : skA.rotateTo skA'.pub t = .ok m) :
     ∃ (w : World) (evs : List CEvent), Exec w evs ∧ Assumptions w evs ∧
-      Environment.keyBinding w ∧ Environment.localSecrecy w ∧ Environment.wellFormedKeys w ∧
+      Environment.keyBinding w evs ∧ Environment.localSecrecy w ∧ Environment.wellFormedKeys w ∧
       Environment.signatureDomain evs ∧ Environment.rngFresh evs ∧ DolevYao.NoForgery w evs ∧
       w.honest (fingerprint skA.pub) ∧ w.honest (fingerprint skB.pub) ∧
       CEvent.sent (fingerprint skA.pub) (fingerprint skB.pub) id 0 time body ∈ evs ∧
@@ -1266,13 +1278,14 @@ Clocks are not an assumption of any theorem.
 
 ```lean
 -- no assumption
-theorem Exec.pins_genuine (kb : Environment.keyBinding w) (h : Exec w evs)
+theorem Exec.pins_genuine (kb : Environment.keyBinding w evs) (h : Exec w evs)
     (hm : (f, k) ∈ pinsOf w evs b) : ∃ sk, w.secretKey f = some sk ∧ sk.pub = k
 theorem Exec.delivered_pinned (h : Exec w evs)
     (hs : CEvent.delivered B A n q time t now :: l <:+ evs) : ((pinsOf w l B).lookup A).isSome
 theorem no_delivery_after_unpin (h : Exec w (later ++ ev :: evs))
     (hev : ev = CEvent.unpinned B A ∨ ∃ A', ev = CEvent.adopted B A A' ∧ A' ≠ A)
-    (hre : ∀ A₀, CEvent.adopted B A₀ A ∉ later) : CEvent.delivered B A n q time t now ∉ later
+    (hre : ∀ A₀, CEvent.adopted B A₀ A ∉ later) (hpin : ∀ k, CEvent.pinned B A k ∉ later)
+    (hrot : ∀ A₀, CEvent.rotated A₀ B ∉ later) : CEvent.delivered B A n q time t now ∉ later
 theorem Exec.rotated_owner (h : Exec w evs) (hr : CEvent.rotated A A' ∈ evs) :
     w.owner A' = w.owner A
 theorem Exec.rotated_unique (h : Exec w evs) (h1 : CEvent.rotated A A₁ ∈ evs)
@@ -1284,13 +1297,16 @@ theorem rotation_authentic (asm : Assumptions w evs) (h : Exec w evs)
 theorem two_successors_leaked (asm : Assumptions w evs) (h : Exec w evs)
     (h1 : CEvent.adopted B₁ A A₁ ∈ evs) (h2 : CEvent.adopted B₂ A A₂ ∈ evs) (hne : A₁ ≠ A₂) :
     w.leaked A   -- Stage 51
-theorem pins_owned (asm : Assumptions w evs) (h : Exec w evs)
-    (hnl : ∀ A A', CEvent.adopted b A A' ∈ evs → ¬ w.leaked A) (hl : l <:+ evs) :
-    PinsOwned w l b   -- every pin's key has the owner of an out-of-band pin
+-- Stage 56: the condition is about the pin's own chain, so a key pinned again out of band (after
+-- a suspension, D23) has the guarantee again
+theorem pins_owned (asm : Assumptions w evs) (h : Exec w evs) (hl : l <:+ evs)
+    (hm : (f, k) ∈ pinsOf w l b) (hnl : ∀ a ∈ pinChain l b f, ¬ w.leaked a) :
+    PinOwned w l b f   -- ∃ b₀ f₀ k₀, w.owner b₀ = w.owner b ∧ PinnedOutOfBand w l b₀ f₀ k₀ ∧ w.owner f = w.owner f₀
 theorem authenticity_person (asm : Assumptions w evs) (h : Exec w evs)
-    (hd : CEvent.delivered B A n q time t now ∈ evs) (hA : w.honest A)
-    (hnl : ∀ a a', CEvent.adopted B a a' ∈ evs → ¬ w.leaked a) :
-    CEvent.sent A B n q time t ∈ evs ∧ ∃ f₀ k₀, (f₀, k₀) ∈ w.contacts B ∧ w.owner A = w.owner f₀
+    (hd : CEvent.delivered B A n q time t now :: l <:+ evs) (hA : w.honest A)
+    (hnl : ∀ a ∈ pinChain l B A, ¬ w.leaked a) :
+    CEvent.sent A B n q time t ∈ evs ∧
+      ∃ b₀ f₀ k₀, w.owner b₀ = w.owner B ∧ PinnedOutOfBand w l b₀ f₀ k₀ ∧ w.owner A = w.owner f₀
 ```
 
 ### 7.13 The concrete theorems (`LeanChat.Security`, Stages 30–36)
@@ -1312,7 +1328,7 @@ theorem confidentiality (asm : Assumptions w evs) (h : Exec w evs) :
           Model.Msg.text t' ∉ Model.analz (Model.spies (badAgents w) (abstract evs)) ∧
           ∀ C a'' m r time' now, Model.Event.delivered C a'' m r time' t' now ∈ abstract evs → C = b
 -- what is proved on bytes (Security.Bytes, Stage 54), with keyBinding only
-theorem sent_bytes_sealed (kb : Environment.keyBinding w) (h : Exec w evs)
+theorem sent_bytes_sealed (kb : Environment.keyBinding w evs) (h : Exec w evs)
     (hj : evs.reverse[j]? = some (.sent A B id q time body)) :
     ∃ x skA skB rnd p sm sub pk ct,
       evs.reverse[j + 1]? = some (.wire x) ∧ w.secretKey A = some skA ∧ w.secretKey B = some skB ∧
@@ -1351,7 +1367,7 @@ theorem Exec.delivered_or_skipped (h : Exec w evs) (hi : i < nextOf evs B A) :
 
 -- the client is the steps of Exec
 theorem accept_exec (h : Exec w evs) (hB : w.honest B) (hsk : w.secretKey B = some skB)
-    (hc : Client.pinned contacts = w.contacts B) (hint : Environment.localStateIntegrity evs B st)
+    (hc : Environment.contactsIntegrity w evs B contacts) (hint : Environment.localStateIntegrity evs B st)
     (hacc : (Client.accept skB contacts now st x).2 = .delivered d) :
     -- recvEvents B now x d = [deliveredEvent B now d, .wire x]: the bytes, then the delivery
     Exec w (recvEvents B now x d ++ evs) ∧
@@ -1361,20 +1377,36 @@ theorem skip_exec (h : Exec w evs) (hB : w.honest B) (hint : Environment.localSt
     Exec w (.skipped B f j :: evs) ∧ Environment.localStateIntegrity (.skipped B f j :: evs) B st'
 -- with all of a profile's keys (Stage 47): the step inbox, open and chat run for each message
 theorem receiveOne_exec (h : Exec w evs) (hBk : B ∈ keys) (hB : w.honest B)
-    (hsk : w.secretKey B = some skB) (hc : Client.pinned contacts = pinsOf w evs B)
+    (hsk : w.secretKey B = some skB) (hc : Environment.contactsIntegrity w evs B contacts)
     (hint : ∀ B' ∈ keys, Environment.localStateIntegrity evs B' st) :
     Exec w (releasedEvents B now (Client.receiveOne skB contacts now st x).2.2 ++
         ((Client.receiveOne skB contacts now st x).2.1.shown.reverse.flatMap (recvEvents B now x)) ++ evs) ∧
       ∀ B' ∈ keys, Environment.localStateIntegrity (…the same events… ++ evs) B'
         (Client.receiveOne skB contacts now st x).1
 theorem send_exec (h : Exec w evs) (hA : w.honest A) (hsk : w.secretKey A = some skA)
-    (hc : (w.contacts A).lookup c.fingerprint = some c.key)
+    (hci : Environment.contactsIntegrity w evs A contacts)
+    (hcl : (Client.pinned contacts).lookup c.fingerprint = some c.key)
     (hint : Environment.sendStateIntegrity evs A st)
     (hp : st.prepareSend skA c id time rnd body = .ok (st', o, x)) :
     Exec w (.wire x :: .sent A c.fingerprint id o.seq time body :: evs) ∧
       Environment.sendStateIntegrity (.wire x :: .sent A c.fingerprint id o.seq time body :: evs) A st'
 theorem archive_integrity (hint : Environment.localStateIntegrity evs B st) (n : Nat) :
     Environment.localStateIntegrity evs B (st.archive n).1
+
+-- the contact operations are steps of Exec, for every key of a profile (Security.Contacts, Stage 56)
+theorem addContact_exec (hnd : keys.Nodup) (hh : ∀ B ∈ keys, w.honest B) (h : Exec w l)
+    (hi : ∀ B ∈ keys, Environment.contactsIntegrity w l B cs) (ha : Client.addContact cs c = .ok cs') :
+    Exec w (forKeys (fun B => addEvents B c) keys ++ l) ∧                 -- pin steps
+      ∀ B ∈ keys, Environment.contactsIntegrity w (forKeys (fun B => addEvents B c) keys ++ l) B cs'
+theorem removeContact_exec …   -- unpin steps, for the removed contact's fingerprint
+theorem shrink_exec_keys … (hs : ShrinksAll cs cs') …   -- unpin steps: applyRevocation_shrinks,
+                                                          -- applyKeyBlock_shrinks, applyRotation_conflict_shrinks
+theorem applyRotation_exec … (ha : Client.applyRotation cs notice text newKey now = .ok (.applied cs' m))
+    (hw : ∃ sk, w.secretKey r.newFpr = some sk ∧ sk.pub = newKey) : …   -- adopt steps
+theorem rotate_contacts (x : List UInt8) (hi : Environment.contactsIntegrity w l B cs) :
+    Environment.contactsIntegrity w (.wire x :: .rotated B B' :: l) B' cs   -- the user's own rotation
+theorem contactsIntegrity_initial (B : Fpr) (h : w.contacts B = []) :
+    Environment.contactsIntegrity w [] B []   -- the witness
 ```
 
 Notes on the statements:
@@ -1427,14 +1459,14 @@ theorem readDerivable_leaked (ls : Environment.localSecrecy w) (hx : Exec w evs)
     (hX : readWire (readingAt w evs) skB x = .ok X) (hl : w.leaked e.fromFpr) :
     X ∈ Model.synth (Model.analz (Model.spies (badAgents w) (gens evs.length ++ abstract evs)))
 theorem readDerivable_replay (hp : Trust.Contracts.Primitives) (hk : Environment.wellFormedKeys w)
-    (kb : Environment.keyBinding w) (hx : Exec w evs) (hB : w.honest B)
+    (kb : Environment.keyBinding w evs) (hx : Exec w evs) (hB : w.honest B)
     (hsk : w.secretKey B = some skB)
     (hj : evs.reverse[j]? = some (.sent A B id q time body))
     (hw : evs.reverse[j + 1]? = some (.wire x))
     (hX : readWire (readingAt w evs) skB x = .ok X) :
     X ∈ Model.synth (Model.analz (Model.spies (badAgents w) (gens evs.length ++ abstract evs)))
 theorem noForgery_of_rest (hp : Trust.Contracts.Primitives) (hk : Environment.wellFormedKeys w)
-    (kb : Environment.keyBinding w) (ls : Environment.localSecrecy w) (h : Exec w evs)
+    (ls : Environment.localSecrecy w) (kb : Environment.keyBinding w evs) (h : Exec w evs)
     (hr : NoForgeryRest w evs) : DolevYao.NoForgery w evs
 ```
 

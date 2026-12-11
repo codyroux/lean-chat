@@ -176,11 +176,20 @@ In a run:
 
 This model contains no assumption.
 
-**The client is those steps**, for a client whose contacts are the run's pins. Until Stage 56,
-that is an unregistered hypothesis of each theorem below, and as stated (an equality of lists) it
-fails once a contact rotates while another is pinned. The model also cannot pin a key during a run,
-so a contact pinned again after a suspension (D23) matches no run (red-team round 2, S4; Stage 56,
-PLAN.md §10.6, restates it by lookup, registers it, and proves the contact operations keep it).
+**The client is those steps.** Each theorem below also takes `contactsIntegrity`: the profile's
+contacts are the run's pins of the key in use, by lookup. Until Stage 56 this was an unregistered
+hypothesis, stated as an equality of lists, which failed once a contact rotated while another was
+pinned (red-team round 2, S4). It is now registered, holds for a new profile
+(`contactsIntegrity_initial`), and every contact operation keeps it, as the steps of `Exec` it is
+(`Security.Contacts`, Stage 56):
+- `contact add` and `contact fetch` are a `pin` step: an out-of-band pin, which `keyBinding` covers;
+- `contact remove` is `unpin` steps;
+- a rotation applied is an `adopt` step, with the premises `applyRotation` checks;
+- a revocation recorded and the suspensions (D23, D31) only stop keys being used: `unpin` steps;
+- the user's own rotation gives the new key the old key's pins (D44).
+
+Each is taken for every key of the profile. What remains assumed is the disk: `contacts.json` changes
+only through lean-chat.
 - `Security.accept_exec`: `Client.accept` is the receiving step. It is the function that
   `lean-chat open`, `inbox` and `chat` run, also on held messages. It needs the client's saved inbox
   to record what it delivered (`localStateIntegrity`).
@@ -243,9 +252,12 @@ building the symbolic run from the real one:
 - **Rotation is authentic, and pins stay with their people** (Stages 43–45, under `Assumptions`).
   - `Security.rotation_authentic`: if Bob's client moved Alice's contact to a new key because of a
     rotation notice, and the key it moved from is not compromised, Alice's key made that notice.
-  - `Security.pins_owned`: as long as no key Bob's client adopted a rotation from is compromised,
-    every key Bob has pinned, at any point, belongs to someone he pinned out of band. Honest users
-    rotate only to keys they own (`Exec.rotated_owner`).
+  - `Security.pins_owned`: a key Bob has pinned, at any point, belongs to someone he pinned out of
+    band, as long as no key on that pin's chain (`pinChain`: the keys it was adopted from, back to
+    its out-of-band pin) is compromised. Honest users rotate only to keys they own
+    (`Exec.rotated_owner`). Since Stage 56 the condition is about that pin's chain, not every
+    adoption in the run, so a key Bob pins again out of band, after a suspension (D23), has the
+    guarantee again (red-team round 2, S4).
   - `Security.authenticity_person`: a message Bob's client delivers as from Alice was sent by that
     key, and that key belongs to someone Bob pinned out of band. Bob checks a fingerprint once, and
     the guarantee follows his contact's rotations.
@@ -310,12 +322,13 @@ register, with justifications, is [ASSUMPTIONS.md](ASSUMPTIONS.md). In short:
 
 | Assumption | In words |
 |---|---|
-| `keyBinding` | The key you pinned for a contact out of band is really theirs. You checked the fingerprint with them. Keys pinned later by rotation need no such check (Stage 45). |
+| `keyBinding` | The key you pinned for a contact out of band is really theirs, whether pinned before the run or during it (Stage 56). You checked the fingerprint with them. Keys pinned later by rotation need no such check (Stage 45). |
 | `localSecrecy` | Honest users' secret-key files are not read by the attacker. |
 | `rngFresh` | Message ids from the OS random generator do not repeat. |
 | `signatureDomain` | Honest keys never make chat- or rotation-tagged signatures outside lean-chat. lean-chat itself makes them only when it composes a message or rotates a key: its developer tools sign without a tag unless asked, and never tag an envelope or a notice (Stage 48, checked by `trust-report`). What is left is signing lean-chat data by hand with gpg and the lean-chat notation. |
 | `localStateIntegrity` | A client's inbox is never rolled back, and a key receives in one profile only. |
 | `sendStateIntegrity` | A client's sent counters are never rolled back, and a key sends from one profile only. |
+| `contactsIntegrity` | A client's contacts are changed only by lean-chat, never rolled back (Stage 56). lean-chat's own changes are proved to keep them the run's pins. |
 | `wellFormedKeys` | Honest keys are as `lean-chat keygen` makes them (one encryption subkey). Used only to prove the replay case of `NoForgery`. |
 | `NoForgery` | In the run at hand, nothing was forged: each message an honest client accepted could have been built by the symbolic attacker, and so could each rotation notice it adopted. The cryptography (Ed25519, X25519/ECDH with AES key wrap, OpenPGP's SEIPD with MDC, fresh randomness) makes this hold with overwhelming probability for an efficient attacker. Until Stage 52 it was stated of every run, which is false (red-team round 2, S1). |
 | `Contracts.*` | The C primitives compute the right functions. These are used by the correctness proofs of the codecs and of encryption, not by the security theorems above. |
@@ -431,13 +444,18 @@ The red-team findings (F1–F7), and what remains of each, are in [RED_TEAM.md](
   shows the fingerprint last and asks for its last group, so it must be read; `yes` pins nothing.
 - **What the user sees is proved line by line** (red-team F1, Stage 46: `Out.Event.provenance`).
   A line longer than the terminal is wrapped by the terminal, and the wrapped part can start with
-  anything, so a long quoted text could be padded to look like a new line. The output of the developer tools (`lean-chat dev`), which dump packets as
-  they are, is not covered.
+  anything. So a long quoted text (a server's error, a user ID, a revocation's reason) could be
+  padded to look like a new line, and so could a long line of a contact's message: a contact can
+  make what looks like another contact's message heading appear (red-team round 2, S5a). The client
+  does not wrap lines itself (D48). The output of the developer tools (`lean-chat dev`), which
+  dump packets as they are, is not covered. Until Stage 57, the Unicode line and paragraph
+  separators and the invisible format characters (U+200B, U+FEFF, …) are printed as they are (S5b).
 - **A rotation is only as good as the key that made it.** If a contact's key was already
   compromised when the client adopted a rotation from it, the attacker could have named its own
-  key; the theorems then say nothing about that contact (`pins_owned` assumes the keys rotated from
-  were not leaked). A revocation for compromise of such a key makes the client stop using the keys
-  rotated from it (D23), and asks for a new fingerprint check. Since Stage 51 (red-team F5) the
+  key; the theorems then say nothing about that contact (`pins_owned` assumes the keys on the pin's
+  chain were not leaked). A revocation for compromise of such a key makes the client stop using the
+  keys rotated from it (D23), and asks for a new fingerprint check; once the user pins the key again
+  out of band, the guarantee holds again (Stage 56). Since Stage 51 (red-team F5) the
   window is smaller: a client that sees both the genuine notice and the attacker's suspends the
   contact (two successors mean a leaked key), and a former key is deleted 30 days after the
   rotation. What remains: a contact who never sees the genuine notice (the server withholds it, or

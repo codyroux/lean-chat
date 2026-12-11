@@ -42,7 +42,7 @@ open LeanChat.OpenPGP LeanChat.Protocol LeanChat.Protocol.Concrete LeanChat.Trus
     Stage 53.) -/
 def DolevYaoSound : Prop :=
   ∀ (w : World) (evs : List CEvent),
-    Environment.keyBinding w → Environment.localSecrecy w → Environment.signatureDomain evs →
+    Environment.keyBinding w evs → Environment.localSecrecy w → Environment.signatureDomain evs →
     DolevYao.NoForgery w evs → Exec w evs →
     ∃ (γ : Concretization) (sevs : List Model.Event),
       Model.Trace (γ.bad w) sevs ∧ evs.filterMap CEvent.obs = sevs.filterMap γ.obs
@@ -177,6 +177,9 @@ theorem trace_abstract (ls : Environment.localSecrecy w) {evs : List CEvent} (h 
     exact .adopt (ih (signatureDomain_tail sd) (noForgery_tail nf)) (not_badAgents ls hB) nf.1
   | unpin _ _ ih =>
     rw [abstract_unpinned]
+    exact ih (signatureDomain_tail sd) (noForgery_tail nf)
+  | pin _ _ ih =>
+    rw [abstract_pinned]
     exact ih (signatureDomain_tail sd) (noForgery_tail nf)
 
 /-- **The symbolic counterpart of a run** in which nothing was forged: its abstraction, concretized

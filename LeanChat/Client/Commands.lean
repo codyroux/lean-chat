@@ -240,10 +240,9 @@ def pinContact (p : Profile) (name : String) (key : KeyBlock) (serverName : Opti
   let fpr := fingerprint key
   p.withLock do
     let cs ← p.loadContacts
-    if cs.any (·.name == name) then throw (IO.userError s!"there is already a contact named '{name}'")
-    if let some c := cs.find? (·.fingerprint == fpr) then
-      throw (IO.userError s!"this key is already pinned as contact '{c.name}'")
-    p.saveContacts (cs ++ [{ name, fingerprint := fpr, key, serverName }])
+    match addContact cs { name, fingerprint := fpr, key, serverName } with
+    | .ok cs' => p.saveContacts cs'
+    | .error e => throw (IO.userError e)
   Out.say s!"added contact '{name}' ({showFingerprint fpr})"
 
 def contact (args : List String) : IO UInt32 :=
@@ -279,9 +278,9 @@ def contact (args : List String) : IO UInt32 :=
       return 0
     | ["remove", name] =>
       p.withLock do
-        let cs ← p.loadContacts
-        unless cs.any (·.name == name) do throw (IO.userError s!"no contact named '{name}'")
-        p.saveContacts (cs.filter (·.name != name))
+        match removeContact (← p.loadContacts) name with
+        | .ok cs' => p.saveContacts cs'
+        | .error e => throw (IO.userError e)
       Out.say s!"removed contact '{name}'"
       return 0
     | _ => usageError contactUsage

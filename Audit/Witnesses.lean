@@ -48,7 +48,7 @@ def splitStatement : Expr → Array Expr × Expr
 def leanChatWitnesses : WitnessRule where
   exempt := [`LeanChat.Trust.Contracts]
   witnesses := [`LeanChat.Security.assumptions_satisfiable, `LeanChat.Security.localStateIntegrity_initial,
-    `LeanChat.Security.sendStateIntegrity_initial]
+    `LeanChat.Security.sendStateIntegrity_initial, `LeanChat.Security.contactsIntegrity_initial]
 
 /-- The result of the witness rule: violations, and the assumptions each witness covers. -/
 structure WitnessResult where

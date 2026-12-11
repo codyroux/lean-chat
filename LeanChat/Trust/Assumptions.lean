@@ -9,8 +9,10 @@ hypothesis, never an axiom; `trust-report` lists them all. `Assumptions` bundles
 need.
 
 **About the deployment and its users** (`Environment`):
-* `keyBinding`: every pinned key is the genuine key of the user it is pinned for. Users compare the
-  lean-chat fingerprint out of band (D7); this relies on SHA-256 second-preimage resistance.
+* `keyBinding`: every key pinned out of band is the genuine key of the user it is pinned for:
+  initially, and (Stage 56, D43) by every `pin` step of the run. Users compare the lean-chat
+  fingerprint out of band (D7); this relies on SHA-256 second-preimage resistance. Keys adopted by
+  rotation are not under it: the rotation's signature vouches for them.
 * `localSecrecy`: honest users' secret keys are not leaked (OS file permissions).
 * `rngFresh`: the ids honest clients generate do not repeat (16 bytes from the OS CSPRNG).
 * `signatureDomain`: an honest user's key never makes a signature with a lean-chat tag (chat, or
@@ -21,6 +23,9 @@ need.
   (sender, receiving key), so one state holds it for all the keys of a profile at once.
 * `sendStateIntegrity`: an honest client's sent counters are the run's: `sent.json` is never rolled
   back, and a key sends from one profile only (Stage 34).
+* `contactsIntegrity` (Stage 56, D46): an honest client's contacts are the run's pins of its key,
+  by lookup (`contacts.json` changes only through lean-chat's own operations, which
+  `Security.Contacts` proves keep it).
 * `wellFormedKeys`: honest users' keys are as `lean-chat keygen` makes them (one decryption subkey).
   Only the proved cases of `NoForgery` and the witness use it (Stages 40, 53).
 
@@ -63,10 +68,25 @@ open LeanChat.Security
 
 namespace Environment
 
-/-- **keyBinding**: every key a user has pinned is the genuine key of the user whose fingerprint it
-    is pinned under. -/
-def keyBinding (w : World) : Prop :=
-  ∀ b f k, (f, k) ∈ w.contacts b → ∃ sk, w.secretKey f = some sk ∧ sk.pub = k
+/-- **keyBinding**: every key a user pinned out of band, initially or by a `pin` step of the run
+    (Stage 56, D43), is the genuine key of the user whose fingerprint it is pinned under. -/
+def keyBinding (w : World) (evs : List CEvent) : Prop :=
+  ∀ b f k, PinnedOutOfBand w evs b f k → ∃ sk, w.secretKey f = some sk ∧ sk.pub = k
+
+theorem keyBinding_tail {w : World} {ev : CEvent} {evs : List CEvent} (h : keyBinding w (ev :: evs)) :
+    keyBinding w evs := fun b f k hp =>
+  h b f k (hp.imp id (List.mem_cons_of_mem _))
+
+theorem keyBinding_suffix {w : World} {l evs : List CEvent} (h : keyBinding w evs) (hl : l <:+ evs) :
+    keyBinding w l := fun b f k hp =>
+  h b f k (hp.imp id fun hm => hl.subset hm)
+
+/-- **contactsIntegrity** (Stage 56, D46): the contacts `cs` of the profile holding key `b` are
+    the run's pins of `b`, by lookup (D42), and their names and fingerprints are unique
+    (`Client.ContactsWF`): `contacts.json` changes only through lean-chat's own operations, which
+    keep it (`Security.Contacts`), and is never rolled back. -/
+def contactsIntegrity (w : World) (evs : List CEvent) (b : Fpr) (cs : List Client.Contact) : Prop :=
+  Client.ContactsWF cs ∧ ∀ f, (Client.pinned cs).lookup f = (pinsOf w evs b).lookup f
 
 /-- **localSecrecy**: honest users' secret keys are not leaked. -/
 def localSecrecy (w : World) : Prop :=
@@ -138,7 +158,7 @@ end DolevYao
 /-- **The assumptions of the concrete security theorems**, for a deployment `w` and a run `evs`. -/
 structure Assumptions (w : World) (evs : List CEvent) : Prop where
   noForgery : DolevYao.NoForgery w evs
-  keyBinding : Environment.keyBinding w
+  keyBinding : Environment.keyBinding w evs
   localSecrecy : Environment.localSecrecy w
   signatureDomain : Environment.signatureDomain evs
   rngFresh : Environment.rngFresh evs

@@ -47,7 +47,7 @@ def suite : Suite := .mk "trust-boundary" do
     `LeanChat.Trust.Environment.keyBinding,
     `LeanChat.Trust.Environment.localSecrecy, `LeanChat.Trust.Environment.rngFresh,
     `LeanChat.Trust.Environment.signatureDomain, `LeanChat.Trust.Environment.localStateIntegrity,
-    `LeanChat.Trust.Assumptions]
+    `LeanChat.Trust.Environment.contactsIntegrity, `LeanChat.Trust.Assumptions]
   checkEq "LeanChat: the environment and Dolev–Yao assumptions are listed"
     (expected.filter fun n => !r.assumptions.any (·.decl == n)) []
   check "LeanChat: DolevYaoSound is proved (Stage 39), not an assumption"

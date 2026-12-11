@@ -12,8 +12,9 @@ comes down to unforgeability and IND-CCA. A fourth is done too: key rotation and
 gpg; it is proved that nothing is delivered from a key a client has given up, and that a key pinned
 by rotation belongs to the person first pinned, unless a key it was rotated from was compromised.
 A red-team audit of that version found seven problems outside what the proofs covered; their fixes
-are stages 46–52 (§10.5). Stage 46 is done: what the server or a contact sends can no longer pass,
-on the terminal, for a message (proved, and checked by `trust-report`). So is stage 47: after you
+are stages 46–52 (§10.5). Stage 46 is done: no line the client prints from what the server or a
+contact sends can pass for a message (proved, and checked by `trust-report`; a line wider than the
+terminal is still wrapped by it, and the wrapped part is not covered). So is stage 47: after you
 rotate, your contacts' messages to your old and new keys are numbered and checked apart, so none is
 lost or taken for a replay, and a held message that fails in its turn is reported (proved: the
 client with all its keys is a run of the model). And stage 48: only the protocol makes lean-chat
@@ -41,8 +42,10 @@ use your signatures to read and empty your mailbox on another server. Stage 55 f
 signature names its server, and a server accepts only its own (proved); your client deletes only
 messages it received; and plain HTTP is allowed only to a server on your own machine. It also found
 that "the client is a run of the model" assumed, without saying so, that the client's contacts are
-the model's pins, and that this stopped holding once a contact rotated. Stage 56 (planned) states
-it as a registered assumption and proves that every contact operation keeps it.
+the model's pins, and that this stopped holding once a contact rotated. Stage 56 fixes it: the
+model can pin a key during a run, the assumption is registered, and every contact operation is
+proved to keep it; and a key you pin again after checking its fingerprint has the per-person
+guarantee again.
 
 - **OpenPGP in Lean.** Keys, signatures, encryption and the strict lean-chat message format,
   interoperating with gpg in every direction. C is used only for the primitives (Monocypher, BearSSL),

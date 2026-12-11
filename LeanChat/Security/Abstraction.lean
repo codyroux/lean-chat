@@ -187,6 +187,7 @@ def stepEvents (evs : List CEvent) : CEvent → List Model.Event
   | .rotated a a' => [.says (agentOf a) .spy (Model.rotSig (agentOf a) (agentOf a'))]
   | .adopted b a a' => [.adopted (agentOf b) (agentOf a) (agentOf a')]
   | .unpinned _ _ => []
+  | .pinned _ _ _ => []
 
 /-- **The abstraction of a run**: its steps' symbolic events, newest first. -/
 def abstract : List CEvent → List Model.Event
@@ -226,6 +227,9 @@ theorem abstract_adopted (b a a' : Fpr) (evs : List CEvent) :
 
 @[simp] theorem abstract_unpinned (b a : Fpr) (evs : List CEvent) :
     abstract (.unpinned b a :: evs) = abstract evs := rfl
+
+@[simp] theorem abstract_pinned (b f : Fpr) (k : OpenPGP.KeyBlock) (evs : List CEvent) :
+    abstract (.pinned b f k :: evs) = abstract evs := rfl
 
 /-! ## Reading at a step -/
 
@@ -278,7 +282,7 @@ theorem used_abstract_below : ∀ (evs : List CEvent), ∀ y ∈ Model.used (abs
       intro n h; simp only [List.length_cons]; omega
     cases ev with
     | wire => exact mono y hy
-    | skipped | unpinned => exact mono y hy
+    | skipped | unpinned | pinned => exact mono y hy
     | adopted => exact mono y hy
     | rotated a a' =>
       rcases hy with hy | hy
@@ -398,6 +402,7 @@ theorem obs_abstract_of {γ : Concretization} (hγ : ∀ f, γ.agent (agentOf f)
     | outside => simp [stepEvents, List.filterMap_cons, CEvent.obs, Concretization.obs, oracleSig]
     | skipped => simp [stepEvents, CEvent.obs, Concretization.obs, hγ]
     | unpinned => simp [stepEvents, CEvent.obs]
+    | pinned => simp [stepEvents, CEvent.obs]
     | adopted => simp [stepEvents, CEvent.obs, Concretization.obs, hγ]
     | rotated => simp [stepEvents, CEvent.obs, Concretization.obs, Model.rotSig, hγ]
     | sent a b id q time body =>

@@ -30,7 +30,8 @@ Proved, for any list of events, so for anything the client prints in any order:
 
 So what the user reads as a message, the client delivered as one (checks 1–7). The proofs are about
 lines: a line longer than the terminal is wrapped by the terminal, and a wrapped part could start
-anywhere; `docs/SECURITY_PROOF.md` says so.
+anywhere, whether the line holds a long quoted string or a long line of a contact's message (red-team
+round 2, S5a); the client does not wrap lines itself (D48), and `docs/SECURITY_PROOF.md` says so.
 -/
 
 namespace LeanChat.Client.Out

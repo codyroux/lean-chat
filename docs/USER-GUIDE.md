@@ -23,6 +23,8 @@ That holds only if:
 * **Each key is used from one profile, on one device**, and the profile is never restored from an
   old backup. The record of messages already received lives in the profile; a second copy, or an
   older one, does not know what the other has seen, so a replayed message could be shown again.
+  Change your contacts only with lean-chat: an old `contacts.json`, or one edited by hand, could
+  bring back a key you removed or that was revoked.
 
 What lean-chat does not hide or prevent:
 * **Metadata.** The server sees who sends to whom, when, and how long the messages are. HTTPS hides

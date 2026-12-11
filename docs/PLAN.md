@@ -72,7 +72,8 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S53 Assumptions that can hold | ✅ done | §10.6, red-team round 2 S1, D33–D35. The cryptographic assumption is a property of the run (`DolevYao.NoForgery w evs`: each message accepted and each notice adopted in this run is one the attacker could build), not of every run; `recv` takes the bytes it accepts from the `wire` event just before it. `dolevYaoSound` needs no assumption. Proved: non-vacuity (`assumptions_satisfiable`, a run with an honest delivery and rotation), sharpness (`noForgery_excludes_forgery`, the red team's run). `trust-report`'s witness rule: every assumption a theorem takes appears in a witness's conclusion. Docs restated |
 | S54 Confidentiality, stated precisely | ✅ done | §10.6, red-team round 2 S2, D36–D38. Byte-level secrecy is probabilistic (IND-CCA) and this model cannot state it: the docs present concrete confidentiality as symbolic, and the register names IND-CCA as a claim with no Lean counterpart. `confidentiality` is stated of the run's own abstraction. Proved on bytes: `compose_bytes`, `sent_bytes_sealed` (an honest send's bytes: one PKESK for the recipient's genuine encryption subkey, then the SEIPD encryption of the signed envelope). The limit as a theorem: `secrecy_ignores_wire` |
 | S55 Access bound to a server | ✅ done | §10.6, red-team round 2 S3, D39–D41. An access statement names the server's URL (`"LCa2"`, the SHA-256 of the canonical URL), and the server accepts only its own URLs (`--public-url`), so a signature made for one server cannot be used at another (`authorize_other_server`). The client's cursor, and what it deletes, come from the ids it received, not from the server's `next` (`pageCursor_received`). Plain HTTP only on loopback, in the client and the server |
-| S56 Contacts in the run | ⏳ planned | §10.6, red-team round 2 S4, D42–D46. The client's contacts agree with the run's pins by lookup (`ContactsAgree`; as list equality, the hypothesis was false after a contact's rotation). `Exec.pin` (an out-of-band pin during a run) with `keyBinding` over the run; a user's own rotation carries its pins. Each contact operation is proved to be `pin`, `adopt` or `unpin` steps, and `contactsIntegrity` is registered, with a witness. Per person: the hypothesis is about the chain of the sender's pin, so a re-pin after D23 restores the guarantee |
+| S56 Contacts in the run | ✅ done | §10.6, red-team round 2 S4, D42–D46. The client's contacts agree with the run's pins by lookup (`ContactsAgree`; as list equality, the hypothesis was false after a contact's rotation). `Exec.pin` (an out-of-band pin during a run) with `keyBinding` over the run; a user's own rotation carries its pins. Each contact operation is proved to be `pin`, `adopt` or `unpin` steps, and `contactsIntegrity` is registered, with a witness. Per person: the hypothesis is about the chain of the sender's pin, so a re-pin after D23 restores the guarantee |
+| S57 Escaping | ⏳ planned | §10.6, red-team round 2 S5, D47–D49. `unsafeChar` also escapes the Unicode line and paragraph separators and the invisible format characters (categories Zl, Zp, Cf, as explicit ranges of Unicode 16.0), and code points above U+FFFF escape correctly. Line wrapping by the terminal (S5a) is a stated caveat, and F1 is "Mitigated"; S5c is not planned |
 
 ---
 
@@ -2200,7 +2201,7 @@ user after Stage 48 (a full mailbox refuses new posts; old messages are never dr
 ### 10.6 Red-team round 2 (S53–)
 
 **Source.** `red-team-report/` round 2 (audit of `498d2f3`, 2026-12-10): five findings about the
-specification, S1–S5. This section plans S1–S4, one stage each (S53–S56). S5 is planned after them.
+specification, S1–S5. This section plans them, one stage each (S53–S57).
 
 **S1, checked.** The report's `proofs/Vacuity.lean` compiles against `498d2f3`, with standard
 axioms only. In any deployment where honest `B` has pinned honest `A`, and `A`'s client can compose a
@@ -2644,3 +2645,80 @@ The model also lacks three things:
 - **`pinChain`** is new reasoning about provenance through a run. If it takes over the stage, it
   becomes S57, and S56 keeps the old per-person hypothesis with D42–D46 done.
 - **`applyRevocation`'s loop.** A rewrite is planned for if needed. Behaviour must not change.
+
+*As built (S56):* as planned, all in one stage (`pinChain` did not need S57), with these choices.
+- **One registered invariant.** `contactsIntegrity` holds the uniqueness of names and fingerprints
+  (`Client.ContactsWF`, what `addContact` and `applyRotation` check) as well as agreement by lookup
+  (D42). There is no separate `ContactsAgree`. The client theorems take it; `send_exec` takes it
+  with the contact's lookup in the client's contacts, instead of a lookup in the run's pins.
+- **An adoption replaces any pin of the successor**, as a pin replaces any pin of its fingerprint
+  (`pinStep` filters both fingerprints). So each fingerprint has one pin and one chain.
+- **Pure functions for the commands.** `contact add` and `contact fetch` call `Client.addContact`,
+  `contact remove` calls `Client.removeContact`, so the theorems are about the code that runs.
+- **`applyRevocation` as a map** (`revokeContact`, then `suspendForChain`). Its messages are as
+  before. One difference: a contact's current key takes the revocation only if, once recorded, it
+  reads back (`revocationOf` of the new key is set), which is what makes the key no longer live.
+  A signature that verifies as a revocation but does not parse back from its own serialization would
+  before have been stored without effect; now it is not stored. Former keys are as before.
+- **The steps of a rotation applied** are an `adopt`, then an `unpin` of the new key if it carries
+  a revocation (the client would not use it): `rotationEvents`. The new key's being a key of the
+  deployment is a hypothesis of `applyRotation_exec`, as every key in `Exec` is.
+- **For every key of a profile**: `forKeys_exec`, for any operation whose steps for a key touch only
+  that key's pins (`AboutKey`) and keep `contactsIntegrity` for it. Each operation has a per-key
+  theorem and a profile theorem.
+- **`no_delivery_after_unpin`** gains two hypotheses: no later `pin` of the key, and no own rotation
+  into the receiving key, the two new ways a pin can come back.
+- **Deleting former keys after 30 days** (`Profile.expireFormer`) deletes the profile's own keys,
+  not contacts' keys, so it changes no pin.
+- Suites: `contacts-exec` (13 checks, new); `red-team` 25 (was 23); `trust-boundary` 11 (the
+  expected list gains `contactsIntegrity`).
+
+**S5, checked.** Three minor items.
+- **S5a: F1 survives a wrapped line.** `Out.Event.lines_safe` and `Out.Event.provenance` are about
+  printed lines. A terminal wraps a line wider than itself, and the wrapped part can start with
+  anything. A quoted string from outside has no length limit, so a server's error, a user ID or a
+  revocation reason can wrap into a line that looks like `From alice (FPR), …`. Checking it found a
+  second case: a message's text is indented but not wrapped, so a contact can send a long line whose
+  wrapped part looks like another contact's message heading. RED_TEAM called F1 "Eliminated",
+  which its own definition (a theorem rules the attack out) does not support.
+- **S5b: `unsafeChar` is narrower than its documentation.** It escapes C0 (but tab), DEL, C1 and
+  the bidi marks, embeddings, overrides and isolates. It lets through U+2028 LINE SEPARATOR and
+  U+2029 PARAGRAPH SEPARATOR, which some terminals and viewers break lines at, and invisible format
+  characters (U+200B–U+200D, U+2060, U+FEFF, the tag characters U+E0000–U+E007F, U+FFF9–U+FFFB),
+  with which a quoted string or a contact name can look like another.
+- **S5c: the register's completeness check is syntactic.** Satisfiability is checked since S53 (the
+  witness rule). A hypothesis that ties the client's state to the run without being a registered
+  assumption, as S4's was, would still pass `trust-report`.
+
+**Decisions.**
+
+| # | Decision | Alternative | Why |
+|---|---|---|---|
+| D47 | **`unsafeChar` escapes the Unicode categories Zl, Zp and Cf**, as well as C0 (but tab), DEL and C1. Lean has no Unicode category data, so the set is an explicit table of code-point ranges, as of Unicode 16.0, and the docs list it. It applies to every printed line, message text included. | Escape them in notes and names only, not in message text | One rule keeps `lines_safe` one statement. The cost: emoji joined with U+200D (families, some flags) show as separate emoji with `\u200d` between them. |
+| D48 | **No wrapping by the client (S5a).** F1 is "Mitigated", not "Eliminated": what is proved is the lines the client prints; on the terminal, a line wider than it wraps, and its wrapped part can look like a message or a heading, whether it comes from a quoted outside string or from a contact's message text. Stated in SECURITY_PROOF §5 and RED_TEAM. | Wrap every line at 80 columns in `Out`, with a width theorem (the analysis's recommendation); or truncate quoted text (the report's fix, which leaves message text) | The decision of the project's owner. |
+| D49 | **S5c is not planned.** The witness rule covers satisfiability; an unregistered hypothesis tying the client to the run is left to review, as S4 was found. | A `trust-report` rule: a hypothesis mentioning both a `LeanChat.Client` constant and a function of the run (`pinsOf`, `nextOf`, …) must be a registered assumption | Not asked for. |
+
+**S57 · Escaping** (S5b)
+- **The set.** `Client.Display.unsafeChar` gains, by explicit ranges:
+  - Zl: U+2028; Zp: U+2029;
+  - Cf: U+00AD, U+0600–U+0605, U+061C, U+06DD, U+070F, U+0890–U+0891, U+08E2, U+180E,
+    U+200B–U+200F, U+202A–U+202E, U+2060–U+2064, U+2066–U+206F, U+FEFF, U+FFF9–U+FFFB,
+    U+110BD, U+110CD, U+13430–U+1343F, U+1BCA0–U+1BCA3, U+1D173–U+1D17A, U+E0001,
+    U+E0020–U+E007F.
+
+  `escapeChar` writes a code point above U+FFFF as `\U` and six hex digits (today `\u` and four
+  digits, which would be wrong above U+FFFF).
+- **Proofs.** `lines_safe`, `provenance` and the escaping lemmas are about `unsafeChar` whatever
+  it holds, so they should need no change; `clean_safe` again.
+- **Docs.** `Display` and `Out` module docs list the set; SECURITY_PROOF §5: lookalike letters
+  (Cyrillic `а` for Latin `a`) are not addressed, and a contact's name is a label: the fingerprint is
+  what identifies a key. RED_TEAM S5 row; TESTING.
+- **Tests.** `safe-output`: each newly escaped code point, at least one per range and both ends of
+  each range, is escaped in a note, a quoted string and a message line; a code point just outside
+  each range is not; `\U` escapes above U+FFFF. `red-team` S5b: a contact name and a quoted server
+  error holding U+2028, U+200B, U+FEFF and a tag character print escaped.
+
+**Risks.**
+- **The table's accuracy.** It is written by hand from the Unicode 16.0 data; the tests pin each
+  range, and the docs say which version.
+- **Display of emoji sequences**, as said in D47.

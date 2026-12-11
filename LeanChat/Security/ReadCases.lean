@@ -137,12 +137,12 @@ theorem Exec.count_sent_le_one {evs : List CEvent} (h : Exec w evs) (A B : Fpr) 
           omega
       omega
     · simp only [he, ↓reduceIte]; simpa using ih
-  | net _ ih | recv _ _ _ _ _ _ ih | outside _ _ _ _ _ ih | rotate _ _ _ _ _ _ _ _ ih | adopt _ _ _ _ _ _ ih | unpin _ _ ih | skip _ _ _ ih =>
+  | net _ ih | recv _ _ _ _ _ _ ih | outside _ _ _ _ _ ih | rotate _ _ _ _ _ _ _ _ ih | adopt _ _ _ _ _ _ ih | unpin _ _ ih | pin _ _ ih | skip _ _ _ ih =>
     simpa [List.count_cons] using ih
 
 /-- **The send at a position**: an honest user composed its bytes, which are the next event, with
     a key it holds, to a key it pinned. -/
-theorem Exec.send_at (kb : Environment.keyBinding w) {evs : List CEvent} (h : Exec w evs) {j : Nat}
+theorem Exec.send_at {evs : List CEvent} (kb : Environment.keyBinding w evs) (h : Exec w evs) {j : Nat}
     {A B : Fpr} {id : List UInt8} {q time : Nat} {body : List UInt8}
     (hj : evs.reverse[j]? = some (.sent A B id q time body)) :
     ∃ skA pkB rnd x, w.honest A ∧ w.secretKey A = some skA ∧
@@ -153,22 +153,22 @@ theorem Exec.send_at (kb : Environment.keyBinding w) {evs : List CEvent} (h : Ex
   | @send evs A' B' skA pkB id' seq time' rnd body' x hx hA hsk hpk _ hc ih =>
     rcases getElem?_reverse_cons hj with ⟨_, hj'⟩ | ⟨_, he⟩
     · rcases getElem?_reverse_cons hj' with ⟨_, hj''⟩ | ⟨rfl, he⟩
-      · obtain ⟨skA, pkB, rnd, x, h1, h2, h3, h4, h5⟩ := ih hj''
+      · obtain ⟨skA, pkB, rnd, x, h1, h2, h3, h4, h5⟩ := ih (Environment.keyBinding_tail (Environment.keyBinding_tail kb)) hj''
         exact ⟨skA, pkB, rnd, x, h1, h2, h3, getElem?_reverse_cons_of (getElem?_reverse_cons_of h4), h5⟩
       · simp only [CEvent.sent.injEq] at he
         obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ := he
-        exact ⟨skA, pkB, rnd, x, hA, hsk, Exec.pins_genuine kb hx (mem_of_lookup hpk), by simp, hc⟩
+        exact ⟨skA, pkB, rnd, x, hA, hsk, Exec.pins_genuine (Environment.keyBinding_tail (Environment.keyBinding_tail kb)) hx (mem_of_lookup hpk), by simp, hc⟩
     · cases he
   | rotate _ _ _ _ _ _ _ _ ih =>
     rcases getElem?_reverse_cons hj with ⟨_, hj'⟩ | ⟨_, he⟩
     · rcases getElem?_reverse_cons hj' with ⟨_, hj''⟩ | ⟨_, he⟩
-      · obtain ⟨skA, pkB, rnd, x, h1, h2, h3, h4, h5⟩ := ih hj''
+      · obtain ⟨skA, pkB, rnd, x, h1, h2, h3, h4, h5⟩ := ih (Environment.keyBinding_tail (Environment.keyBinding_tail kb)) hj''
         exact ⟨skA, pkB, rnd, x, h1, h2, h3, getElem?_reverse_cons_of (getElem?_reverse_cons_of h4), h5⟩
       · cases he
     · cases he
-  | net _ ih | recv _ _ _ _ _ _ ih | outside _ _ _ _ _ ih | adopt _ _ _ _ _ _ ih | unpin _ _ ih | skip _ _ _ ih =>
+  | net _ ih | recv _ _ _ _ _ _ ih | outside _ _ _ _ _ ih | adopt _ _ _ _ _ _ ih | unpin _ _ ih | pin _ _ ih | skip _ _ _ ih =>
     rcases getElem?_reverse_cons hj with ⟨_, hj'⟩ | ⟨_, he⟩
-    · obtain ⟨skA, pkB, rnd, x, h1, h2, h3, h4, h5⟩ := ih hj'
+    · obtain ⟨skA, pkB, rnd, x, h1, h2, h3, h4, h5⟩ := ih (Environment.keyBinding_tail kb) hj'
       exact ⟨skA, pkB, rnd, x, h1, h2, h3, getElem?_reverse_cons_of h4, h5⟩
     · cases he
 
@@ -229,7 +229,7 @@ theorem readDerivable_leaked (ls : Environment.localSecrecy w) {evs : List CEven
 /-- **A replay is something the attacker has seen.** The bytes of an honest send to `B`, read by
     `B` at any later step, read as the term that send put on the network. -/
 theorem readDerivable_replay (hp : Trust.Contracts.Primitives) (hk : Environment.wellFormedKeys w)
-    (kb : Environment.keyBinding w) {evs : List CEvent} (hx : Exec w evs) {B : Fpr}
+    {evs : List CEvent} (kb : Environment.keyBinding w evs) (hx : Exec w evs) {B : Fpr}
     {skB : SecretKeyBlock} (hB : w.honest B) (hsk : w.secretKey B = some skB) {x : List UInt8}
     {X : Model.Msg} {j : Nat} {A : Fpr} {id : List UInt8} {q time : Nat} {body : List UInt8}
     (hj : evs.reverse[j]? = some (.sent A B id q time body))
@@ -329,19 +329,19 @@ theorem noForgeryRest_tail {ev : CEvent} {evs : List CEvent} (h : NoForgeryRest 
 /-- **`NoForgery` is its proved cases and the rest**: under the primitive contracts, for keys as
     lean-chat makes them and genuine pins, `NoForgeryRest` of a run gives `NoForgery` of it. -/
 theorem noForgery_of_rest (hp : Trust.Contracts.Primitives) (hk : Environment.wellFormedKeys w)
-    (kb : Environment.keyBinding w) (ls : Environment.localSecrecy w) {evs : List CEvent}
+    (ls : Environment.localSecrecy w) {evs : List CEvent} (kb : Environment.keyBinding w evs)
     (h : Exec w evs) (hr : NoForgeryRest w evs) : DolevYao.NoForgery w evs := by
   induction h with
   | nil => trivial
-  | net _ ih => exact ih (noForgeryRest_tail hr)
-  | send _ _ _ _ _ _ ih => exact ih (noForgeryRest_tail (noForgeryRest_tail hr))
+  | net _ ih => exact ih (Environment.keyBinding_tail kb) (noForgeryRest_tail hr)
+  | send _ _ _ _ _ _ ih => exact ih (Environment.keyBinding_tail (Environment.keyBinding_tail kb)) (noForgeryRest_tail (noForgeryRest_tail hr))
   | @recv evs B skB next x e now hx hw hB hsk hnext hrecv ih =>
     cases evs with
     | nil => cases hw
     | cons ev evs' =>
       simp only [List.head?_cons, Option.some.injEq] at hw
       subst hw
-      refine ⟨fun skB' X hsk' hX => ?_, ih (noForgeryRest_tail hr)⟩
+      refine ⟨fun skB' X hsk' hX => ?_, ih (Environment.keyBinding_tail kb) (noForgeryRest_tail hr)⟩
       rw [hsk] at hsk'
       cases hsk'
       by_cases hl : w.leaked e.fromFpr
@@ -350,18 +350,19 @@ theorem noForgery_of_rest (hp : Trust.Contracts.Primitives) (hk : Environment.we
           (CEvent.wire x :: evs').reverse[j]? = some (.sent A B id q time body) ∧
           (CEvent.wire x :: evs').reverse[j + 1]? = some (.wire x)
       · obtain ⟨j, A, id, q, time, body, hj, hw⟩ := hrep
-        exact readDerivable_replay hp hk kb hx hB hsk hj hw hX
+        exact readDerivable_replay hp hk (Environment.keyBinding_tail kb) hx hB hsk hj hw hX
       · exact hr.1 hl (fun j A id q time body hj hw => hrep ⟨j, A, id, q, time, body, hj, hw⟩) skB X hsk hX
-  | outside _ _ _ _ _ ih => exact ih (noForgeryRest_tail hr)
-  | skip _ _ _ ih => exact ih (noForgeryRest_tail hr)
-  | rotate _ _ _ _ _ _ _ _ ih => exact ih (noForgeryRest_tail (noForgeryRest_tail hr))
+  | outside _ _ _ _ _ ih => exact ih (Environment.keyBinding_tail kb) (noForgeryRest_tail hr)
+  | skip _ _ _ ih => exact ih (Environment.keyBinding_tail kb) (noForgeryRest_tail hr)
+  | rotate _ _ _ _ _ _ _ _ ih => exact ih (Environment.keyBinding_tail (Environment.keyBinding_tail kb)) (noForgeryRest_tail (noForgeryRest_tail hr))
   | @adopt evs B A A' kA skA' m r _ _ _ _ _ _ ih =>
-    refine ⟨?_, ih (noForgeryRest_tail hr)⟩
+    refine ⟨?_, ih (Environment.keyBinding_tail kb) (noForgeryRest_tail hr)⟩
     by_cases hl : w.leaked A
     · exact rotationDerivable_leaked hl
     by_cases hrot : CEvent.rotated A A' ∈ evs
     · exact rotationDerivable_honest hrot
     · exact hr.1 hl hrot
-  | unpin _ _ ih => exact ih (noForgeryRest_tail hr)
+  | unpin _ _ ih => exact ih (Environment.keyBinding_tail kb) (noForgeryRest_tail hr)
+  | pin _ _ ih => exact ih (Environment.keyBinding_tail kb) (noForgeryRest_tail hr)
 
 end LeanChat.Security
