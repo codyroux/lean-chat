@@ -7,10 +7,15 @@ Reading a mailbox, or deleting what has been read from it, takes a signature by 
 key over a one-time challenge the server issued. The signed data is the **access statement**
 
 ```
-"LCa1" ‖ nonce (16 bytes) ‖ mailbox (32 bytes, its lean-chat fingerprint) ‖ action (1 byte) ‖ upto (8 bytes)
+"LCa2" ‖ nonce (16 bytes) ‖ mailbox (32 bytes, its lean-chat fingerprint) ‖ action (1 byte) ‖ upto (8 bytes)
+       ‖ audience (32 bytes: SHA-256 of the server's canonical URL)
 ```
 
-where the action is 1 (read; `upto` is 0) or 2 (delete the messages with id ≤ `upto`). The signature is
+where the action is 1 (read; `upto` is 0) or 2 (delete the messages with id ≤ `upto`). The
+**audience** names the server the client meant (Stage 55, D39, red-team round 2 S3): the URL it
+connects to, in canonical form (`Net.Url.canonical`). A server accepts only its own URLs, so a
+signature one server obtained cannot be used at another. A statement from before Stage 55
+(`"LCa1"`, no audience) is refused, asking to upgrade. The signature is
 a binary document signature carrying the **access tag** `access@lean-chat=v1` in its hashed area, and
 neither the chat tag nor the rotation tag. So an access signature is never a chat message (check 3)
 nor a rotation notice, and a chat message or notice is never an access signature: four contexts
@@ -32,8 +37,16 @@ namespace LeanChat.Protocol
 
 open LeanChat.OpenPGP
 
-/-- `"LCa1"`. -/
-def accessMagic : List UInt8 := [0x4C, 0x43, 0x61, 0x31]
+/-- `"LCa2"` (Stage 55: the statement names its server). -/
+def accessMagic : List UInt8 := [0x4C, 0x43, 0x61, 0x32]
+
+/-- `"LCa1"`: the statement of Stages 49–54, which named no server. Only recognized, to refuse it
+    with a useful error. -/
+def accessMagicV1 : List UInt8 := [0x4C, 0x43, 0x61, 0x31]
+
+/-- The audience naming the server at `canonicalUrl` (`Net.Url.canonical`): its SHA-256. -/
+def audienceOf (canonicalUrl : String) : List UInt8 :=
+  (Crypto.Hash.sha256 canonicalUrl.toUTF8).toList
 
 /-- What an access signature allows. -/
 inductive AccessAction where
@@ -50,30 +63,38 @@ def AccessAction.upto : AccessAction → Nat
   | .read => 0
   | .delete u => u
 
-/-- An access statement: the owner of `mailbox` allows `action`, once, by the challenge `nonce`. -/
+/-- An access statement: the owner of `mailbox` allows `action`, once, by the challenge `nonce`, at
+    the server `audience` names (`audienceOf`). -/
 structure Access where
   nonce : List UInt8
   mailbox : List UInt8
   action : AccessAction
+  audience : List UInt8
   deriving Repr, DecidableEq, Inhabited
 
 def Access.Valid (a : Access) : Prop :=
-  a.nonce.length = 16 ∧ a.mailbox.length = 32 ∧ a.action.upto < 2 ^ 64
+  a.nonce.length = 16 ∧ a.mailbox.length = 32 ∧ a.action.upto < 2 ^ 64 ∧ a.audience.length = 32
 
 def Access.encode (a : Access) : List UInt8 :=
-  accessMagic ++ a.nonce ++ a.mailbox ++ [a.action.code] ++ BigEndian.encodeList 8 a.action.upto
+  accessMagic ++ a.nonce ++ a.mailbox ++ [a.action.code] ++ BigEndian.encodeList 8 a.action.upto ++
+    a.audience
+
+def accessV1Error : String :=
+  "an access statement from before lean-chat Stage 55, which names no server: upgrade lean-chat"
 
 /-- Read an access statement strictly: the length, the magic, and a known action. -/
 def Access.decode (d : List UInt8) : Except String Access :=
-  if d.length ≠ 61 then .error "not an access statement (wrong length)"
+  if d.length = 61 ∧ d.take 4 = accessMagicV1 then .error accessV1Error
+  else if d.length ≠ 93 then .error "not an access statement (wrong length)"
   else if d.take 4 ≠ accessMagic then .error "not an access statement (wrong magic)"
   else
     let nonce := (d.drop 4).take 16
     let mailbox := (d.drop 20).take 32
-    let upto := BigEndian.decodeList (d.drop 53)
+    let upto := BigEndian.decodeList ((d.drop 53).take 8)
+    let audience := d.drop 61
     match (d[52]? : Option UInt8) with
-    | some 1 => if upto = 0 then .ok ⟨nonce, mailbox, .read⟩ else .error "a read names no upto"
-    | some 2 => .ok ⟨nonce, mailbox, .delete upto⟩
+    | some 1 => if upto = 0 then .ok ⟨nonce, mailbox, .read, audience⟩ else .error "a read names no upto"
+    | some 2 => .ok ⟨nonce, mailbox, .delete upto, audience⟩
     | _ => .error "not an access statement (unknown action)"
 
 /-! ## Signing and checking -/
@@ -164,26 +185,33 @@ theorem checkAccessTag_ok {sig : Signature} (h : checkAccessTag sig = .ok ()) :
         exact ⟨Classical.not_not.mp hb, by simpa using ha, ho.1, ho.2⟩
 
 theorem Access.decode_encode (a : Access) (h : a.Valid) : Access.decode a.encode = .ok a := by
-  obtain ⟨hn, hm, hu⟩ := h
+  obtain ⟨hn, hm, hu, ha⟩ := h
   have hl8 := BigEndian.length_encodeList 8 a.action.upto
-  have hlen : a.encode.length = 61 := by simp [Access.encode, accessMagic, hn, hm, hl8]
+  have hlen : a.encode.length = 93 := by simp [Access.encode, accessMagic, hn, hm, hl8, ha]
   have htake : a.encode.take 4 = accessMagic := by simp [Access.encode, accessMagic]
   have hd4 : (a.encode.drop 4).take 16 = a.nonce := by simp [Access.encode, accessMagic, hn]
   have hd20 : (a.encode.drop 20).take 32 = a.mailbox := by
-    have : a.encode.drop 20 = a.mailbox ++ [a.action.code] ++ BigEndian.encodeList 8 a.action.upto := by
+    have : a.encode.drop 20 =
+        a.mailbox ++ [a.action.code] ++ BigEndian.encodeList 8 a.action.upto ++ a.audience := by
       simp [Access.encode, accessMagic, List.drop_left' hn]
     rw [this]; simp [hm]
-  have hd53 : a.encode.drop 53 = BigEndian.encodeList 8 a.action.upto := by
+  have hd53 : a.encode.drop 53 = BigEndian.encodeList 8 a.action.upto ++ a.audience := by
     have : a.encode = (accessMagic ++ a.nonce ++ a.mailbox ++ [a.action.code]) ++
-        BigEndian.encodeList 8 a.action.upto := rfl
+        (BigEndian.encodeList 8 a.action.upto ++ a.audience) := by simp [Access.encode]
     rw [this, List.drop_left' (by simp [accessMagic, hn, hm])]
+  have hd61 : a.encode.drop 61 = a.audience := by
+    have : a.encode = (accessMagic ++ a.nonce ++ a.mailbox ++ [a.action.code] ++
+        BigEndian.encodeList 8 a.action.upto) ++ a.audience := rfl
+    rw [this, List.drop_left' (by simp [accessMagic, hn, hm, hl8])]
   have h52 : (a.encode[52]? : Option UInt8) = some a.action.code := by
     simp [Access.encode, accessMagic, List.getElem?_append_right, hn, hm]
-  have hdec : BigEndian.decodeList (BigEndian.encodeList 8 a.action.upto) = a.action.upto :=
-    BigEndian.decodeList_encodeList 8 _ hu
+  have hdec : BigEndian.decodeList ((BigEndian.encodeList 8 a.action.upto ++ a.audience).take 8) =
+      a.action.upto := by
+    rw [List.take_left' hl8]
+    exact BigEndian.decodeList_encodeList 8 _ hu
   unfold Access.decode
-  simp only [hlen, htake, ne_eq, not_true_eq_false, ↓reduceIte, h52, hd4, hd20, hd53, hdec]
+  simp only [hlen, htake, ne_eq, not_true_eq_false, ↓reduceIte, h52, hd4, hd20, hd53, hd61, hdec]
   cases a with
-  | mk nonce mailbox action => cases action <;> simp [AccessAction.code, AccessAction.upto]
+  | mk nonce mailbox action audience => cases action <;> simp [AccessAction.code, AccessAction.upto]
 
 end LeanChat.Protocol

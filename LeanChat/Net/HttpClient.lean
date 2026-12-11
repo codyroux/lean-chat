@@ -302,6 +302,7 @@ def request (cfg : Config) (req : Request) : IO Response := do
       match cfg.tls with
       | some t => pure (some t)
       | none => throw (IO.userError s!"{req.url}: an https:// server needs its key's pin (--server-pin) or CA certificates (--server-ca)")
+    else if !req.url.plainAllowed then throw (IO.userError req.url.plainRefusal)
     else pure none
   let (x, bytes) ← match Exchange.start cfg req with
     | .ok r => pure r

@@ -82,8 +82,12 @@ Someone runs a server (see "Running a server" below) and gives you its address, 
 
 ```bash
 lean-chat register alice --server https://chat.example.org:8443 --server-pin 'sha256//…'
-lean-chat register alice --server http://127.0.0.1:8080      # a local server without TLS
+lean-chat register alice --server http://127.0.0.1:8080      # a server on this machine, without TLS
 ```
+
+Plain `http://` works only for a server on your own machine (`localhost` or `127.x.x.x`): any other
+server must be `https://`. Over plain HTTP, anyone on the way could pass the signatures that open your
+mailbox on to the server, and read or empty it.
 
 The server, the name, and the pin (or `--server-ca FILE`, a file of CA certificates, if the server
 has a certificate from a CA) are saved; later commands use them. One name per key, one key per name.
@@ -325,7 +329,13 @@ lean-chat-server serve --port 8080 --data ./server-data
   so the limit is then for everyone together.
 * `--max-challenges N`: at most N open read challenges per mailbox (default 8).
 * `--host 0.0.0.0` listens on every network interface; the default, `127.0.0.1`, only on this
-  machine.
+  machine. Without `--tls-cert`, the server listens only on this machine (`127.x.x.x`).
+* `--public-url URL`: the address users give for this server (repeatable). The signatures that open a
+  mailbox name the server they were made for, and the server accepts only its own addresses. By
+  default these are its listen address (and `localhost` on this machine); give `--public-url` when
+  users reach it under another name, such as behind a TLS proxy (`--public-url https://chat.example.org`,
+  with the server on `127.0.0.1`), and with `--host 0.0.0.0`. The server prints the addresses it
+  accepts when it starts.
 * The server logs one JSON line per request (`--quiet` turns this off).
 
 **A name locked by a revocation.** Once a user's key is revoked, the name cannot rotate (a revoked key
@@ -371,6 +381,9 @@ learn who talks to whom and when.
 | `the profile '…' is in use by another lean-chat process` | another command (often a `chat` session) uses the profile; wait for it or leave it |
 | `the name '…' is already taken` | choose another name |
 | `too many registrations from your address …` | the server limits registrations per address; try again later |
+| `plain http:// is allowed only to this machine …` | use the server's `https://` address, with `--server-pin` or `--server-ca` |
+| `access: the signature is for another server (this one is …)` | you reached the server under an address it does not list: use one it names, or ask the operator to add yours with `--public-url` |
+| `… an access statement from before lean-chat Stage 55 …` | your lean-chat is older than the server's: upgrade |
 | `no contact named '…'` | `lean-chat contact list`; add the contact first |
 | `… cannot be used: … expired` | the key has expired; the contact needs a new key, which you pin again |
 | `… does not have the fingerprint you gave` | the key is not the one your contact described. Do not pin it; check with them |

@@ -77,9 +77,12 @@ message stored in a mailbox is in the next fetch from it, from any earlier id, i
 enough; `route_log`, the state after a request is the replay of the log with the request's event.
 Stage 49, what an honest server adds (no assumption):
 * `read_authorized`, `delete_authorized`: a successful read or delete carries an access signature
-  that verifies under the mailbox's own key, for that mailbox and action, over a challenge the server
-  issued for that mailbox, still open and unexpired (`authorize_ok`); the challenge is then used
-  (`read_single_use`);
+  that verifies under the mailbox's own key, for that mailbox and action, naming one of this
+  server's URLs (Stage 55), over a challenge the server issued for that mailbox, still open and
+  unexpired (`authorize_ok`); the challenge is then used (`read_single_use`);
+* `authorize_other_server` (Stage 55, red-team round 2 S3): an access statement naming none of the
+  server's URLs (`State.audiences`) is refused, whatever its signature, so a signature made for one
+  server cannot be used at another;
 * `stored_until_deleted`: a message stays in its mailbox through every request, except a delete
   authorized by the mailbox key up to its id: nothing is evicted;
 * `read_isolated`, `stored_other`: what a read of a mailbox returns depends only on that mailbox,
@@ -183,6 +186,10 @@ structure State where
       (Stage 50). Not in the log: a restart forgets them. -/
   registrations : Std.HashMap String (Array Nat) := {}
   limits : Limits := {}
+  /-- The server's own URLs, in canonical form (`Net.Url.canonical`): an access statement must name
+      one of them (Stage 55, D39). From the configuration, set when the server starts; not in the
+      log. -/
+  audiences : List String := []
 
 /-- The id the next message stored in `box` gets. -/
 def State.nextIdOf (st : State) (box : String) : Nat := st.nextIds.getD box 1
@@ -503,6 +510,8 @@ def authorizeWith (now : Nat) (st : State) (box : String) (action : AccessAction
         | .error e => .error (401, s!"access: {e}")
         | .ok a =>
           if hexOf a.mailbox ≠ box then .error (401, "access: the signature is for another mailbox")
+          else if a.audience ∉ st.audiences.map audienceOf then
+            .error (401, s!"access: the signature is for another server (this one is {", ".intercalate st.audiences})")
           else if a.action ≠ action then .error (401, "access: the signature is for another action")
           else
             match st.challengeFor box (hexOf a.nonce) with
@@ -741,8 +750,8 @@ theorem authorize_ok {now : Nat} {st : State} {box : String} {action : AccessAct
     ∃ keyText key bytes sm a exp, st.keys.get? box = some keyText ∧
       readKeyBlock (Bytes.ofString keyText) = .ok key ∧ Hex.decode accessHex = some bytes ∧
       readSignedMessage (Bytes.toList bytes) = .ok sm ∧ verifyAccess key sm = .ok a ∧
-      hexOf a.mailbox = box ∧ a.action = action ∧ nonce = hexOf a.nonce ∧
-      st.challengeFor box nonce = some exp ∧ now ≤ exp := by
+      hexOf a.mailbox = box ∧ (∃ u ∈ st.audiences, audienceOf u = a.audience) ∧ a.action = action ∧
+      nonce = hexOf a.nonce ∧ st.challengeFor box nonce = some exp ∧ now ≤ exp := by
   unfold authorize authorizeWith at h
   split at h
   · cases h
@@ -762,16 +771,39 @@ theorem authorize_ok {now : Nat} {st : State} {box : String} {action : AccessAct
           · rename_i hbox
             split at h
             · cases h
-            · rename_i hact
+            · rename_i haud
               split at h
               · cases h
-              · rename_i exp hexp
+              · rename_i hact
                 split at h
                 · cases h
-                · rename_i hnow
-                  cases h
-                  exact ⟨keyText, key, bytes, sm, a, exp, hk, hkey, hb, hsm, ha, Classical.not_not.mp hbox,
-                    Classical.not_not.mp hact, rfl, hexp, Nat.not_lt.mp hnow⟩
+                · rename_i exp hexp
+                  split at h
+                  · cases h
+                  · rename_i hnow
+                    cases h
+                    exact ⟨keyText, key, bytes, sm, a, exp, hk, hkey, hb, hsm, ha, Classical.not_not.mp hbox,
+                      List.mem_map.mp (Classical.not_not.mp haud), Classical.not_not.mp hact, rfl, hexp,
+                      Nat.not_lt.mp hnow⟩
+
+/-- **An access for another server is refused** (red-team round 2, S3; Stage 55, D39): whatever
+    its signature, an access statement whose audience names none of this server's URLs authorizes
+    nothing here. So a signature a client made for one server cannot be used at another. -/
+theorem authorize_other_server {now : Nat} {st : State} {box : String} {action : AccessAction}
+    {accessHex nonce : String} {sm : SignedMessage} {a : Access} {keyText : String} {key : KeyBlock}
+    (hk : st.keys.get? box = some keyText) (hkey : readKeyBlock (Bytes.ofString keyText) = .ok key)
+    (hsm : readAccess accessHex = .ok sm) (ha : verifyAccess key sm = .ok a)
+    (hother : ∀ u ∈ st.audiences, audienceOf u ≠ a.audience) :
+    authorize now st box action accessHex ≠ .ok nonce := by
+  intro h
+  obtain ⟨keyText', key', bytes, sm', a', -, hk', hkey', hb, hsm', ha', -, ⟨u, hu, hau⟩, -⟩ := authorize_ok h
+  obtain ⟨bytes0, hb0, hsm0⟩ := readAccess_ok hsm
+  rw [hk] at hk'; cases hk'
+  rw [hkey] at hkey'; cases hkey'
+  rw [hb] at hb0; cases hb0
+  rw [hsm0] at hsm'; cases hsm'
+  rw [ha] at ha'; cases ha'
+  exact hother u hu hau
 
 /-- The access check never fails with a success status. -/
 theorem authorize_error_status {now : Nat} {st : State} {box : String} {action : AccessAction}
@@ -904,16 +936,18 @@ theorem stored_other (st : State) {box box' : String} (hb : box' ≠ box) (m : S
   simp [State.apply, State.mailbox, Std.HashMap.getD_insert, this]
 
 /-- **A read shows only its own mailbox** (red-team F4b): the answer to a read of `box` is the same
-    in two states that agree on `box`'s messages, its key, its open challenges and the limits. -/
+    in two states that agree on `box`'s messages, its key, its open challenges, the limits and the
+    server's URLs. -/
 theorem read_isolated {now : Nat} {st st' : State} {box body : String}
     (hm : st.mailbox box = st'.mailbox box) (hk : st.keys.get? box = st'.keys.get? box)
-    (hc : ∀ n, st.challengeFor box n = st'.challengeFor box n) (hl : st.limits = st'.limits) :
+    (hc : ∀ n, st.challengeFor box n = st'.challengeFor box n) (hl : st.limits = st'.limits)
+    (hu : st.audiences = st'.audiences) :
     readMailbox now st box body = readMailbox now st' box body := by
   have hf : ∀ a l, fetch st box a l = fetch st' box a l := fun a l => by simp [fetch, hm]
   have hr : ∀ a l, fetchResponse st box a l = fetchResponse st' box a l := fun a l => by
     simp only [fetchResponse, hf, hl]
   have ha : ∀ act x, authorizeWith now st box act x = authorizeWith now st' box act x := fun act x => by
-    simp only [authorizeWith, hk, hc]
+    simp only [authorizeWith, hk, hc, hu]
   unfold readMailbox
   rw [hl]
   generalize preRead st'.limits body = p

@@ -36,6 +36,10 @@ inductive Mode where
   | dropFirst
   | ignoreCursor
   | stuck
+  /-- Red-team round 2, S3: challenges are nonces another server issued (`EvilServer.nonces`), the
+      bodies of reads and deletes are recorded (`EvilServer.captured`), and pages claim
+      `next = 10^9`. -/
+  | relay
   | unavailable
   | refuse (text : String)
   deriving DecidableEq, Repr
@@ -43,6 +47,10 @@ inductive Mode where
 structure EvilServer where
   inner : Server.Handler
   mode : IO.Ref Mode
+  /-- For `relay`: the nonces to hand out as challenges, in order. -/
+  nonces : IO.Ref (List String)
+  /-- For `relay`: each read or delete, as (`"read"` or `"delete"`, its body). -/
+  captured : IO.Ref (List (String × String))
 
 /-- A message with one byte changed in the middle (armor kept valid). -/
 def tamperText (text : String) : String :=
@@ -75,6 +83,7 @@ def evilFetch (mode : Mode) (st : State) (box : String) (body : String) : Server
   | .dropFirst => page (honest.drop 1) (nextOf honest)
   | .ignoreCursor => page (all.take limit) (nextOf (all.take limit))
   | .stuck => page (all.take limit) after
+  | .relay => page honest 1000000000
   | .unavailable => failure 503 "unavailable"
   | .refuse text => failure 500 text
 
@@ -91,12 +100,20 @@ instance : Std.Http.Server.Handler EvilServer where
         | .ok text =>
           match method, splitTarget target with
           -- A hostile server need not delete: it says it did, and keeps everything (Stage 49).
-          | "POST", some (["v1", "mailbox", _, "delete"], _) => pure (ok (Lean.Json.mkObj [("deleted", 0)]))
+          | "POST", some (["v1", "mailbox", _, "delete"], _) =>
+            if mode == .relay then e.captured.modify (· ++ [("delete", text)])
+            pure (ok (Lean.Json.mkObj [("deleted", 0)]))
           -- Nor check access: any nonce will do, and reads are served without a look at the signature.
           | "POST", some (["v1", "mailbox", _, "challenge"], _) =>
-            pure (created (Lean.Json.mkObj [("nonce", Protocol.Concrete.hexOf (← Crypto.Random.bytes 16).toList),
-                                            ("expires", 0)]))
+            let relayed ← if mode == .relay then
+                e.nonces.modifyGet fun ns => (ns.head?, ns.drop 1)
+              else pure none
+            let nonce ← match relayed with
+              | some n => pure n
+              | none => pure (Protocol.Concrete.hexOf (← Crypto.Random.bytes 16).toList)
+            pure (created (Lean.Json.mkObj [("nonce", nonce), ("expires", 0)]))
           | "POST", some (["v1", "mailbox", f, "read"], _) =>
+            if mode == .relay then e.captured.modify (· ++ [("read", text)])
             match mailboxKey f with
             | some box =>
               let st ← e.inner.state.atomically get
@@ -118,7 +135,7 @@ def EvilServer.mailbox (e : EvilServer) (box : String) : IO (List Stored) := do
     `Std.Http` server (to shut it down) and its URL. -/
 def start : IO (EvilServer × Std.Http.Server × String) := do
   let inner ← Server.Handler.new { port := 0, log := false }
-  let e : EvilServer := { inner, mode := ← IO.mkRef .honest }
+  let e : EvilServer := { inner, mode := ← IO.mkRef .honest, nonces := ← IO.mkRef [], captured := ← IO.mkRef [] }
   let (server, addr) ← Async.block do
     let server ← Std.Http.Server.serve (.v4 ⟨inner.config.host, 0⟩) e inner.config.http
     pure (server, server.localAddr)

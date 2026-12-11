@@ -36,9 +36,13 @@ fixes it: the assumption is now about the run at hand, that nothing in it was fo
 It is proved that it can hold, in a run with an honest delivery and rotation, and that it fails
 exactly when a forgery is accepted. `trust-report` now fails if a theorem takes an assumption that
 no theorem shows can hold. The second round also found that the signature that opens a mailbox
-names no server. So a hostile server you also use, or anyone on a plain `http://` connection, can
-use your signatures to read and empty your mailbox on another server. Stage 55 (planned) binds each
-signature to its server, and allows plain HTTP only on loopback.
+names no server. So a hostile server you also use, or anyone on a plain `http://` connection, could
+use your signatures to read and empty your mailbox on another server. Stage 55 fixes it: each
+signature names its server, and a server accepts only its own (proved); your client deletes only
+messages it received; and plain HTTP is allowed only to a server on your own machine. It also found
+that "the client is a run of the model" assumed, without saying so, that the client's contacts are
+the model's pins, and that this stopped holding once a contact rotated. Stage 56 (planned) states
+it as a registered assumption and proves that every contact operation keeps it.
 
 - **OpenPGP in Lean.** Keys, signatures, encryption and the strict lean-chat message format,
   interoperating with gpg in every direction. C is used only for the primitives (Monocypher, BearSSL),

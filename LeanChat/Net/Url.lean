@@ -84,4 +84,46 @@ def parseIPv4 (s : String) : Option Std.Net.IPv4Addr :=
     else none
   | _ => none
 
+/-- The base path of a URL, without its query or trailing `/`: `""` for `http://h/`. -/
+def Url.basePath (u : Url) : String :=
+  let path := (u.target.splitOn "?").headD ""
+  String.ofList (path.toList.reverse.dropWhile (· == '/')).reverse
+
+/-- **The canonical form of a server's URL** (Stage 55, D39): scheme, lower-case host, the port
+    always written, and the base path without query or trailing `/`. What an access statement names
+    (`Protocol.audienceOf`), so two spellings of one URL name the same server:
+    `HTTP://Example.org/chat/` and `http://example.org:80/chat` are both
+    `http://example.org:80/chat`. -/
+def Url.canonical (u : Url) : String :=
+  s!"{if u.https then "https" else "http"}://{u.host}:{u.port}{u.basePath}"
+
+/-- A loopback host: `localhost`, or an IPv4 address in 127.0.0.0/8 written plainly. -/
+def isLoopbackHost (host : String) : Bool :=
+  host == "localhost" || ((parseIPv4 host).isSome && (host.splitOn ".").head? == some "127")
+
+/-- **Plain HTTP only on loopback** (Stage 55, D41): an `https://` URL, or an `http://` one whose
+    host is loopback. Over plain HTTP, anyone on the path could relay a user's mailbox access
+    signatures; on loopback, that is someone on the user's own machine. -/
+def Url.plainAllowed (u : Url) : Bool := u.https || isLoopbackHost u.host
+
+def Url.plainRefusal (u : Url) : String :=
+  s!"plain http:// is allowed only to this machine (localhost, 127.x.x.x), not to {u.host}: use https:// (with --server-pin or --server-ca)"
+
+/-- `Url.parse`, refusing plain HTTP to a host that is not loopback (`Url.plainAllowed`). -/
+def Url.parseServer (s : String) : Except String Url := do
+  let u ← Url.parse s
+  unless u.plainAllowed do throw u.plainRefusal
+  return u
+
+theorem Url.parseServer_allowed {s : String} {u : Url} (h : Url.parseServer s = .ok u) :
+    u.plainAllowed = true := by
+  unfold Url.parseServer at h
+  cases hp : Url.parse s with
+  | error e => simp [hp] at h; cases h
+  | ok v =>
+    simp only [hp, bind, Except.bind] at h
+    by_cases ha : v.plainAllowed = true
+    · simp [ha, pure, Except.pure] at h; subst h; exact ha
+    · simp [ha] at h
+
 end LeanChat.Net

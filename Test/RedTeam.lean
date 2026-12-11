@@ -30,11 +30,15 @@ attack a finding describes), named by its finding, and now fails for the attacke
   either order, suspends the contact. F7a (the randomness rule holds on `LeanChat`), F7b (a text
   signature), F7c (an AES-128 session key). Round 2, S1: the red team's run is real (Bob's client
   accepts a message Alice composed but never sent); the Lean side is `noForgery_excludes_forgery`.
+  Round 2, S2: Alice's bytes for Bob hold no plaintext and only Bob's key opens them. Round 2, S3:
+  on two server states, S1 relays S2's challenge and S2 refuses Bob's signatures made for S1; the
+  cursor ignores the server's `next`.
 * `red-team-live` (the commands against servers in this process): F1 with a server that answers
   everything with a fake message; F2's live run; F4a's flood with mailboxes of 3; F4b's unsigned
   read and the cross-mailbox ids; F4d's squatted name; F5's failed publish followed by `rotate`;
   F6's locked name, then the operator's `rebind` and a restart, after which Alice writes to Bob
-  from her new key.
+  from her new key. Round 2, S3: the report's proxy, as the evil server's `relay` mode, against an
+  honest server; and D41's refusals of plain HTTP off loopback.
 -/
 
 namespace LeanChat.Test.RedTeam
@@ -188,6 +192,36 @@ def suite : Suite := .mk "red-team" do
     (!LeanChat.Test.Protocol.Attacks.occursIn (text secretText) sealedForBob)
   check "S2 (round 2): it is sealed for Bob alone: Carol's key does not open it, Bob's does"
     ((unsealBytes c sealedForBob) matches .error _ && (unsealBytes b sealedForBob) matches .ok _)
+  -- Round 2, S3: a hostile S1 relays the challenge of an honest S2, where Bob has the same key.
+  -- Since Stage 55 (D39) Bob's client signs for the server it talks to, and S2 accepts only its own
+  -- URL (`Server.authorize_other_server`).
+  let s1 ← orThrow "S1's URL" (Net.Url.parseServer "https://s1.example")
+  let s2 ← orThrow "S2's URL" (Net.Url.parseServer "https://s2.example")
+  let boxB := hexOf (fingerprint b.pub)
+  let api (st : Server.State) (target : String) (body : String := "") (fresh : List UInt8 := []) :=
+    Server.route Server.Api.now st { method := "POST", target, body, fresh }
+  let mS2 ← Server.Api.armoredMessage a b.pub 52 "on S2, not yet read"
+  let (stS2, _) := Server.Api.runAll { audiences := [s2.canonical] } [
+    { method := "POST", target := "/v1/users",
+      body := Server.Api.jsonBody [("name", "bob"), ("publicKey", armorKey b.pub)] },
+    { method := "POST", target := s!"/v1/mailbox/{boxB}", body := Server.Api.jsonBody [("message", mS2)] }]
+  let (stS2, _) := api stS2 s!"/v1/mailbox/{boxB}/challenge" (fresh := Server.Api.nonceOf 90)
+  let signFor (u : Net.Url) (action : AccessAction) : String :=
+    match accessBy b Server.Api.now (Remote.accessFor u b (Server.Api.nonceOf 90) action) with
+    | .ok sm => hexOf sm.serialize
+    | .error _ => ""
+  let (_, r) := api stS2 s!"/v1/mailbox/{boxB}/read" (Server.Api.jsonBody [("access", signFor s1 .read)])
+  check "S3 (round 2): S1 relays S2's challenge; Bob's read, signed for S1, does not read his S2 mailbox"
+    (r.status == 401 && contains (Server.Api.errOf r) "another server") (Server.Api.errOf r)
+  let (stDel, r) := api stS2 s!"/v1/mailbox/{boxB}/delete"
+    (Server.Api.jsonBody [("access", signFor s1 (.delete 1000000000)), ("upto", 1000000000)])
+  check "S3 (round 2): nor does his delete, signed for S1, empty it: the message is still there"
+    (r.status == 401 && (stDel.mailbox boxB).size == 1) (Server.Api.errOf r)
+  checkEq "the same read, signed for S2: 200 (so the refusal is the server binding)"
+    (api stS2 s!"/v1/mailbox/{boxB}/read" (Server.Api.jsonBody [("access", signFor s2 .read)])).2.status 200
+  -- The cursor (D40): a page holding messages 4 and 5 that claims `next = 10^9` moves the cursor to 5.
+  checkEq "S3 (round 2): the cursor after a page of ids 4 and 5 whose next is 10^9: 5 (pageCursor)"
+    (pageCursor 3 [4, 5]) 5
 
 /-- A server in this process, on a free port. -/
 def startServer (config : Server.Config) : IO (Std.Http.Server × String) := do
@@ -316,5 +350,63 @@ def liveSuite : Suite := .mk "red-team-live" do
     Std.Async.Async.block (← server.get).shutdown
     IO.FS.removeDirAll home
     IO.FS.removeDirAll data
+  -- Round 2, S3, live: Bob reads a hostile S1 that relays the challenges of the honest S2, where Bob
+  -- has the same key, and records what Bob's client signs (the report's proxy, as the evil server's
+  -- `relay` mode). S1 also claims `next = 10^9`.
+  let home ← IO.FS.createTempDir
+  let (evil, evilServer, evilUrl) ← LeanChat.Test.E2E.Evil.start
+  let (honest, url) ← startServer { port := 0, log := false }
+  try
+    for (p, uid) in [("alice", "Alice <alice@example.org>"), ("bob", "Bob <bob@example.org>")] do
+      let (c, _, err) ← lc home p Commands.keygen [uid]
+      unless c == 0 do check s!"keygen {p}" false err
+      let (c, _, err) ← lc home p Commands.«register» [p, "--server", url]
+      unless c == 0 do check s!"register {p}" false err
+    let (c, _, err) ← lc home "alice" Commands.contactWithFetch ["fetch", "bob", "--fingerprint", hexOf (← fprOf home "bob")]
+    unless c == 0 do check "alice pins bob" false err
+    let (c, _, err) ← lc home "bob" Commands.contactWithFetch ["fetch", "alice", "--fingerprint", hexOf (← fprOf home "alice")]
+    unless c == 0 do check "bob pins alice" false err
+    let (c, _, err) ← lc home "alice" Commands.send ["bob", "kept on the honest server"]
+    unless c == 0 do check "alice sends" false err
+    -- Bob also uses S1, with the same key.
+    let (c, _, err) ← lc home "bob" Commands.«register» ["bob", "--server", evilUrl]
+    unless c == 0 do check "bob registers on S1" false err
+    let boxB := hexOf (← fprOf home "bob")
+    evil.inject boxB "not a message"
+    let srv2 ← IO.ofExcept ((Remote.Server.parse url).mapError IO.userError)
+    let n1 ← Remote.challenge srv2 boxB
+    let n2 ← Remote.challenge srv2 boxB
+    evil.nonces.set [hexOf n1, hexOf n2]
+    evil.mode.set .relay
+    let (_, out, err) ← lc home "bob" Commands.inbox ["--server", evilUrl]
+    let cap ← evil.captured.get
+    check "S3 (round 2), live: bob's client, reading S1, signed a read and a delete over S2's challenges"
+      (cap.map (·.1) == ["read", "delete"]) (out ++ err)
+    let uptoOf (body : String) : Option Nat := (Lean.Json.parse body).toOption.bind fun j => (j.getObjValAs? Nat "upto").toOption
+    checkEq "S3 (D40): the delete is up to the id bob received (1), not S1's next (10^9)"
+      ((cap.find? (·.1 == "delete")).bind (uptoOf ·.2)) (some 1)
+    for (kind, body) in cap do
+      let (status, j) ← Net.requestJson srv2.http "POST" (srv2.url.resolve s!"/v1/mailbox/{boxB}/{kind}")
+        (Lean.Json.parse body).toOption
+      let e := (j.getObjValAs? String "error").toOption.getD ""
+      check s!"S3 (round 2), live: S1 relays bob's {kind} to S2: refused (401, another server)"
+        (status == 401 && contains e "another server") s!"{status} {e}"
+    let (_, out, err) ← lc home "bob" Commands.inbox ["--server", url]
+    check "S3 (round 2), live: bob's message on S2 is still there, and he reads it"
+      (contains out "kept on the honest server") (out ++ err)
+    -- D41: plain HTTP only on loopback.
+    let (c, _, err) ← lc home "bob" Commands.inbox ["--server", "http://192.0.2.1:8080"]
+    check "D41: the client refuses a plain http:// server that is not loopback"
+      (c != 0 && contains err "only to this machine") err
+    let farUrl ← IO.ofExcept (Net.Url.parse "http://192.0.2.1:8080")
+    check "D41: so does the HTTP client itself (as for dev http-get)"
+      ((← (Net.requestJson {} "GET" farUrl).toBaseIO) matches .error _)
+    let r ← (startServer { port := 0, log := false, host := .ofParts 192 0 2 1 }).toBaseIO
+    check "D41: the server refuses to serve plain HTTP on an address that is not loopback"
+      (match r with | .error e => contains (toString e) "only on loopback" | .ok _ => false)
+  finally
+    Std.Async.Async.block evilServer.shutdown
+    Std.Async.Async.block honest.shutdown
+    IO.FS.removeDirAll home
 
 end LeanChat.Test.RedTeam

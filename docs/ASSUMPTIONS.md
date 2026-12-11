@@ -110,7 +110,12 @@ messages, and one far ahead refuses recent ones.
 code. `accept_exec` takes `localStateIntegrity`: under it, the client's `accept` is the receiving
 step of the model; `receiveOne_exec`, `release_exec` and `skipRelease_exec` take it for every key of
 a profile (Stage 47); `send_exec` takes `sendStateIntegrity`: under it, the client's `prepareSend` is the
-sending step. The ordering theorems on bytes (`delivered_prefix`, `delivered_except_skips`) take
+sending step. Until Stage 56, these client-as-model theorems also take, inline, a hypothesis this
+register does not list: that the client's contacts are the run's pins (`Client.pinned contacts =
+pinsOf w evs B`). Nothing proves the contact operations keep it, and as an equality of lists it fails
+once a contact rotates while another is pinned (red-team round 2, S4). Stage 56 restates it by
+lookup and registers it as `contactsIntegrity`, proved kept by every contact operation (PLAN.md
+§10.6, D42–D46). The ordering theorems on bytes (`delivered_prefix`, `delivered_except_skips`) take
 `Assumptions`, through `authenticity`; that delivered numbers increase takes none.
 `docs/SECURITY_PROOF.md` explains each theorem and what is not claimed.
 

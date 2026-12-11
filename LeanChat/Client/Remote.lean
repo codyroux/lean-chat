@@ -16,7 +16,9 @@ by `Protocol.Core.receive`.
 
 **Mailbox access** (Stage 49, D30): reading a mailbox and deleting from it are signed by the
 mailbox's key (`me`) over a challenge from the server (`access`): `fetch` and `deleteUpto` each ask
-for a challenge first. Posting is anonymous.
+for a challenge first. Posting is anonymous. Since Stage 55 (D39, red-team round 2 S3), the
+statement names the URL the client connects to (`accessFor`, `accessFor_audience`), so a server
+cannot use it at another; and plain `http://` is allowed only to loopback (D41, `Server.parse`).
 -/
 
 namespace LeanChat.Client.Remote
@@ -28,8 +30,10 @@ structure Server where
   url : Url
   http : Net.Config := {}
 
+/-- A server's URL: plain `http://` only to loopback (Stage 55, D41, `Url.parseServer`; and
+    `Net.request` refuses any other). -/
 def Server.parse (url : String) : Except String Server := do
-  return { url := ← Url.parse url }
+  return { url := ← Url.parseServer url }
 
 /-- A user as the server reports it. -/
 structure User where
@@ -139,12 +143,27 @@ def challenge (srv : Server) (fpr : String) : IO (List UInt8) := do
   | some b => if b.size = 16 then pure b.toList else throw (IO.userError "unexpected answer from the server: a challenge is 16 bytes")
   | none => throw (IO.userError "unexpected answer from the server: the challenge is not hex")
 
+/-- **The access statement the client signs** (Stage 55, D39): for `me`'s mailbox, `action`, the
+    challenge `nonce`, and the server the client connects to, `url` (its canonical form). -/
+def accessFor (url : Url) (me : OpenPGP.SecretKeyBlock) (nonce : List UInt8) (action : Protocol.AccessAction) :
+    Protocol.Access :=
+  { nonce, mailbox := Protocol.Concrete.fingerprint me.pub, action,
+    audience := Protocol.audienceOf url.canonical }
+
+/-- The statement names the server the client connects to: a signature over it is refused by every
+    server that does not list `url` among its own (`Server.authorize_other_server`). -/
+theorem accessFor_audience (url : Url) (me : OpenPGP.SecretKeyBlock) (nonce : List UInt8)
+    (action : Protocol.AccessAction) :
+    (accessFor url me nonce action).audience = Protocol.audienceOf url.canonical ∧
+      (accessFor url me nonce action).mailbox = Protocol.Concrete.fingerprint me.pub ∧
+      (accessFor url me nonce action).action = action :=
+  ⟨rfl, rfl, rfl⟩
+
 /-- An access signature by `me` (the mailbox's key) for `action` on its mailbox, over a fresh
-    challenge: hex, for the request body. -/
+    challenge, naming this server (`accessFor`): hex, for the request body. -/
 def access (srv : Server) (me : OpenPGP.SecretKeyBlock) (action : Protocol.AccessAction) : IO String := do
-  let mailbox := Protocol.Concrete.fingerprint me.pub
-  let nonce ← challenge srv (Protocol.Concrete.hexOf mailbox)
-  match Protocol.accessBy me (← OpenPGP.KeyGen.now) { nonce, mailbox, action } with
+  let nonce ← challenge srv (Protocol.Concrete.hexOf (Protocol.Concrete.fingerprint me.pub))
+  match Protocol.accessBy me (← OpenPGP.KeyGen.now) (accessFor srv.url me nonce action) with
   | .ok sm => pure (Protocol.Concrete.hexOf sm.serialize)
   | .error e => throw (IO.userError s!"cannot sign the mailbox access: {e}")
 

@@ -60,7 +60,10 @@ one profile never interleave: the second is refused.
   former keys (`receiveAllKeys`); each key's messages are their own streams, numbered, held and
   skipped apart (D26, Stage 47).
 
-Proved: `ServerConfig.cursor_setCursor`, the cursor saved is the one read back.
+Proved: `ServerConfig.cursor_setCursor`, the cursor saved is the one read back;
+`pageCursor_received` (Stage 55, D40), the cursor after a page is the old one or the id of a
+message the page held, never a number the server chose, so the client asks to delete only what it
+was handed.
 -/
 
 namespace LeanChat.Client
@@ -188,13 +191,53 @@ def reportReleased (me : SecretKeyBlock) (contacts : List Contact) (id : Nat) (r
       report (.heldRejected (senderName contacts h.fromFpr) h.seq (explainRejection me contacts h.wire r))
   return n
 
+/-- **The cursor after a page** (Stage 55, D40, red-team round 2 S3): the largest id among the
+    messages the page held, or the old cursor `after` if none is larger. The server's own `next` is
+    not used: the server chose it, and a larger one would make the client skip messages, and sign
+    their deletion unread. -/
+def pageCursor (after : Nat) (ids : List Nat) : Nat := ids.foldl max after
+
+theorem foldl_max_mem (a : Nat) (ids : List Nat) : ids.foldl max a = a ∨ ids.foldl max a ∈ ids := by
+  induction ids generalizing a with
+  | nil => simp
+  | cons j js ih =>
+    simp only [List.foldl_cons, List.mem_cons]
+    rcases ih (max a j) with h | h
+    · rw [h]
+      rcases Nat.le_total a j with hj | hj
+      · exact .inr (.inl (Nat.max_eq_right hj))
+      · exact .inl (Nat.max_eq_left hj)
+    · exact .inr (.inr h)
+
+theorem foldl_max_ge (a : Nat) (ids : List Nat) : a ≤ ids.foldl max a ∧ ∀ i ∈ ids, i ≤ ids.foldl max a := by
+  induction ids generalizing a with
+  | nil => simp
+  | cons j js ih =>
+    obtain ⟨h1, h2⟩ := ih (max a j)
+    simp only [List.foldl_cons, List.mem_cons]
+    refine ⟨Nat.le_trans (Nat.le_max_left a j) h1, ?_⟩
+    rintro i (rfl | hi)
+    · exact Nat.le_trans (Nat.le_max_right a i) h1
+    · exact h2 i hi
+
+/-- **The cursor never passes what was received** (D40): it is the old cursor or the id of a
+    message in the page; it does not go back; and every message of the page is at or below it. So
+    the client deletes (up to its cursor) only what it was handed and has handled, or what was
+    already behind its cursor: from an honest server, whose page holds every stored message after
+    the cursor up to its last, that is every message up to the cursor. -/
+theorem pageCursor_received (after : Nat) (ids : List Nat) :
+    (pageCursor after ids = after ∨ pageCursor after ids ∈ ids) ∧ after ≤ pageCursor after ids ∧
+      ∀ i ∈ ids, i ≤ pageCursor after ids :=
+  ⟨foldl_max_mem after ids, (foldl_max_ge after ids).1, (foldl_max_ge after ids).2⟩
+
 /-- Fetch the mailbox of the profile's key `key` (default: its current key) from its cursor, page by
     page (at most `pageSize` messages each, each read signed by that key, Stage 49), and receive each
     message with that key
     (`Client.receiveOne`: checks 1–6, early messages held, held messages released in order, each in
     its stream, D26). What a message changes is saved (inbox, then held messages) before `report` is
     called; the cursor is saved after each page, and then the server is asked to delete the messages
-    up to it. At the end, `waiting` says what is still held. The
+    up to it. The cursor is the largest id the page held (`pageCursor`, Stage 55, D40), never a
+    number the server chose. At the end, `waiting` says what is still held. The
     caller holds the profile lock (`receiveNew`, or `chat` for its whole session). -/
 def receiveHeld (p : Profile) (srv : Remote.Server) (report : Fetched → IO Unit) (pageSize : Nat := 50)
     (key : Option SecretKeyBlock := none) : IO InboxResult := do
@@ -209,6 +252,7 @@ def receiveHeld (p : Profile) (srv : Remote.Server) (report : Fetched → IO Uni
     let mut res : InboxResult := {}
     repeat
       let page ← Remote.fetch srv me after pageSize
+      let next := pageCursor after (page.messages.map (·.id))
       for m in page.messages do
         match decodeWire m.message with
         | .error e =>
@@ -229,9 +273,10 @@ def receiveHeld (p : Profile) (srv : Remote.Server) (report : Fetched → IO Uni
             report (.rejected m.id (explainRejection me contacts w r))
           let (nd, nr) ← reportReleased me contacts m.id report released
           res := { res with delivered := res.delivered + nd, rejected := res.rejected + nr }
-      -- No progress: an empty page (or a server that does not advance).
-      if page.next ≤ after then break
-      after := page.next
+      -- No progress: an empty page. The cursor is the largest id received (`pageCursor`), never the
+      -- server's `next` (Stage 55, D40).
+      if next ≤ after then break
+      after := next
       p.saveServerConfig ((← p.loadServerConfig).setCursor url mailbox after)
       -- Everything up to the cursor is saved (inbox, held messages) or was rejected: the server may
       -- delete it (Stage 49), which keeps the mailbox from filling. If that fails, the next

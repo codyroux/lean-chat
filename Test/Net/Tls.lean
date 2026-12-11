@@ -324,7 +324,8 @@ def serverSuite : Suite := .mk "tls-server" do
     let nonce := ((Lean.Json.parse ((rc.splitOn "\r\n\r\n").getLastD "")).toOption.bind fun j =>
       (j.getObjValAs? String "nonce").toOption).bind Hex.decode
     let acc := match nonce.map fun n => Protocol.accessBy a LeanChat.Test.Server.Api.now
-        { nonce := n.toList, mailbox := fingerprint a.pub, action := .read } with
+        { nonce := n.toList, mailbox := fingerprint a.pub, action := .read,
+          audience := Protocol.audienceOf s!"https://127.0.0.1:{port}" } with
       | some (.ok sm) => hexOf sm.serialize
       | _ => ""
     let (r, _) ← tlsRequest port pin (request "POST" s!"/v1/mailbox/{box}/read"

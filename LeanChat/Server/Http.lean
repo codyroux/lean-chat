@@ -30,7 +30,14 @@ written. Each request gets 16 random bytes from `Crypto.Random`, the nonce of a 
 
 With `--tls-cert FILE --tls-key FILE` (Stage 20), the server speaks HTTPS only: each connection is
 wrapped in TLS (`Net.Tls.serve`, BearSSL's engine) and the same handler runs over it. The files are
-read and checked at startup (an EC key that belongs to the certificate).
+read and checked at startup (an EC key that belongs to the certificate). Without them, the server
+listens only on loopback (Stage 55, D41, `Config.check`): over plain HTTP, anyone on the path could
+relay a user's access signatures. Behind a TLS proxy, it listens on 127.0.0.1 with `--public-url`.
+
+**The server's URLs** (Stage 55, D39). A mailbox access statement names the server the client
+meant (`Protocol.Access`). The server accepts its `--public-url`s, or by default its listen
+address, with the `localhost` form on loopback (`Config.audiences`). They are set in the state once
+the port is bound, and printed at startup.
 -/
 
 namespace LeanChat.Server
@@ -48,10 +55,32 @@ structure Config where
   log : Bool := true
   /-- Keep the state in this directory (`log.jsonl`); `none`: in memory only. -/
   dataDir : Option System.FilePath := none
-  /-- Serve HTTPS with these credentials; `none`: plain HTTP. -/
+  /-- Serve HTTPS with these credentials; `none`: plain HTTP, only on loopback (Stage 55, D41). -/
   tls : Option Net.Tls.ServerCredentials := none
+  /-- The URLs clients use for this server (`--public-url`, Stage 55, D39): an access statement
+      must name one of them. Empty: the listen address (`Config.audiences`). -/
+  publicUrls : List Net.Url := []
 
 def Config.scheme (c : Config) : String := if c.tls.isSome then "https" else "http"
+
+/-- **The server's own URLs**, canonical (`Net.Url.canonical`), with the port it listens on: the
+    `--public-url`s, or else its listen address, with the `localhost` form too on loopback. What
+    an access statement must name (`State.audiences`, D39). -/
+def Config.audiences (c : Config) (port : UInt16) : List String :=
+  if !c.publicUrls.isEmpty then c.publicUrls.map Net.Url.canonical
+  else
+    let at_ (host : String) : String :=
+      Net.Url.canonical { https := c.tls.isSome, host, port, target := "/" }
+    let host := toString c.host
+    if Net.isLoopbackHost host then [at_ host, at_ "localhost"] else [at_ host]
+
+/-- **Plain HTTP only on loopback** (Stage 55, D41), and an address clients can name. -/
+def Config.check (c : Config) : Except String Unit := do
+  let host := toString c.host
+  if c.tls.isNone && !Net.isLoopbackHost host then
+    throw s!"plain HTTP is served only on loopback (127.x.x.x), not on {host}: give --tls-cert and --tls-key, or listen on 127.0.0.1 behind a TLS proxy (with --public-url https://…)"
+  if host == "0.0.0.0" && c.publicUrls.isEmpty then
+    throw "--host 0.0.0.0: give --public-url, the URL clients use for this server (access signatures name it)"
 
 /-- The `Std.Http.Server` configuration: our body limit, short timeouts. -/
 def Config.http (c : Config) : Std.Http.Config :=
@@ -156,11 +185,17 @@ def Handler.new (config : Config) : IO Handler := do
 /-- Serve with `h`; returns the server (to stop it) and the address it listens on. -/
 def Handler.serve (h : Handler) : Async (Std.Http.Server × Net.SocketAddress) := do
   let config := h.config
+  if let .error e := config.check then throw (IO.userError e)
   let addr : Net.SocketAddress := .v4 ⟨config.host, config.port⟩
   let server ← match config.tls with
     | some creds => Net.Tls.serve addr h creds config.http
     | none => Std.Http.Server.serve addr h config.http
-  return (server, server.localAddr.getD (.v4 ⟨config.host, config.port⟩))
+  let bound := server.localAddr.getD (.v4 ⟨config.host, config.port⟩)
+  let port := match bound with
+    | .v4 a => a.port
+    | .v6 a => a.port
+  h.state.atomically (modify fun st => { st with audiences := config.audiences port })
+  return (server, bound)
 
 /-- Start serving; returns the server (to stop it) and the address it listens on. -/
 def start (config : Config) : Async (Std.Http.Server × Net.SocketAddress) := do
@@ -176,6 +211,10 @@ def runForever (config : Config) : IO Unit := do
     out.putStrLn s!"lean-chat-server listening on {config.scheme}://{addr}"
     if let some creds := config.tls then
       out.putStrLn s!"TLS key pin (clients use: --server-pin '{creds.pin}')"
+    let port := match addr with
+      | .v4 a => a.port
+      | .v6 a => a.port
+    out.putStrLn s!"mailbox access accepted for: {", ".intercalate (config.audiences port)}"
     if config.log then
       out.putStrLn (if h.loadNote.isEmpty then "no --data: the state is kept in memory only" else h.loadNote)
     out.flush
@@ -184,15 +223,18 @@ def runForever (config : Config) : IO Unit := do
 def serveUsage : String :=
   "usage: lean-chat-server serve [--data DIR] [--host 127.0.0.1] [--port 8080] [--max-body BYTES]\n" ++
   "                              [--max-mailbox N] [--max-mailbox-bytes BYTES] [--max-registrations N]\n" ++
-  "                              [--max-challenges N] [--tls-cert FILE --tls-key FILE] [--quiet]\n" ++
+  "                              [--max-challenges N] [--tls-cert FILE --tls-key FILE]\n" ++
+  "                              [--public-url URL]... [--quiet]\n" ++
   "       --data keeps users and mailboxes in DIR/log.jsonl (without it, in memory only)\n" ++
   "       --max-mailbox: messages a mailbox holds; a full one refuses new posts (default 10000)\n" ++
   "       --max-mailbox-bytes: bytes a mailbox holds, the same way (default 67108864, 64 MiB)\n" ++
   "       --max-registrations: registrations from one address per hour (default 10)\n" ++
   "       --max-challenges: open read challenges per mailbox (default 8)\n" ++
   "       --tls-cert, --tls-key: serve HTTPS (PEM certificate chain, unencrypted EC key;\n" ++
-  "         scripts/gen-dev-cert.sh makes a self-signed pair)\n" ++
-  "       --port 0 picks a free port; --host 0.0.0.0 listens on every interface"
+  "         scripts/gen-dev-cert.sh makes a self-signed pair); without them, only a loopback --host\n" ++
+  "       --public-url: a URL clients use for this server (repeatable; default: the listen address).\n" ++
+  "         Mailbox access signatures name it; behind a TLS proxy, give the proxy's https:// URL\n" ++
+  "       --port 0 picks a free port; --host 0.0.0.0 listens on every interface (needs --public-url)"
 
 /-- The `--tls-cert` and `--tls-key` values, and the other arguments. -/
 def takeTlsArgs : List String → Option String × Option String × List String
@@ -203,7 +245,7 @@ def takeTlsArgs : List String → Option String × Option String × List String
 
 /-- `serve [--data DIR] [--host H] [--port P] [--max-body N] [--max-mailbox N]
     [--max-mailbox-bytes N] [--max-registrations N] [--max-challenges N]
-    [--tls-cert FILE --tls-key FILE] [--quiet]`. -/
+    [--tls-cert FILE --tls-key FILE] [--public-url URL]... [--quiet]`. -/
 def serveCmd (args : List String) : IO UInt32 := do
   let rec parse (c : Config) : List String → Except String Config
     | [] => .ok c
@@ -215,6 +257,9 @@ def serveCmd (args : List String) : IO UInt32 := do
       | some p => if p < 65536 then parse { c with port := p.toUInt16 } rest else .error "--port: at most 65535"
       | none => .error s!"--port: not a number: {v}"
     | "--data" :: v :: rest => parse { c with dataDir := some v } rest
+    | "--public-url" :: v :: rest => match LeanChat.Net.Url.parseServer v with
+      | .ok u => parse { c with publicUrls := c.publicUrls ++ [u] } rest
+      | .error e => .error s!"--public-url: {e}"
     | "--max-mailbox" :: v :: rest => match v.toNat? with
       | some n => if n > 0 then parse { c with limits := { c.limits with maxMailbox := n } } rest
                   else .error "--max-mailbox: at least 1"

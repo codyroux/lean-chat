@@ -90,6 +90,25 @@ def suite : Suite := .mk "mailbox-access" do
     let page ← Remote.fetch srv (← pa.loadSecret)
     checkEq "F4b: ids are per mailbox: alice's first message is 1, whatever bob's box held"
       (page.messages.map (·.id)) [1]
+    -- Stage 55 (D39): a server with --public-url accepts access only for that URL. Reached at
+    -- another address, it refuses, naming its URL, so the operator sees what to add.
+    let pub ← IO.ofExcept (Net.Url.parseServer "https://chat.example/lc")
+    let cfg2 : LeanChat.Server.Config := { port := 0, log := false, publicUrls := [pub] }
+    let (s2, addr2) ← Std.Async.Async.block (LeanChat.Server.start cfg2)
+    try
+      let port2 := match addr2 with
+        | .v4 a => a.port
+        | .v6 a => a.port
+      let srv2 ← IO.ofExcept (Remote.Server.parse s!"http://127.0.0.1:{port2}")
+      let bob ← (← Profile.resolve (some home.toString) (some "bob")).loadSecret
+      discard <| Remote.register srv2 "bob" (armorKey bob.pub)
+      let r ← (Remote.fetch srv2 bob).toBaseIO
+      check "D39: a server whose --public-url is https://chat.example/lc, read at 127.0.0.1: 401, naming its URL"
+        (match r with
+         | .error e => contains (toString e) "another server" && contains (toString e) "https://chat.example:443/lc"
+         | .ok _ => false)
+    finally
+      Std.Async.Async.block s2.shutdown
   finally
     IO.FS.removeDirAll home
     Std.Async.Async.block server.shutdown

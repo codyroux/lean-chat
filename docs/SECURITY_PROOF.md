@@ -176,7 +176,11 @@ In a run:
 
 This model contains no assumption.
 
-**The client is those steps.**
+**The client is those steps**, for a client whose contacts are the run's pins. Until Stage 56,
+that is an unregistered hypothesis of each theorem below, and as stated (an equality of lists) it
+fails once a contact rotates while another is pinned. The model also cannot pin a key during a run,
+so a contact pinned again after a suspension (D23) matches no run (red-team round 2, S4; Stage 56,
+PLAN.md §10.6, restates it by lookup, registers it, and proves the contact operations keep it).
 - `Security.accept_exec`: `Client.accept` is the receiving step. It is the function that
   `lean-chat open`, `inbox` and `chat` run, also on held messages. It needs the client's saved inbox
   to record what it delivered (`localStateIntegrity`).
@@ -261,7 +265,8 @@ building the symbolic run from the real one:
   wraps its session key for the recipient alone. The other bytes honest clients send carry no
   message text:
   - rotation notices and revocations name keys;
-  - access signatures (Stage 49) sign a nonce, a mailbox and an action;
+  - access signatures (Stage 49) sign a nonce, a mailbox, an action and, since Stage 55, the
+    server's URL;
   - the outbox re-posts a message's bytes unchanged.
 
   The client also keeps plaintext on disk (inbox, outbox, archives), which `localSecrecy` covers.
@@ -333,9 +338,12 @@ None of the theorems above needs the server: it is the attacker. Since Stage 49 
 (`Server.Api`), with no assumption:
 - `read_authorized`, `delete_authorized`, `authorize_ok`: reading a mailbox, or deleting from it,
   succeeds only with a signature by the mailbox's own key over a challenge the server issued for
-  that mailbox, still open and unexpired, for that action; the challenge then closes
-  (`read_single_use`). Anyone may still post to a mailbox: the server does not learn who writes to
-  whom.
+  that mailbox, still open and unexpired, for that action, **naming this server** (one of its URLs,
+  Stage 55); the challenge then closes (`read_single_use`). Anyone may still post to a mailbox: the
+  server does not learn who writes to whom.
+- `authorize_other_server` (Stage 55, red-team round 2, S3): an access statement that names none of
+  the server's URLs is refused, whatever its signature. So a signature the owner's client made for
+  one server, even one that relayed this server's challenge, opens nothing here.
 - `stored_until_deleted` with `handle_deleted`: a message stays in its mailbox until its owner,
   signing, deletes it. Nothing is evicted: a full mailbox refuses new posts (HTTP 507), and the
   sender's client keeps the message in its outbox and says why.
@@ -346,14 +354,23 @@ None of the theorems above needs the server: it is the attacker. Since Stage 49 
 So a third party can no longer drop a user's messages by flooding the mailbox, nor read a mailbox's
 size, timing or ciphertexts. A flood can still fill a mailbox, but the senders are told.
 
-**Until Stage 55, this holds only for a user of one server, over HTTPS** (red-team round 2, S3).
-An access statement names no server. The client signs the challenge of whichever server it talks
-to, and deletes up to the `next` that server returns. So a hostile server that Alice also uses, with
-the same key, can relay an honest server's challenges, and read or empty her mailbox there. So can
-anyone on the path of a plain `http://` connection, who can also move her cursor past messages she
-has not fetched. The theorems above stay true: they are about what the server accepts, and the
-signatures are the owner's. Stage 55 binds each access to the server's URL, takes the client's
-cursor from the ids it received, and allows plain HTTP only on loopback (PLAN.md §10.6, D39–D41).
+**Users of several servers, and the network** (Stage 55, red-team round 2, S3). Until Stage 55 an
+access statement named no server, so a hostile server that Alice also used, with the same key, could
+relay an honest server's challenges and read or empty her mailbox there. Now:
+- the client signs the URL it connects to (`Remote.accessFor`, `accessFor_audience`), in canonical
+  form, and the server accepts only its own (`--public-url`, by default its listen address), so
+  `authorize_other_server` applies;
+- the client's cursor, and what it deletes, come from the ids of the messages it received
+  (`Online.pageCursor_received`), never from the server's `next`: a server cannot make it skip
+  messages, nor sign their deletion unread, by naming a large number;
+- plain HTTP is allowed only on loopback, in the client (`Url.parseServer`, and `Net.request` for
+  every request) and in the server (`Config.check`). Over plain HTTP, anyone on the path could pass
+  the owner's own signatures to the server; on loopback, that is someone on the user's machine,
+  which `localSecrecy` already excludes.
+
+What a URL is worth rests on TLS: that the server at an `https://` URL holds the key the client
+checks (its pin, or a CA's certificate). No theorem covers TLS. A hostile server can still drop its
+own users' messages, as it always could.
 
 Stage 50 (red-team F4c, F4d) bounds what one party can make an honest server hold, and how long one
 request can hold up the others. These are limits, not theorems:

@@ -44,10 +44,16 @@ def armoredMessage (from_ : SecretKeyBlock) (to : KeyBlock) (n : Nat) (body : St
 /-- 16 bytes for a challenge's nonce. -/
 def nonceOf (n : Nat) : List UInt8 := (List.range 16).map fun i => UInt8.ofNat (n + i)
 
+/-- The URL the pure tests' server has (Stage 55): what their access statements name. -/
+def testUrl : String := "http://127.0.0.1:8080"
+
+/-- An empty server state whose URL is `testUrl`. -/
+def serverState : State := { audiences := [testUrl] }
+
 /-- An access signature by `k` for `action` on `mailbox` (default: its own) over `nonce`, in hex. -/
 def accessHex (k : SecretKeyBlock) (nonce : List UInt8) (action : AccessAction)
-    (mailbox : List UInt8 := fingerprint k.pub) : String :=
-  match accessBy k now { nonce, mailbox, action } with
+    (mailbox : List UInt8 := fingerprint k.pub) (url : String := testUrl) : String :=
+  match accessBy k now { nonce, mailbox, action, audience := audienceOf url } with
   | .ok sm => hexOf sm.serialize
   | .error _ => ""
 
@@ -63,7 +69,7 @@ def apiSuite : Suite := .mk "server-api" do
   let b ← bob
   let reg (name : String) (key : String) : Server.Request :=
     { method := "POST", target := "/v1/users", body := jsonBody [("name", name), ("publicKey", key)] }
-  let (st, rs) := runAll {} [
+  let (st, rs) := runAll serverState [
     reg "alice" (armorKey a.pub),
     reg "alice" (armorKey b.pub),
     reg "bob" (armorKey b.pub),
@@ -162,7 +168,8 @@ def apiSuite : Suite := .mk "server-api" do
   checkEq "expired challenges do not count" (route (now + 301) stMany
     { method := "POST", target := s!"/v1/mailbox/{boxB}/challenge", fresh := nonceOf 50 }).2.status 201
   -- Access signatures are their own context (`Protocol.Access`).
-  let stmt : AccessAction × Access := (.read, { nonce := nonceOf 70, mailbox := fingerprint b.pub, action := .read })
+  let stmt : AccessAction × Access :=
+    (.read, { nonce := nonceOf 70, mailbox := fingerprint b.pub, action := .read, audience := audienceOf testUrl })
   match accessBy b now stmt.2 with
   | .ok sm =>
     check "an access signature is not a chat message (check 3)" (checkChatTag sm.sig matches .error _)
@@ -177,7 +184,45 @@ def apiSuite : Suite := .mk "server-api" do
   | .error e => check "signMessage" false e
   checkEq "the access statement reads back" (Access.decode (Access.encode { stmt.2 with action := .delete 77 }))
     (.ok { stmt.2 with action := .delete 77 })
-  check "a read naming an upto is refused" (Access.decode ((Access.encode stmt.2).dropLast ++ [1]) matches .error _)
+  check "a read naming an upto is refused" (Access.decode ((Access.encode stmt.2).set 60 1) matches .error _)
+  checkEq "the statement is 93 bytes and ends with the server's audience"
+    ((Access.encode stmt.2).length, (Access.encode stmt.2).drop 61) (93, audienceOf testUrl)
+  -- Stage 55 (red-team round 2, S3): a statement names its server.
+  let v1 := [0x4C, 0x43, 0x61, 0x31] ++ ((Access.encode stmt.2).take 61).drop 4
+  check "a statement from before Stage 55 (LCa1, no server) is refused, asking to upgrade"
+    (match Access.decode v1 with | .error e => contains e "upgrade" | .ok _ => false)
+  let (stO, _) := route now st { method := "POST", target := s!"/v1/mailbox/{boxB}/challenge", fresh := nonceOf 71 }
+  let readFor (url : String) (st : State) : Server.Response :=
+    let body := jsonBody [("access", accessHex b (nonceOf 71) .read (url := url))]
+    (route now st { method := "POST", target := s!"/v1/mailbox/{boxB}/read", body }).2
+  let rOther := readFor "https://evil.example:443" stO
+  check "S3: a read Bob signed for another server: 401, naming this server's URL"
+    (rOther.status == 401 && contains (errOf rOther) "another server" && contains (errOf rOther) testUrl) (errOf rOther)
+  checkEq "the same read, signed for this server: 200" (readFor testUrl stO).status 200
+  checkEq "a server listing other URLs refuses it" (readFor testUrl { stO with audiences := ["https://other.example:443"] }).status 401
+  -- The server's URLs (D39) and plain HTTP only on loopback (D41).
+  let canon (s : String) : String := match Net.Url.parse s with
+    | .ok u => u.canonical
+    | .error e => e
+  checkEq "canonical URLs: case, default port, trailing slash and query do not matter"
+    [canon "HTTP://Example.org/chat/", canon "http://example.org:80/chat?x=1", canon "https://h.example"]
+    ["http://example.org:80/chat", "http://example.org:80/chat", "https://h.example:443"]
+  checkEq "a server on loopback accepts its address and the localhost form"
+    (({} : Server.Config).audiences 8080) ["http://127.0.0.1:8080", "http://localhost:8080"]
+  let pub := match Net.Url.parseServer "https://chat.example/lc/" with
+    | .ok u => [u]
+    | .error _ => []
+  checkEq "with --public-url, exactly those" (({ publicUrls := pub } : Server.Config).audiences 8080)
+    ["https://chat.example:443/lc"]
+  check "plain HTTP on loopback: allowed" ((({} : Server.Config).check) matches .ok _)
+  check "plain HTTP on another address: refused"
+    ((({ host := .ofParts 192 0 2 1 } : Server.Config).check) matches .error _)
+  check "0.0.0.0 without --public-url: refused (even with TLS, no URL to name)"
+    ((({ host := .ofParts 0 0 0 0, publicUrls := [] } : Server.Config).check) matches .error _)
+  checkEq "the client's URL rule"
+    (["http://127.0.0.1:1", "http://localhost", "http://127.1.2.3", "https://example.org", "http://example.org",
+      "http://192.168.1.5", "http://0127.0.0.1"].map fun s => (Net.Url.parseServer s) matches .ok _)
+    [true, true, true, true, false, false, false]
   -- Size limit.
   let small : State := { st with limits := { maxMessageBytes := 100 } }
   checkEq "a message over the size limit: 413" (route now small (post boxB m1)).2.status 413

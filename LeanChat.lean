@@ -142,7 +142,7 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
   `contact`, `seal`, `open`, `skip`, and `keygen` for profiles.
 * `LeanChat.OpenPGP.KeyFile` — keys and fingerprints as files and text (shared by client and server).
 * `LeanChat.Protocol.Access` — mailbox access signatures, with their own tag, over a server challenge
-  (Stage 49, D30).
+  (Stage 49, D30), naming the server's URL (Stage 55, D39: `audienceOf`).
 * `LeanChat.Server.Api` — the server's API as a pure function, its changes as events (with mailbox and
   log lemmas; Stage 49: signed reads and deletes, no eviction, per-mailbox ids, with the proofs of what
   an honest server adds; Stage 50: `prepare` without the state and `commit` with it, `commit_prepare`,

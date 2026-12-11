@@ -71,7 +71,8 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S52 Re-test and close | ✅ done | §10.5. Every reproduction in the red-team report is a regression test (`red-team`, `red-team-live`: 36 checks, named by finding); `docs/RED_TEAM.md` has the resolution table (finding, stage, outcome, theorems and rules, tests, what remains); SECURITY_PROOF §5 names what remains (availability, timing, squatting, a stolen retired key) |
 | S53 Assumptions that can hold | ✅ done | §10.6, red-team round 2 S1, D33–D35. The cryptographic assumption is a property of the run (`DolevYao.NoForgery w evs`: each message accepted and each notice adopted in this run is one the attacker could build), not of every run; `recv` takes the bytes it accepts from the `wire` event just before it. `dolevYaoSound` needs no assumption. Proved: non-vacuity (`assumptions_satisfiable`, a run with an honest delivery and rotation), sharpness (`noForgery_excludes_forgery`, the red team's run). `trust-report`'s witness rule: every assumption a theorem takes appears in a witness's conclusion. Docs restated |
 | S54 Confidentiality, stated precisely | ✅ done | §10.6, red-team round 2 S2, D36–D38. Byte-level secrecy is probabilistic (IND-CCA) and this model cannot state it: the docs present concrete confidentiality as symbolic, and the register names IND-CCA as a claim with no Lean counterpart. `confidentiality` is stated of the run's own abstraction. Proved on bytes: `compose_bytes`, `sent_bytes_sealed` (an honest send's bytes: one PKESK for the recipient's genuine encryption subkey, then the SEIPD encryption of the signed envelope). The limit as a theorem: `secrecy_ignores_wire` |
-| S55 Access bound to a server | ⏳ planned | §10.6, red-team round 2 S3, D39–D41. An access statement names the server's URL (`"LCa2"`, the SHA-256 of the canonical URL), and the server accepts only its own URLs (`--public-url`), so a signature made for one server cannot be used at another (`authorize_other_server`). The client's cursor, and what it deletes, come from the ids it received, not from the server's `next` (`pageCursor_received`). Plain HTTP only on loopback, in the client and the server |
+| S55 Access bound to a server | ✅ done | §10.6, red-team round 2 S3, D39–D41. An access statement names the server's URL (`"LCa2"`, the SHA-256 of the canonical URL), and the server accepts only its own URLs (`--public-url`), so a signature made for one server cannot be used at another (`authorize_other_server`). The client's cursor, and what it deletes, come from the ids it received, not from the server's `next` (`pageCursor_received`). Plain HTTP only on loopback, in the client and the server |
+| S56 Contacts in the run | ⏳ planned | §10.6, red-team round 2 S4, D42–D46. The client's contacts agree with the run's pins by lookup (`ContactsAgree`; as list equality, the hypothesis was false after a contact's rotation). `Exec.pin` (an out-of-band pin during a run) with `keyBinding` over the run; a user's own rotation carries its pins. Each contact operation is proved to be `pin`, `adopt` or `unpin` steps, and `contactsIntegrity` is registered, with a witness. Per person: the hypothesis is about the chain of the sender's pin, so a re-pin after D23 restores the guarantee |
 
 ---
 
@@ -2199,8 +2200,7 @@ user after Stage 48 (a full mailbox refuses new posts; old messages are never dr
 ### 10.6 Red-team round 2 (S53–)
 
 **Source.** `red-team-report/` round 2 (audit of `498d2f3`, 2026-12-10): five findings about the
-specification, S1–S5. This section plans S1–S3, one stage each (S53–S55). S4 and S5 are planned
-after them.
+specification, S1–S5. This section plans S1–S4, one stage each (S53–S56). S5 is planned after them.
 
 **S1, checked.** The report's `proofs/Vacuity.lean` compiles against `498d2f3`, with standard
 axioms only. In any deployment where honest `B` has pinned honest `A`, and `A`'s client can compose a
@@ -2524,3 +2524,123 @@ server's real messages, which are kept but never fetched, until ids pass it.
 - **What remains.** A hostile server can still drop its own users' messages, as it always could.
   Over HTTPS, everything rests on the client checking the server's key (the pin or CA given at
   `register`). No theorem covers TLS.
+
+*As built (S55):* as planned, with these choices.
+- **The cursor is the largest id received, and the page's order is not checked.** The plan refused
+  a page whose ids were not strictly increasing after the cursor. The hostile-server suite
+  (`e2e-evil`) has the server repeat and reorder messages within a page, which the receive layer
+  already handles (numbering, holding, replays), and the check added nothing to D40: a server that
+  can make up messages can as well send an increasing page ending in a huge id. What D40 needs is
+  that the cursor be an id the client was handed, never a number the server chose. So
+  `pageCursor after ids` is the largest of `after` and the page's ids, and `pageCursor_received`
+  states: it is `after` or one of the ids, at least `after`, and at least every id of the page.
+- **The URL rule in two places.** `Url.parseServer` refuses a plain `http://` URL to a host that is
+  not loopback when a server is named (`Remote.Server.parse`, `--public-url`), with
+  `Url.parseServer_allowed`. `Net.request` refuses it for every request, so `dev http-get` and
+  `http-post` are covered too. Loopback is `localhost` or a plainly written 127.x.x.x
+  (`isLoopbackHost`).
+- **The server's URLs.** `State.audiences` holds canonical URLs (`Url.canonical`: scheme, host, the
+  port always written, the base path without query or trailing `/`), and the statement their
+  SHA-256 (`audienceOf`). `Handler.serve` sets them once the port is bound, from
+  `Config.audiences`, and the server prints them. `Config.check` refuses plain HTTP off loopback,
+  and `--host 0.0.0.0` without `--public-url`. `read_isolated` gains the hypothesis that the two
+  states have the same URLs.
+- **An old statement** (`"LCa1"`, 61 bytes) is recognized only to be refused, saying to upgrade.
+- **The relay, live.** The hostile test server's `relay` mode (`Test/E2E/Evil.lean`) is the report's
+  proxy: it hands out challenges fetched from an honest server, records what the client signs, and
+  claims `next = 10^9`. Replayed to the honest server, the read and the delete are refused, and the
+  delete was up to the one id the client received.
+- PROTOCOL_MODEL needed no change: it does not describe the access statement.
+- Suites: `server-api` 68 checks (was 61); `mailbox-access` 15 (was 14); `red-team` 23 (was 19);
+  `red-team-live` 28 (was 20).
+
+**S4, checked**, from the statements.
+- **The hypothesis.** The theorems that tie the client to `Exec` take, at each call, a hypothesis
+  that the client's contacts are the run's pins:
+  - `accept_exec`, `accept_exec_keys`, `release_exec`, `receiveOne_exec` and `skipRelease_exec`
+    take `hc : Client.pinned contacts = pinsOf w evs B`;
+  - `send_exec` takes its lookup form.
+- **Nothing maintains it.** No theorem proves that the contact operations keep it. ASSUMPTIONS.md
+  does not list it, and `trust-report` cannot see it, since it is an inline hypothesis.
+
+Checking it found it worse than the report says: **as stated, it is false after ordinary use.**
+`applyRotation` changes a contact in place, while `CEvent.pinStep` removes the old pin and appends
+the new one. So with contacts `[alice, bob]`, after Alice rotates, the client's `pinned` is
+`[alice', bob]` and `pinsOf` is `[bob, alice']`. The lists differ, so no `*_exec` theorem applies to
+such a client again. `Concrete.receive` and `prepareSend` only look keys up by fingerprint, so the
+hypothesis should have been agreement by lookup.
+
+The model also lacks three things:
+- **A pin made during a run.** `pinsOf` starts from `w.contacts b` and changes only by `adopt` and
+  `unpin`. A key pinned again after `unpin`, as D23 tells the user to do, matches no run.
+- **The user's own rotation** (not in the report). A profile's contacts serve all its keys. In the
+  model, a new key starts from `w.contacts B'`, and copying the pins in as out-of-band pins would
+  put keys adopted by rotation under `keyBinding`, which the user never checked.
+- **The person, after a re-pin.** `authenticity_person` asks that no key `B` adopted a rotation
+  from, anywhere in the run, was leaked. After a D23 suspension and a re-pin, the adoption from the
+  compromised key stays in the run, so the per-person guarantee the user paid for, by checking the
+  fingerprint, cannot be stated.
+
+**Decisions.**
+
+| # | Decision | Alternative | Why |
+|---|---|---|---|
+| D42 | **The client's contacts agree with the run's pins by lookup.** `ContactsAgree w evs B cs := ∀ f, (Client.pinned cs).lookup f = (pinsOf w evs B).lookup f` replaces `hc` in every `*_exec` theorem. | Make `pinStep` keep positions | Receiving and sending only look keys up. Agreement by lookup is what the proofs use, and it does not tie the model to the order of a file. |
+| D43 | **`Exec.pin`: an out-of-band pin during a run, of any key**, as `.pinned B f k`. `keyBinding w evs` covers the initial pins and every `pinned` event: each names the genuine key of its fingerprint. | The step requires the key to be genuine | A wrong out-of-band pin (a user fooled, F4d) is then a run, and the assumption that excludes it is the registered one. A premise inside `Exec` would hide the assumption from `trust-report`. |
+| D44 | **A user's own rotation carries its pins.** After `.rotated A A'`, the pins of `A'` are those of `A`, with where each came from. So `pinsOf` is computed for all keys together. | Pin the contacts again for `A'` (`pin` events) | Keys adopted by rotation would come under `keyBinding`, as if the user had checked them. |
+| D45 | **Each contact operation is a sequence of `Exec` steps, classified as what it is.** `contact add` and `contact fetch --fingerprint` are `pin`, for every key of the profile. `contact remove` is `unpin`. An applied rotation is `adopt`. A revocation, a suspension (D23, D31) and the deletion of former keys are only `unpin`: they never add a live key. | One generic theorem: any change is `unpin`s, then `pin`s | Correct but empty: it would put rotation successors under `keyBinding`. The classification is the content. |
+| D46 | **`Environment.contactsIntegrity`**: the profile's contacts agree with the run's pins for each of its keys (D42). Registered, like `localStateIntegrity`: what it assumes is the disk (`contacts.json` changes only through lean-chat). Its witness is a new profile (no contacts), and D45 proves that every operation keeps it. | Leave it inline | Then `trust-report` lists it, the witness rule checks it, and "every theorem uses no assumption beyond ASSUMPTIONS.md" is true again. |
+
+**S56 · Contacts in the run** (S4)
+- **The model.**
+  - `CEvent.pinned (b f : Fpr) (k : KeyBlock)` and `Exec.pin : Exec w evs → w.honest B →
+    Exec w (.pinned B f k :: evs)`.
+  - `pinsOf w evs : Fpr → Contacts`, all keys together. `pinned` replaces `b`'s pin of `f`;
+    `.rotated A A'` gives `A'` the pins of `A` (D44); `adopt` and `unpin` as before.
+  - `keyBinding w evs` (D43), closed under tails. Its uses (`pinsOf` entries are genuine, the
+    bridge, `sent_bytes_sealed`, the witness) take it of the run.
+  - Every induction on `Exec` gets the `pin` case, and the `rotate` case changes `pinsOf`.
+- **Where each pin came from.**
+  - `pinChain w evs b f`: the keys `b`'s pin of `f` was adopted from, back to the out-of-band pin it
+    started from (initial, or a `pinned` event). The model's counterpart of the client's
+    `Contact.rotationChain`.
+  - `PinsOwned` and `pins_owned` restated with it: a pin's key has the owner of its chain's
+    out-of-band pin, when no key on its chain was leaked.
+  - `authenticity_person` restated with the same hypothesis, about the chain of the sender's pin
+    at delivery, not every adoption in the run. After a re-pin, the chain is the pin itself.
+  - Test: a run where `B` adopts from a key later leaked, then pins the successor again out of
+    band. The per-person conclusion holds there, and did not before.
+- **The client as model (D42).** `accept_exec`, `accept_exec_keys`, `release_exec`,
+  `receiveOne_exec`, `skipRelease_exec` and `send_exec` take `ContactsAgree`, and
+  `contactsIntegrity` for each key in place of `hc`. The proofs change only where `hc` is
+  rewritten: `Concrete.receive` depends on its contacts only by lookup (`receive_congr`).
+- **Contact operations (D45)**, in `Security/Contacts.lean`, each for every key of the profile:
+  - `contactAdd_exec`: adding a contact with key `k` under fingerprint `f` extends the run by
+    `pinned` events and keeps `contactsIntegrity`;
+  - `contactRemove_exec`: `unpinned` events;
+  - `applyRotation_exec`: an applied rotation is `adopted` events. The step's premises come from
+    `applyRotation`: the contact is live, and `verifyRotation` passes for its key. The new key is a
+    key of the deployment (a hypothesis: `w` contains the keys in play);
+  - `applyRevocation_live`, `suspendNamed_live`, `expireFormer_pinned`: these never add a live key
+    nor change one, so they are `unpinned` events (or none). `applyRevocation` is rewritten as a
+    pure function over the list first, if its loop resists the proof. Its behaviour stays the same,
+    and the `contacts-update` suite checks that;
+  - `rotate_exec`: the profile's own rotation is `rotated` and keeps `contactsIntegrity` for the
+    new key (D44).
+- **The register.** `contactsIntegrity` in ASSUMPTIONS (with `localStateIntegrity`), with
+  `contactsIntegrity_initial` as its witness. The USER-GUIDE paragraph on local state names
+  `contacts.json` too.
+- **Docs.** SECURITY_PROOF ("The client is those steps", §5), PROTOCOL_MODEL (`Exec`, `pinsOf`,
+  the client listings), ASSUMPTIONS, RED_TEAM (S4), TESTING, README.
+- **Tests.**
+  - `contacts-exec` (new), on real keys: each operation's events, checked against `pinsOf`.
+  - `red-team` S4: the order counterexample (two contacts, one rotates) agrees by lookup, not as
+    lists; and the re-pin run.
+  - `trust-boundary`: `contactsIntegrity` listed, and covered by its witness.
+
+**Risks.**
+- **`pinsOf` for all keys together** touches every lemma about pins (`pinsOf`, `pinStep`, the
+  simulation's `pinsOf` cases). Most are by cases on the event and should only grow a case.
+- **`pinChain`** is new reasoning about provenance through a run. If it takes over the stage, it
+  becomes S57, and S56 keeps the old per-person hypothesis with D42–D46 done.
+- **`applyRevocation`'s loop.** A rewrite is planned for if needed. Behaviour must not change.

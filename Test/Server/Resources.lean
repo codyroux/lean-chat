@@ -57,7 +57,8 @@ def suite : Suite := .mk "server-resources" do
   let m2 ← armoredMessage a b.pub 2 "two"
   let m3 ← armoredMessage a b.pub 3 "six"
   let budget := m1.utf8ByteSize + m2.utf8ByteSize
-  let (st, _) := runAt now { limits := { maxMailboxBytes := budget } } [reg "alice" a.pub, reg "bob" b.pub]
+  let (st, _) := runAt now { LeanChat.Test.Server.Api.serverState with limits := { maxMailboxBytes := budget } }
+    [reg "alice" a.pub, reg "bob" b.pub]
   let (stB, rs) := runAt now st [post boxB m1, post boxB m2, post boxB m3, post boxA m3]
   checkEq "bytes per mailbox: two messages fit, the third would go over: 507; alice's mailbox is not affected"
     (rs.map (·.status)) [201, 201, 507, 201]
