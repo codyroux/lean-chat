@@ -69,7 +69,8 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S50 Server resources | ✅ done | §10.5, red-team F4c/d. Each request is read and checked (JSON, armor, packets, a new key's checks) by `prepare`, outside the lock; only `commit` runs under it, and `commit_prepare` proves the two are `handle`. Limits: bytes per mailbox (507), registrations per client address per hour (429), open challenges per mailbox, all flags of `serve`. F4d: names are first come, first served; pinning by fingerprint (D25) is the mitigation, in the user guide |
 | S51 Rotation hygiene | ✅ done | §10.5, red-team F5/F6, D31, D32. An honest key names one successor (premise of both `rotate` rules); `two_successors_leaked`, symbolic and concrete. A notice from a key a contact moved away from, naming another key, suspends the contact (`applyRotation_conflict`). `rotate` keeps its notice until the server has it, `rotate --republish` brings the server to the profile's key (signing a lost chain again), retry hints per command; former keys deleted 30 days after the rotation (`--keep-former`). `lean-chat-server rebind` (operator, offline, logged); `keygen` says what the certificate locks |
 | S52 Re-test and close | ✅ done | §10.5. Every reproduction in the red-team report is a regression test (`red-team`, `red-team-live`: 36 checks, named by finding); `docs/RED_TEAM.md` has the resolution table (finding, stage, outcome, theorems and rules, tests, what remains); SECURITY_PROOF §5 names what remains (availability, timing, squatting, a stolen retired key) |
-| S53 Assumptions that can hold | ⏳ planned | §10.6, red-team round 2 S1, D33–D35. The cryptographic assumption becomes a property of the run (`DolevYao.NoForgery w evs`: each message accepted and each notice adopted in this run is one the attacker could build), not of every run; `recv` records the accepted bytes (`CEvent.accepted`). `dolevYaoSound` then needs no assumption. Proved non-vacuity (`assumptions_satisfiable`) and sharpness (`noForgery_excludes_forgery`); `trust-report` requires a witness for every assumption a theorem takes. Docs restated |
+| S53 Assumptions that can hold | ✅ done | §10.6, red-team round 2 S1, D33–D35. The cryptographic assumption is a property of the run (`DolevYao.NoForgery w evs`: each message accepted and each notice adopted in this run is one the attacker could build), not of every run; `recv` takes the bytes it accepts from the `wire` event just before it. `dolevYaoSound` needs no assumption. Proved: non-vacuity (`assumptions_satisfiable`, a run with an honest delivery and rotation), sharpness (`noForgery_excludes_forgery`, the red team's run). `trust-report`'s witness rule: every assumption a theorem takes appears in a witness's conclusion. Docs restated |
+| S54 Confidentiality, stated precisely | ⏳ planned | §10.6, red-team round 2 S2, D36–D38. Byte-level secrecy is probabilistic (IND-CCA) and this model cannot state it: the docs present concrete confidentiality as symbolic, and the register names IND-CCA as a claim with no Lean counterpart (done with the plan). The theorem is pinned to the run's own abstraction (`abstract evs`, `concretize evs`) instead of "some trace". Proved: honest code never puts a message's plaintext on the network (`sent_bytes_sealed`: an honest send's bytes are one PKESK to the recipient's encryption subkey and the SEIPD encryption of the signed envelope). `confidentiality_blind_to_wire` kept as a documented property |
 
 ---
 
@@ -2310,3 +2311,113 @@ probability'") but not its consequence. Two checks could have caught it, and nei
 - **The strength of the statements.** Under `NoForgery`, much of authenticity's content sits in the
   assumption. That is the usual shape of a computational-soundness result, and the docs must say
   so rather than call it "carried over".
+
+*As built (S53):* as planned, with these choices.
+- **No new event kind (D34, simpler).** Instead of `CEvent.accepted`, `Exec.recv` gains the premise
+  `evs.head? = some (.wire x)`: the bytes it accepts are the `wire` event just before it, which the
+  attacker put there (`net`), or an honest send did. The run before the step is still `evs`, so the
+  abstraction's indices do not move (the risk named above did not arise), and every earlier proof
+  needed one more `_` in its `recv` pattern. `NoForgery` reads the bytes at
+  `.delivered … :: .wire x :: evs`.
+- **The actual bytes, not some bytes.** A weaker form was considered: at each delivery, *some*
+  derivable message the client would have accepted. It would make the theorems stronger on paper
+  but drop the IND-CCA content: a run where the attacker re-encrypted a genuine message would
+  satisfy it. The assumption is about the bytes accepted, as planned.
+- **`NoForgery` and `NoForgeryRest`** are recursive on the run, closed under tails
+  (`noForgery_tail`, `noForgeryRest_tail`). `trace_abstract`, `counterpart` and `dolevYaoSound` take
+  it with `localSecrecy` and `signatureDomain` (no longer `keyBinding`). `noForgery_of_rest` proves
+  the leaked-sender, replay, leaked-key and honest-notice cases at each step.
+- **The witness needs no verification hypothesis.** `verifyRotation_rotateTo` proves that a notice
+  `rotateTo` makes verifies under the old key, from `SenderOk` and the contracts, so
+  `assumptions_satisfiable` assumes only what `receive_compose` does, different fingerprints, a
+  `compose` and a `rotateTo` that succeed. Its conclusion lists every assumption it shows, so the
+  witness rule can see them.
+- **The client-state assumptions** are witnessed by the initial state
+  (`localStateIntegrity_initial`, `sendStateIntegrity_initial`); `accept_exec`, `skip_exec` and
+  `send_exec` show each step keeps them.
+- **The client as model.** `accept_exec`, `accept_exec_keys`, `release_exec`, `receiveOne_exec` and
+  `skipRelease_exec` now extend the run by two events per message shown: its bytes (`net`), then the
+  delivery (`recvEvents`, `releasedEvents`).
+- **The witness rule** checks every theorem of `LeanChat.Security`, not only the documented ones. A
+  witness may take only the exempt contracts. The test also shows that, with no witness registered,
+  `authenticity` is flagged: the rule would have caught S1.
+- **Docs.** SECURITY_PROOF ("In one paragraph", §1, §3, §4, §5, how to check), ASSUMPTIONS (the
+  register and its checks), PROTOCOL_MODEL (`Exec`, §6.7, §7.12, §7.14, the client listings, the
+  diagrams), README, RED_TEAM (S1 eliminated), TESTING, and the module docs.
+- Suites: `witness-rule` (6 checks, new); `trust-boundary` 11 (was 10); `protocol-honest` 16 (was
+  15: the witness's hypotheses on real keys); `red-team` 17 (was 16: the report's run is real).
+  The red team's `proofs/Vacuity.lean` no longer compiles: the definitions it refutes are gone, and
+  its run is now `noForgery_excludes_forgery`.
+
+**S2, checked.** The report's `confidentiality_blind_to_wire` still compiles against the code after
+S53, as does its check that the predicate is `Security.confidentiality`'s conclusion verbatim.
+Adding any `wire` event, the plaintext body included, does not change whether the conclusion holds.
+Two things are wrong:
+- **The statement is blind to the network.** It says there is *some* symbolic trace matching the
+  run's observed events (which leave out `wire` events) in which the text is secret.
+- **No assumption covers secrecy.** `NoForgery`, like `ReadDerivable` before it, is about what
+  clients accept (integrity). Nothing connects the symbolic attacker's knowledge to what a real
+  attacker learns from the bytes, and SECURITY_PROOF §3 claimed that `ReadDerivable` did.
+
+**Why it cannot be fixed as S1 was.** Every possibilistic statement of byte-level secrecy tried
+fails:
+- a per-run assumption that the attacker never sends the body assumes the conclusion;
+- putting the attacker's emissions into the abstraction needs a reading of arbitrary bytes as
+  terms, and the plaintext broadcast in the clear reads as attacker junk, so it stays blind;
+- a closure of what the attacker can produce (`Producible`, the report's fix) needs:
+  - the attacker's fresh bytes never to equal a secret body (true only for unguessable bodies, with
+    overwhelming probability);
+  - ciphertexts never to contain the plaintext (true only with overwhelming probability).
+
+  Both are probabilistic.
+
+Confidentiality on bytes is indistinguishability (IND-CCA): probabilistic, and outside a
+possibilistic model.
+
+**Decisions.**
+
+| # | Decision | Alternative | Why |
+|---|---|---|---|
+| D36 | **Byte-level confidentiality is a named computational claim, not a Lean assumption.** The register's prose section names IND-CCA (ECDH Cv25519 with AES key wrap, SEIPDv1 with MDC, fresh session keys) as what carries symbolic confidentiality to the bytes. No `Prop` is added, since no theorem could take it. The docs present concrete confidentiality as symbolic. | A probabilistic formalization; or a Lean `Prop` no theorem takes | The first is a project of its own. The second would be listed by `trust-report` but would only be documentation, and would not pass the witness rule's spirit. |
+| D37 | **Concrete confidentiality is about the run's own abstraction.** `Security.confidentiality` states secrecy of `abstract evs` concretized by `concretize evs`, the counterpart built from the run's bytes, instead of `∃ γ sevs`. | Keep the existential | The proof no longer chooses the trace. The statement stays symbolic, and the docs say so. |
+| D38 | **Proved: honest code never puts the plaintext on the network.** Only network output: the inbox, outbox and archives hold plaintext on disk by design, under `localSecrecy`. | Also local files | Network output is what the attacker sees. Local files are the user's, and already an assumption. |
+
+**S54 · Confidentiality, stated precisely** (S2)
+- **Done with the plan (docs).** SECURITY_PROOF ("In one paragraph", §3, §4 table, §5), ASSUMPTIONS
+  (a prose section "Claims the model cannot state" with IND-CCA), README, PROTOCOL_MODEL,
+  RED_TEAM, and the `Security.lean` docs present concrete confidentiality as symbolic and name
+  IND-CCA.
+- **The theorem pinned to the run.** `Security.confidentiality`, restated:
+  - `Model.Trace (badAgents w) (abstract evs)`;
+  - `evs.filterMap obs = (abstract evs).filterMap (concretize evs).obs`;
+  - for each honest send to an honest recipient, its `sent` event in `abstract evs`, the text
+    secret in `analz (spies (badAgents w) (abstract evs))`, delivered by no one but the recipient.
+
+  Through `trace_abstract` and `concretize_bad`; `Assumptions.counterpart` stays for the others.
+- **Honest code never puts the plaintext on the network.**
+  - `compose_bytes`, about `Concrete.compose`. If it gives `x`, then `x` is `Message.serialize ⟨[p],
+    body⟩`, where:
+    - `p` is the PKESK made for the recipient key's encryption subkey;
+    - `body` is the SEIPD encryption, under the session key `p` wraps, of the signed envelope.
+
+    The plaintext occurs nowhere else in the bytes. Unfolding `Core.compose`, `sealSigned` and
+    `encryptParts`.
+  - `Security.sent_bytes_sealed`. In a run, under `keyBinding`, the bytes of each honest send
+    (the `wire` event after its `sent` event, `Exec.send_at`) are such a message to the
+    recipient's *genuine* encryption subkey.
+  - A note in SECURITY_PROOF on the other honest network output:
+    - rotation notices and revocations carry no message text;
+    - the outbox re-posts the same bytes;
+    - access signatures (S49) sign a nonce, a mailbox and an action.
+- **`confidentiality_blind_to_wire`**, kept as a theorem in the project (with credit). It shows,
+  with no assumption, that the concrete statement holds or fails regardless of any `wire` event:
+  the documented limit, made checkable.
+- **Tests.** `protocol-honest` checks `compose_bytes`' shape on real messages: one PKESK whose key
+  id is the recipient's encryption subkey, and an SEIPD packet; the body's bytes do not occur in
+  the serialized message (a check on these runs, not a theorem). A `red-team` check for S2: a run
+  with the body broadcast is a run (`Exec.net`), and the limit is documented.
+
+**Risks.**
+- None to the proofs: the restated theorem has the same proof, with `γ` and `sevs` fixed.
+- The real change is in what is claimed. Readers must not take "Only Bob can read" as a byte-level
+  theorem. The docs now say so in each place it appears.

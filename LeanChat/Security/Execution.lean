@@ -19,7 +19,9 @@ assumptions that connect the two worlds are in `LeanChat.Trust.Assumptions`.
   - `recv`: an honest user runs **`Concrete.receive`** on any bytes, at any clock reading, with its
     pinned contacts and
     counters giving, for each sender, the number of messages it has delivered from it (`nextOf`:
-    what `Client.State.next` reads from the inbox, see `Security.accept_exec`);
+    what `Client.State.next` reads from the inbox, see `Security.accept_exec`). The bytes are those
+    of the `wire` event just before (Stage 53): the attacker hands them over, and the run records
+    what was accepted, which the cryptographic assumption (`Trust.DolevYao.NoForgery`) is about;
   - `outside`: an honest user's key signs anything, in any context, outside lean-chat (as with gpg);
   - `skip`: an honest user gives up on messages from a sender that never arrived, moving the number
     it expects forward (what `lean-chat skip` does, see `Security.skip_exec`);
@@ -147,7 +149,7 @@ inductive Exec (w : World) : List CEvent → Prop
       Exec w (.wire x :: .sent A B id seq time body :: evs)
   | recv {evs : List CEvent} {B : Fpr} {skB : SecretKeyBlock} {next : Fpr → Nat} {x : List UInt8}
       {e : ByteEnvelope} {now : Nat} :
-      Exec w evs → w.honest B → w.secretKey B = some skB →
+      Exec w evs → evs.head? = some (.wire x) → w.honest B → w.secretKey B = some skB →
       (∀ A, next A = nextOf evs B A) →
       Concrete.receive skB (pinsOf w evs B) now next x = .ok e →
       Exec w (.delivered B e.fromFpr e.msgId e.seq e.timestamp e.body now :: evs)

@@ -30,12 +30,12 @@ give a name locked by a revocation a new key (`lean-chat-server rebind`). Stage 
 every reproduction in the report is a regression test (`lake test -- red-team`), and
 [docs/RED_TEAM.md](docs/RED_TEAM.md) says how each finding was resolved and what remains of it.
 
-**Known problem (red-team round 2, S1).** The cryptographic assumption of the theorems about the
-deployed code (`ReadDerivable`, in `Assumptions`) is false as stated whenever two honest users talk.
-So, for now, the concrete authenticity, confidentiality, ordering and rotation theorems are
-vacuous. The symbolic theorems, the concrete theorems that need no cryptographic assumption, and the
-honest server's theorems are unaffected. Stage 53 fixes the assumption and proves it can hold; see
-[docs/SECURITY_PROOF.md](docs/SECURITY_PROOF.md).
+A second round of the audit found that the cryptographic assumption of the theorems about the
+deployed code was false whenever two honest users talk, so those theorems said nothing. Stage 53
+fixes it: the assumption is now about the run at hand, that nothing in it was forged (`NoForgery`).
+It is proved that it can hold, in a run with an honest delivery and rotation, and that it fails
+exactly when a forgery is accepted. `trust-report` now fails if a theorem takes an assumption that
+no theorem shows can hold.
 
 - **OpenPGP in Lean.** Keys, signatures, encryption and the strict lean-chat message format,
   interoperating with gpg in every direction. C is used only for the primitives (Monocypher, BearSSL),
@@ -57,7 +57,9 @@ honest server's theorems are unaffected. Stage 53 fixes the assumption and prove
     none missing in between, except gaps you chose to skip;
   - *freshness*: no message is shown more than 30 days after it was signed (by your clock).
 
-  These carry over to the deployed code under named, audited assumptions.
+  These carry over to the deployed code under named, audited assumptions. Confidentiality carries
+  over only symbolically: that the bytes reveal nothing about a message is the security of the
+  encryption (IND-CCA), a claim named in the docs but not proved in Lean.
 
 ## Security
 

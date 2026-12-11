@@ -55,6 +55,7 @@ def allSuites : List Suite := [
   LeanChat.Test.Unit.Cli.suite,
   LeanChat.Test.Unit.TrustBoundary.suite,
   LeanChat.Test.Unit.TrustBoundary.referencesSuite,
+  LeanChat.Test.Unit.TrustBoundary.witnessSuite,
   LeanChat.Test.Unit.Encoding.hexSuite,
   LeanChat.Test.Unit.Encoding.base64Suite,
   LeanChat.Test.Unit.Encoding.bigEndianSuite,

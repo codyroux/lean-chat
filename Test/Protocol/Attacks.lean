@@ -1,4 +1,5 @@
 import LeanChat.Protocol.Concrete
+import LeanChat.Protocol.Rotation
 import Test.Framework
 import Test.Util
 import Test.Unit.KeyGen
@@ -91,6 +92,16 @@ def honestSuite : Suite := .mk "protocol-honest" do
   let b ← bob
   for (name, k) in [("Alice", a), ("Bob", b), ("Carol", ← carol), ("Mallory", ← mallory), ("Dana", ← dana)] do
     check s!"{name}'s key meets the hypotheses of Concrete.receive_compose" (meetsTheorem k)
+  -- The witness's other hypotheses (`Security.assumptions_satisfiable`, Stage 53), on the test keys:
+  -- Alice, Bob, and Carol's key standing for Alice's next one have different fingerprints, and the
+  -- notice Alice's key makes naming the next one verifies under it (`verifyRotation_rotateTo`).
+  let c ← carol
+  let notice ← orThrow "rotateTo" (a.rotateTo c.pub created)
+  check "the witness's hypotheses: three different fingerprints, and Alice's notice verifies, naming both keys"
+    ([fingerprint a.pub, fingerprint b.pub, fingerprint c.pub].eraseDups.length == 3 &&
+      match verifyRotation a.pub c.pub notice with
+      | .ok r => r.oldFpr == fingerprint a.pub && r.newFpr == fingerprint c.pub
+      | .error _ => false)
   let w ← send a b.pub (idOf 1) "hello Bob"
   let bobsContacts : Contacts := [pin a.pub]
   let r := receive b bobsContacts created z w

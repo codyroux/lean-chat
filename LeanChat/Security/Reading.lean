@@ -35,7 +35,8 @@ Proved, with no assumption beyond the primitive contracts:
   and counters that agree with the concrete ones. Honest receiving simulates.
 
 What is left for the attacker is whether the term a message reads as could have been built from what
-the attacker knows: the assumption `ReadDerivable` of Stage 39.
+the attacker knows: the assumption `NoForgery`, about the messages accepted in one run (Stage 53;
+Stages 39–52 stated it of every run, which was false).
 -/
 
 namespace LeanChat.Security

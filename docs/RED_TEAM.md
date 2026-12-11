@@ -43,20 +43,18 @@ statements of the theorems. It found S1–S5.
 
 | # | Finding (severity) | Status |
 |---|---|---|
-| S1 | `ReadDerivable` and `RotationDerivable` are false whenever two honest users talk, so the 11 theorems under `Assumptions` are vacuous (Critical, for the claims) | **Confirmed**: the report's Lean proof checks against `498d2f3`. The docs now say so. Fix planned as S53 (PLAN §10.6): a per-run assumption (`NoForgery`), a proved witness that it can hold, and a `trust-report` rule requiring witnesses. |
-| S2 | Concrete `confidentiality` does not mention the bytes (High) | Not yet planned |
+| S1 | `ReadDerivable` and `RotationDerivable` are false whenever two honest users talk, so the 11 theorems under `Assumptions` are vacuous (Critical, for the claims) | **Eliminated in S53.** The report's Lean proof checked against `498d2f3`. The assumption is now `NoForgery w evs`, a property of the run (`recv` records the bytes accepted). Proved: `assumptions_satisfiable` (a run with an honest delivery and rotation where every assumption holds), `noForgery_excludes_forgery` (the report's run fails it), and `dolevYaoSound` with no assumption. `trust-report`'s witness rule fails if a theorem takes an assumption no witness shows can hold. Tests: `witness-rule`, `protocol-honest` (the witness's hypotheses on real keys), `red-team` (the report's run is real). What remains: the step from "negligible probability" to `NoForgery` of the run that happens is the computational-soundness claim, not proved in Lean; and under `NoForgery`, much of authenticity's content sits in the assumption (SECURITY_PROOF §5). |
+| S2 | Concrete `confidentiality` does not mention the bytes (High) | **Confirmed**: `confidentiality_blind_to_wire` checks against the code after S53. Byte-level secrecy is probabilistic (IND-CCA) and cannot be stated in this possibilistic model, so the docs now present confidentiality on the deployed code as symbolic, and the register names IND-CCA as a claim with no Lean counterpart. Planned as S54 (PLAN §10.6): the theorem pinned to the run's own abstraction, and a proof that honest code never puts a message's plaintext on the network. |
 | S3 | Access signatures name no server; the client signs a server-chosen delete (Medium) | Not yet planned |
 | S4 | The `*_exec` theorems assume the client's contacts are the model's pins (Medium-Low) | Not yet planned |
 | S5 | Minor items (Low / Info) | Not yet planned |
 
-S1 touches one entry in round 1's "Theorems and rules" column. F5's
-`Security.two_successors_leaked` takes `Assumptions`, so it is vacuous until S53. F5's other
-theorems still stand: `Model.two_successors_leaked`, `rotSig_unique`, `Exec.rotated_unique` and
-`applyRotation_conflict`. The other theorems in that column take no assumption, or only
-`localStateIntegrity` (F2's `accept_exec_keys`, `release_exec`, `receiveOne_exec`), and are
-unaffected. So the round-1 outcomes stand. The F2 headline below, "the deployed `inbox` is a run of
-the model that `accept_exec` covers", stands as well. But the theorems about such runs that take
-`Assumptions` currently say nothing.
+Until S53, S1 touched one entry in round 1's "Theorems and rules" column: F5's
+`Security.two_successors_leaked` takes `Assumptions`, so it was vacuous. With S53 it holds for every
+run in which nothing was forged, as the other theorems under `Assumptions` do. The other theorems in
+that column took no assumption, or only `localStateIntegrity`, and were never affected. Since S53,
+the client-as-model theorems (`accept_exec`, `receiveOne_exec`, …) extend the run by two events per
+message shown: the bytes handed over, then the delivery.
 
 ## The report's headline, revisited
 

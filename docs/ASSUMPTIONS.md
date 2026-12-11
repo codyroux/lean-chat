@@ -1,13 +1,16 @@
 # Assumptions register
 
 Every assumption that lean-chat's correctness or security relies on, and that is not proved in Lean, is
-listed here. Each one has a formal counterpart in `LeanChat/Trust/` (see `docs/PLAN.md` §6.4). The
+listed here. Each one has a formal counterpart in `LeanChat/Trust/` (see `docs/PLAN.md` §6.4), except
+those in the last section, which this model cannot state. The
 `trust-report` executable checks mechanically that:
 
 - foreign code (`@[extern]`), implementation overrides (`@[implemented_by]`) and `opaque` constants appear
   only in `LeanChat.Trust.*`;
 - no `axiom` is declared, so assumptions enter theorems only as explicit hypotheses;
-- no declaration depends on `sorry` or any axiom beyond `propext`, `Classical.choice` and `Quot.sound`.
+- no declaration depends on `sorry` or any axiom beyond `propext`, `Classical.choice` and `Quot.sound`;
+- every assumption a security theorem takes can hold: it appears in the conclusion of a registered
+  witness theorem (Stage 53; the primitive contracts are exempt).
 
 It lists every stated assumption: each `Prop`-valued definition or structure under `LeanChat.Trust`.
 For each documented theorem of `LeanChat.Security`, it prints the assumptions its statement takes and
@@ -74,18 +77,28 @@ assumption). These are the assumptions they take. `Assumptions` bundles those th
 | `Environment.signatureDomain` | Signatures an honest key makes outside lean-chat never carry a lean-chat tag: neither the chat tag nor (Stage 45) the rotation tag | The tags (`protocol@lean-chat=v1`, `rotation@lean-chat=v1`) are notations that ordinary gpg signing never adds. Within lean-chat (Stage 48, red-team F3), only the protocol makes them: the chat tag only through `Concrete.scheme` (called by `compose`, on an envelope it encoded) and the guarded developer signing, the rotation tag only through `rotateTo` (`trust-report`'s reference rules). `lean-chat dev pgp-sign` and `dev seal` sign without a tag unless given `--chat-tag`, which refuses envelopes and notices (`devSignTagged_not_received`: no client accepts a message holding such a signature). What remains is a user who signs envelope bytes by hand with gpg and the lean-chat notation |
 | `Environment.localStateIntegrity` | An honest client's state records every message it delivered with a key (so the number it expects from each sender at that key is the run's) | Durable atomic writes of the inbox, from which the counters are read, and the profile lock (Stage 15). Since Stage 47 the inbox counts per sender and receiving key, so one profile holds it for its current key and its former ones at once (`receiveOne_exec`). The assumption covers what the code cannot: restoring an old backup, or using a key from two profiles or devices |
 | `Environment.sendStateIntegrity` | An honest client numbers its next message to each contact with how many it sent that contact (Stage 34) | `sent.json` holds the counters and is written, with the message in the outbox, before the message leaves (D11). The assumption covers what the code cannot: restoring an old backup, or sending from two profiles or devices with one key |
-| `Environment.wellFormedKeys` | Honest users' keys are as `lean-chat keygen` makes them: a consistent Ed25519 primary key and exactly one decryption subkey, a consistent Cv25519 key the public key offers for encryption (`Concrete.SenderOk`, `Concrete.RecipientOk`) | Used only by `readDerivable_replay` and `readDerivable_of_rest` (Stage 40), not by the security theorems. `keygen` makes such keys, and the `protocol-honest` suite checks the test keys, including a gpg-made one (Dana). A gpg key with several encryption subkeys does not meet it: replays to such a user fall back on `ReadDerivableRest` |
-| `DolevYao.ReadDerivable` | In deployment `w`, in every run of the concrete code (with `keyBinding`, `localSecrecy`, `signatureDomain`), whatever bytes an honest client accepts at the next step read (`readWire`, with that step's `readingAt`) as a term the attacker can build from what it has seen in the run's abstraction (`abstract`), after inventing the step's fresh values. About one message at a time (Stage 39, in place of `DolevYaoSound`) | **The cryptographic assumption**; it cannot be proved in Lean. Justified by the security of Ed25519 (EUF-CMA), ECDH Cv25519 with AES key wrap, and SEIPDv1 with a strict MDC check (as authenticated encryption), with fresh unpredictable randomness, and by computational-soundness results for Dolev–Yao models, whose simulators read bytes the same way. What used to be assumed with it is proved: `Security.dolevYaoSound` derives `DolevYaoSound` (every run has a symbolic counterpart with the same `sent`, `delivered` and `skipped` events, the attacker holding exactly the leaked keys) from it, by `compose_read` and `receive_read` (Stage 37: honest messages simulate) and the abstraction of a run (Stage 38). Of the assumption itself, Stage 40 proves the cases that need no cryptography: a message whose sender is leaked (`readDerivable_leaked`) and a replay of an honest send's bytes to its recipient (`readDerivable_replay`, under the primitive contracts and `wellFormedKeys`). `readDerivable_of_rest` shows that what remains, `ReadDerivableRest`, suffices: an accepted message from a sender that is not leaked, whose bytes are not an honest send's. For an honest sender that is **unforgeability** (an envelope it never composed is never accepted) and **IND-CCA** (another encryption of its envelope reads as a term the attacker can build only if it learned the plaintext or the session key). A user who is neither honest nor leaked is, for the model, one who never signs chat messages, and should be counted as leaked. It also takes the data honest keys sign outside lean-chat to be known to the attacker, as the symbolic `oracle` rule does |
-| `DolevYao.RotationDerivable` | In deployment `w`, in every run of the concrete code (with `keyBinding`, `localSecrecy`, `signatureDomain`), a rotation notice an honest client adopts, moving its pin of `A` to `A'`, has a term the attacker can build from the run's abstraction: `rotSig A A'` (Stage 44) | **Cryptographic**, like `ReadDerivable`: the unforgeability of Ed25519, the rotation tag keeping notices apart from chat messages and from what keys sign elsewhere. Proved for a key that is leaked (`rotationDerivable_leaked`) and for a notice the key's owner made (`rotationDerivable_honest`); `rotationDerivable_of_rest` shows that what remains, `RotationDerivableRest`, suffices: a notice from a key that is not leaked, naming a successor it never named, is never adopted |
-| `Assumptions` | The bundle: `ReadDerivable`, `RotationDerivable`, `keyBinding`, `localSecrecy`, `signatureDomain`, `rngFresh` | — |
+| `Environment.wellFormedKeys` | Honest users' keys are as `lean-chat keygen` makes them: a consistent Ed25519 primary key and exactly one decryption subkey, a consistent Cv25519 key the public key offers for encryption (`Concrete.SenderOk`, `Concrete.RecipientOk`) | Used only by `readDerivable_replay` and `noForgery_of_rest` (Stages 40, 53), not by the security theorems; the witness `assumptions_satisfiable` shows it holds. `keygen` makes such keys, and the `protocol-honest` suite checks the test keys, including a gpg-made one (Dana). A gpg key with several encryption subkeys does not meet it: replays to such a user fall back on `NoForgeryRest` |
+| `DolevYao.NoForgery` | In the run `evs` (Stage 53): the bytes each honest client accepted (the `wire` event `Exec.recv` requires just before the delivery) read (`readWire`, with that step's `readingAt`) as a term the attacker can build from what it had seen in the abstraction of the run before that step (`abstract`), after inventing the step's fresh values; and each rotation notice a client adopted, moving its pin of `A` to `A'`, has a term the attacker can build: `rotSig A A'`. A property of one run | **The cryptographic assumption**; it cannot be proved in Lean. The justification is the computational-soundness claim: for an efficient attacker, with overwhelming probability, the run that happens satisfies it. That rests on the security of Ed25519 (EUF-CMA, the chat and rotation tags keeping signatures made elsewhere apart), ECDH Cv25519 with AES key wrap, and SEIPDv1 with a strict MDC check (as authenticated encryption), with fresh unpredictable randomness, and on computational-soundness results for Dolev–Yao models, whose simulators read bytes the same way. **It can hold:** `assumptions_satisfiable` exhibits a deployment and a run with an honest delivery and an honest rotation in which it, and every other assumption in `Assumptions`, holds. **It excludes exactly a forgery:** `noForgery_excludes_forgery` shows that the run where a client accepts a message its sender never sent fails it. Stages 39–52 stated the same thing of every run (`ReadDerivable`, `RotationDerivable`), which is false: `Exec` lets a client accept any bytes, and a forgery exists as a byte string even though no one can compute it (red-team round 2, S1). From it, `Security.counterpart` proves that the run has a symbolic counterpart with the same observed events, the attacker holding exactly the leaked keys (`dolevYaoSound` needs no assumption), by `compose_read` and `receive_read` (Stage 37) and the abstraction of a run (Stage 38). Of the assumption itself, the cases that need no cryptography are proved at each step: a message whose sender is leaked (`readDerivable_leaked`), a replay of an honest send's bytes to its recipient (`readDerivable_replay`, under the primitive contracts and `wellFormedKeys`), a notice from a leaked key or one its owner made (`rotationDerivable_leaked`, `rotationDerivable_honest`). `noForgery_of_rest` shows that what remains, `NoForgeryRest`, suffices: for an honest sender, **unforgeability** (an envelope it never composed, or a notice it never made, is never accepted) and **IND-CCA** (another encryption of its envelope reads as a term the attacker can build only if it learned the plaintext or the session key). A user who is neither honest nor leaked is, for the model, one who never signs chat messages, and should be counted as leaked. It also takes the data honest keys sign outside lean-chat to be known to the attacker, as the symbolic `oracle` rule does |
+| `Assumptions` | The bundle: `NoForgery`, `keyBinding`, `localSecrecy`, `signatureDomain`, `rngFresh` | All can hold together: `assumptions_satisfiable` |
 
-**Known problem (red-team round 2, S1).** `ReadDerivable` and `RotationDerivable`, as stated, are
-false in every deployment where two honest users talk. Each claims, for every run of the concrete
-code, that what a client accepts is something the attacker could build. But `Exec` lets a client
-receive any bytes, and a valid forgery exists as a byte string even though no one can compute it.
-Cryptography says such a run occurs with negligible probability; these statements say it never
-occurs. So `Assumptions` cannot hold, and the theorems that take it are vacuous. Stage 53 (PLAN
-§10.6) replaces both with `NoForgery w evs`, a property of one run, and proves it can hold.
+**Every assumption can hold** (Stage 53, after red-team round 2, S1). Until Stage 52 the
+cryptographic assumption was stated of every run (`ReadDerivable`, `RotationDerivable`). That is
+false in every deployment where two honest users talk: `Exec` lets a client receive any bytes, and a
+valid forgery exists as a byte string even though no one can compute it. So `Assumptions` could not
+hold, and the theorems that took it were vacuous. Nothing checked that assumptions could hold;
+`trust-report` now does. Every stated assumption a theorem of `LeanChat.Security` takes must appear
+in the conclusion of a registered witness theorem (`Audit.Witnesses`), a theorem that takes no
+assumption except the primitive contracts:
+- `assumptions_satisfiable`: a deployment and a run with an honest delivery and an honest rotation
+  where `Assumptions`, `NoForgery`, `keyBinding`, `localSecrecy`, `signatureDomain`, `rngFresh` and
+  `wellFormedKeys` hold. Its hypotheses are those of `Concrete.receive_compose` and
+  `verifyRotation_rotateTo`, which the `protocol-honest` suite checks on real keys.
+- `localStateIntegrity_initial`, `sendStateIntegrity_initial`: they hold for a new profile, and
+  `accept_exec`, `skip_exec` and `send_exec` show each client step keeps them.
+
+The primitive contracts (`Trust.Contracts`) are exempt: they are statements about foreign
+functions, which Lean cannot evaluate, so no Lean proof can show they hold. The test vectors check
+them.
 
 **Clocks** (Stage 36) are not an assumption of any theorem. `delivered_fresh` and
 `delivered_within` are about the clock readings the run records: the receiver's at delivery, and
@@ -108,7 +121,21 @@ not").
 The test suite checks this file against the report: every assumption `trust-report` lists is named
 here (`trust-boundary` suite).
 
-## Outside the formal register (trusted computing base, prose only)
+## Outside the formal register (prose only)
+
+### Claims the model cannot state
+
+- **Confidentiality on bytes (IND-CCA).** The bytes of a message reveal nothing about its text,
+  beyond its length, to anyone without the recipient's key. This rests on the IND-CCA security of
+  ECDH Cv25519 with AES key wrap and of SEIPDv1 with its MDC, with fresh session keys. It is what
+  carries `Security.confidentiality`, which is about the run's symbolic counterpart, to the bytes.
+  It is probabilistic (an efficient attacker cannot tell which of two equal-length texts was sent),
+  and the Lean model is possibilistic, with an attacker that may put any bytes on the network, so it
+  has no Lean counterpart and no theorem takes it (red-team round 2, S2). Until Stage 53 the docs
+  said that `ReadDerivable` covered it; it did not: that assumption, like `NoForgery` now, is about
+  what clients accept, not what the attacker learns.
+
+### Trusted computing base
 
 - The Lean kernel, the Lean compiler and runtime (including libuv), and `Std`. lean-chat does not use
   `IO.getRandomBytes` or `IO.rand`, which Lean documents as not necessarily cryptographically secure

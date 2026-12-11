@@ -28,7 +28,8 @@ attack a finding describes), named by its finding, and now fails for the attacke
   attack: Alice runs `dev pgp-sign` on a "challenge" that is a crafted envelope, and Bob refuses
   the result. F4c: a registration flood from one address. F5: a stolen retired key's notice, in
   either order, suspends the contact. F7a (the randomness rule holds on `LeanChat`), F7b (a text
-  signature), F7c (an AES-128 session key).
+  signature), F7c (an AES-128 session key). Round 2, S1: the red team's run is real (Bob's client
+  accepts a message Alice composed but never sent); the Lean side is `noForgery_excludes_forgery`.
 * `red-team-live` (the commands against servers in this process): F1 with a server that answers
   everything with a fake message; F2's live run; F4a's flood with mailboxes of 3; F4b's unsigned
   read and the cross-mailbox ids; F4d's squatted name; F5's failed publish followed by `rotate`;
@@ -171,6 +172,13 @@ def suite : Suite := .mk "red-team" do
   let w128 ← LeanChat.Test.Protocol.Signing.sealWithCipher b.pub 7 (key32.take 16) good
   check "F7c: a chat message with an AES-128 session key: refused"
     ((receive b [pin a.pub] created z w128) matches .error (.undecryptable _))
+  -- Round 2, S1: the run the red team built is real. Bob's client accepts, at the start of a run, a
+  -- message Alice's client composed but never sent; so a statement that every run's accepted bytes
+  -- are derivable is false. `Security.noForgery_excludes_forgery` proves that `NoForgery` fails for
+  -- that run, and `Security.assumptions_satisfiable` that the assumptions hold in an honest one.
+  let unsent ← orThrow "compose" (compose a b.pub (idOf 50) 0 created (← rnd) (text "never sent"))
+  check "S1 (round 2): Bob's client accepts a message Alice composed but never sent, at the start of a run"
+    ((receive b [pin a.pub] created z unsent) matches .ok _)
 
 /-- A server in this process, on a free port. -/
 def startServer (config : Server.Config) : IO (Std.Http.Server × String) := do

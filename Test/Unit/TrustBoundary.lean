@@ -5,6 +5,8 @@ import Test.Fixtures.TrustViolations
 import Test.Fixtures.References
 import Test.Fixtures.SigningRefs
 import Audit.References
+import Audit.Witnesses
+import Test.Fixtures.Witnesses
 
 /-!
 Tests for the trust-boundary audit (`Audit.TrustBoundary`):
@@ -41,7 +43,7 @@ def suite : Suite := .mk "trust-boundary" do
   checkEq "LeanChat: no violations" (r.violations.map (·.decl.toString)) #[]
   check "LeanChat: contracts are listed as assumptions"
     (r.assumptions.any (·.decl == `LeanChat.Trust.Contracts.Primitives))
-  let expected := [`LeanChat.Trust.DolevYao.ReadDerivable, `LeanChat.Trust.DolevYao.RotationDerivable,
+  let expected := [`LeanChat.Trust.DolevYao.NoForgery,
     `LeanChat.Trust.Environment.keyBinding,
     `LeanChat.Trust.Environment.localSecrecy, `LeanChat.Trust.Environment.rngFresh,
     `LeanChat.Trust.Environment.signatureDomain, `LeanChat.Trust.Environment.localStateIntegrity,
@@ -50,6 +52,9 @@ def suite : Suite := .mk "trust-boundary" do
     (expected.filter fun n => !r.assumptions.any (·.decl == n)) []
   check "LeanChat: DolevYaoSound is proved (Stage 39), not an assumption"
     (!r.assumptions.any fun a => a.decl.components.getLast!.toString == "DolevYaoSound")
+  check "LeanChat: ReadDerivable and RotationDerivable are gone (red-team S1, Stage 53)"
+    (!r.assumptions.any fun a =>
+      ["ReadDerivable", "RotationDerivable"].contains a.decl.components.getLast!.toString)
   -- docs/ASSUMPTIONS.md names every listed assumption (by its last component, in backticks).
   let doc ← IO.FS.readFile "docs/ASSUMPTIONS.md"
   let missing := r.assumptions.toList.filterMap fun a =>
@@ -97,5 +102,37 @@ def referencesSuite : Suite := .mk "reference-rules" do
   let emit := env.find? `LeanChat.Client.Out.emit
   check "LeanChat: the rule sees Client.Out.emit print"
     (emit.any fun ci => (Audit.mentioned ci).contains ``IO.println)
+
+/-- The witness rule (`Audit.Witnesses`, Stage 53): on a fixture, it finds a theorem taking an
+    assumption no witness covers, a witness taking a stated assumption, and a registered witness
+    that does not exist; on `LeanChat`, every assumption a theorem takes has a witness. -/
+def witnessSuite : Suite := .mk "witness-rule" do
+  let cfg : Audit.Config := { root := `Test.Fixtures.Witnesses }
+  let env ← Audit.load cfg
+  let r := Audit.scan cfg env
+  let rule : Audit.WitnessRule :=
+    { exempt := [`WFixture.Contracts],
+      witnesses := [`WFixture.holds_witness, `WFixture.bad_witness, `WFixture.nonexistent] }
+  let wr := Audit.checkWitnesses cfg env r rule
+  checkEq "fixture: the violations (an uncovered assumption, a witness taking one, a missing witness)"
+    (sorted (wr.violations.map (·.decl)))
+    (sorted #[`WFixture.bad_witness, `WFixture.nonexistent, `WFixture.usesMissing])
+  checkEq "fixture: what the good witness covers"
+    (wr.covered.toList.map fun (w, cs) => (w, cs.toList)) [(`WFixture.holds_witness, [`WFixture.Holds])]
+  check "fixture: a theorem taking an exempt or covered assumption is accepted"
+    (!wr.violations.any fun v => v.decl == `WFixture.usesPrim || v.decl == `WFixture.usesHolds)
+  -- The real library.
+  let cfg : Audit.Config := { root := `LeanChat }
+  let env ← Audit.load cfg
+  let r := Audit.scan cfg env
+  let wr := Audit.checkWitnesses cfg env r Audit.leanChatWitnesses
+  checkEq "LeanChat: the witness rule holds" (wr.violations.map (·.decl.toString)) #[]
+  let shown := wr.covered.foldl (fun acc (_, cs) => acc ++ cs) #[]
+  check "LeanChat: Assumptions and NoForgery are shown to hold"
+    (shown.contains `LeanChat.Trust.Assumptions && shown.contains `LeanChat.Trust.DolevYao.NoForgery)
+  -- What the rule would have said about Stages 39–52: a theorem taking an assumption, with no witness.
+  let bare := Audit.checkWitnesses cfg env r { exempt := [`LeanChat.Trust.Contracts], witnesses := [] }
+  check "LeanChat: without the witnesses, the concrete theorems are flagged"
+    (bare.violations.any fun v => v.decl == `LeanChat.Security.authenticity)
 
 end LeanChat.Test.Unit.TrustBoundary

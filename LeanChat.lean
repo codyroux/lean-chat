@@ -78,6 +78,7 @@ import LeanChat.Trust.Assumptions
 import LeanChat.Security.Simulation
 import LeanChat.Security
 import LeanChat.Security.ReadCases
+import LeanChat.Security.Witness
 
 /-!
 # LeanChat
@@ -184,8 +185,8 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
 * `LeanChat.Security.Execution` — deployments and runs of the concrete code on bytes (no assumption),
   with pins that change as clients adopt rotations and unpin keys (`pinsOf`, Stage 44), and keys'
   owners (Stage 45);
-  `LeanChat.Trust.Assumptions` — the environment assumptions and `ReadDerivable`, bundled as
-  `Assumptions`; `LeanChat.Security` — **the security theorems** (read first): the symbolic ones, and
+  `LeanChat.Trust.Assumptions` — the environment assumptions and `NoForgery` (the cryptographic
+  assumption, a property of one run, Stage 53), bundled as `Assumptions`; `LeanChat.Security` — **the security theorems** (read first): the symbolic ones, and
   the concrete `authenticity`, `delivered_only_to`, `confidentiality`, `no_replay`, freshness,
   ordered delivery (`delivered_prefix`, `delivered_except_skips`), and the client's steps
   (`accept_exec`, `skip_exec`, `send_exec`, `archive_integrity`) (Stages 30–36;
@@ -195,7 +196,11 @@ Module map (see `docs/PLAN.md` §3 for the full target layout):
   simulate (`compose_read`, `receive_read`) (Stage 37, `docs/PLAN.md` §10.3);
   `LeanChat.Security.Abstraction` — a run as symbolic events, indices by position (`abstract`,
   `concretize`, `readingAt`), with the same observations, fresh values and counters (Stage 38);
-  `LeanChat.Security.Simulation` — `DolevYaoSound`, proved from `ReadDerivable` (`dolevYaoSound`,
-  Stage 39); `LeanChat.Security.ReadCases` — the cases of `ReadDerivable` that need no cryptography
-  (a leaked sender, a replay) and what is left, `ReadDerivableRest` (Stage 40).
+  `LeanChat.Security.Simulation` — `DolevYaoSound`: every run in which nothing was forged
+  (`NoForgery`) has a symbolic counterpart (`dolevYaoSound`, no assumption; Stages 39, 53);
+  `LeanChat.Security.ReadCases` — the cases of `NoForgery` that need no cryptography (a leaked
+  sender, a replay, an honest or leaked key's notice) and what is left, `NoForgeryRest` (Stages 40,
+  53); `LeanChat.Security.Witness` — the assumptions can hold (`assumptions_satisfiable`, a run with
+  an honest delivery and rotation), and `NoForgery` excludes exactly a forgery
+  (`noForgery_excludes_forgery`) (Stage 53).
 -/

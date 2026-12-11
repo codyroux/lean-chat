@@ -22,27 +22,39 @@ need.
 * `sendStateIntegrity`: an honest client's sent counters are the run's: `sent.json` is never rolled
   back, and a key sends from one profile only (Stage 34).
 * `wellFormedKeys`: honest users' keys are as `lean-chat keygen` makes them (one decryption subkey).
-  Only the proved cases of `ReadDerivable` use it (Stage 40).
+  Only the proved cases of `NoForgery` and the witness use it (Stages 40, 53).
 
 **About cryptography** (`DolevYao`):
-* `RotationDerivable` (Stage 44): likewise for the rotation notices an honest client adopts: the
-  notice's term can be built by the attacker. Justified by the unforgeability of Ed25519, with the
-  rotation tag keeping notices apart from what keys sign elsewhere.
-* `ReadDerivable` (Stage 39): whatever bytes an honest client accepts read (`Security.readWire`,
-  with the reading of that step, `Security.readingAt`) as a term the attacker can build from the
-  symbolic abstraction of the run so far (`Security.abstract`), after inventing the step's fresh
-  values. It is about one message at a time.
-  It cannot be proved in Lean: it is justified by the security of Ed25519 (EUF-CMA), of ECDH
-  Cv25519 with AES key wrap, and of SEIPDv1 with a strict MDC check (as authenticated encryption),
-  with fresh unpredictable randomness for session keys, and by computational-soundness results for
-  Dolev–Yao models, whose simulators read bytes in the same way. It also takes the data honest users
-  sign outside lean-chat to be known to the attacker, which the symbolic `oracle` rule assumes.
+* `NoForgery w evs` (Stage 53, D33): in the run `evs`, the bytes each honest client accepted read
+  (`Security.readWire`, with the reading of that step, `Security.readingAt`) as a term the attacker
+  can build from the symbolic abstraction of the run before that step (`Security.abstract`), after
+  inventing the step's fresh values; and each rotation notice a client adopted is one the attacker
+  can build.
 
-  From it, `Security.dolevYaoSound` proves `Security.DolevYaoSound` (Stages 30–38 assumed it): every
-  run of the concrete code has a symbolic counterpart, a `Model.Trace` with the same `sent`,
-  `delivered` and `skipped` events, the attacker holding exactly the leaked keys. That honest
-  sending and receiving simulate is proved (`Security.compose_read`, `Security.receive_read`), not
-  assumed.
+  It is a property of one run. Stages 39–52 stated it of every run (`ReadDerivable`,
+  `RotationDerivable`), which is false: `Exec` lets a client accept any bytes, and a valid forgery
+  exists as a byte string even though no one can compute it (red-team round 2, S1). Cryptography
+  says such a run happens with negligible probability, not never. So the assumption is now about the
+  run the theorems are applied to. A run with a forgery fails it
+  (`Security.noForgery_excludes_forgery`), and runs with honest deliveries and rotations satisfy it
+  (`Security.assumptions_satisfiable`).
+
+  It cannot be proved in Lean. The justification is the computational-soundness claim: for an
+  efficient attacker, with overwhelming probability, the run that happens satisfies it. That rests on
+  the security of:
+  - Ed25519 (EUF-CMA), the chat and rotation tags keeping signatures made elsewhere apart;
+  - ECDH Cv25519 with AES key wrap;
+  - SEIPDv1 with a strict MDC check (as authenticated encryption);
+  - fresh unpredictable randomness for session keys.
+
+  It also rests on computational-soundness results for Dolev–Yao models, whose simulators read bytes
+  in the same way. It takes the data honest users sign outside lean-chat to be known to the attacker,
+  which the symbolic `oracle` rule assumes.
+
+  From it, `Security.counterpart` proves that the run has a symbolic counterpart: a `Model.Trace`
+  with the same `sent`, `delivered`, `skipped`, `rotated` and `adopted` events, the attacker holding
+  exactly the leaked keys (`Security.dolevYaoSound`, with no assumption). Honest sending and
+  receiving are proved to simulate (`Security.compose_read`, `Security.receive_read`), not assumed.
 -/
 
 namespace LeanChat.Trust
@@ -85,7 +97,7 @@ def sendStateIntegrity (evs : List CEvent) (a : Fpr) (st : Client.State) : Prop 
 /-- **wellFormedKeys**: honest users' keys are as `lean-chat keygen` makes them: a consistent
     Ed25519 primary key, and exactly one decryption subkey, a consistent Cv25519 key that the public
     key offers for encryption (`Concrete.SenderOk`, `Concrete.RecipientOk`). Used only to prove
-    cases of `ReadDerivable` (Stage 40). -/
+    cases of `NoForgery` (Stages 40, 53). -/
 def wellFormedKeys (w : World) : Prop :=
   ∀ f sk, w.honest f → w.secretKey f = some sk →
     Protocol.Concrete.SenderOk sk ∧ ∃ k, Protocol.Concrete.RecipientOk sk k
@@ -94,42 +106,38 @@ end Environment
 
 namespace DolevYao
 
-/-- **ReadDerivable**: in every run of the concrete code in deployment `w`, where pinned keys are
-    genuine, honest keys are not leaked and stay out of chat elsewhere, whatever bytes `x` honest
-    `B`'s client accepts at the next step read, with `B`'s key and the reading of that step, as a
-    term the attacker can build from what it has seen in the abstraction of the run, once it has
-    invented the step's fresh values (`gens`). -/
-def ReadDerivable (w : World) : Prop :=
-  ∀ (evs : List CEvent),
-    Environment.keyBinding w → Environment.localSecrecy w → Environment.signatureDomain evs →
-    Exec w evs →
-    ∀ (B : Fpr) (skB : OpenPGP.SecretKeyBlock) (now : Nat) (next : Fpr → Nat) (x : List UInt8)
-      (e : Protocol.ByteEnvelope) (X : Model.Msg),
-      w.honest B → w.secretKey B = some skB → (∀ A, next A = nextOf evs B A) →
-      Protocol.Concrete.receive skB (pinsOf w evs B) now next x = .ok e →
-      readWire (readingAt w evs) skB x = .ok X →
-      X ∈ Model.synth (Model.analz (Model.spies (badAgents w) (gens evs.length ++ abstract evs)))
+/-- **NoForgery** (Stage 53, D33): in the run `evs`, nothing the attacker could not build was
+    accepted.
+    * At each delivery: the bytes `x` the client accepted (the `wire` event just before it, which
+      `Exec.recv` requires) read, with the receiver's key and the reading of that step, as a term the
+      attacker can build from what it has seen in the abstraction of the run before it, once it has
+      invented the step's fresh values (`gens`).
+    * At each adoption of a rotation notice moving a pin of `A` to `A'`: the term `rotSig A A'` can
+      be built from what the attacker has seen.
 
-/-- **RotationDerivable** (Stage 44): in every such run, a rotation notice that honest `B`'s client
-    adopts, moving its pin of `A` to `A'`, is one the attacker could hand it: the term
-    `rotSig A A'` can be built from what the attacker has seen in the abstraction of the run. -/
-def RotationDerivable (w : World) : Prop :=
-  ∀ (evs : List CEvent),
-    Environment.keyBinding w → Environment.localSecrecy w → Environment.signatureDomain evs →
-    Exec w evs →
-    ∀ (B A A' : Fpr) (kA : OpenPGP.KeyBlock) (skA' : OpenPGP.SecretKeyBlock)
-      (m : OpenPGP.SignedMessage) (r : Protocol.Rotation),
-      w.honest B → (pinsOf w evs B).lookup A = some kA → w.secretKey A' = some skA' → A' ≠ A →
-      Protocol.verifyRotation kA skA'.pub m = .ok r →
-      Model.rotSig (agentOf A) (agentOf A') ∈
-        Model.synth (Model.analz (Model.spies (badAgents w) (abstract evs)))
+    A property of one run, not of every run: a run in which the attacker forged a signature, or read
+    an encryption, fails it (`Security.noForgery_excludes_forgery`), and runs that satisfy it exist
+    (`Security.assumptions_satisfiable`). Cryptography says that, for an efficient attacker, the run
+    that happens satisfies it with overwhelming probability. -/
+def NoForgery (w : World) : List CEvent → Prop
+  | [] => True
+  | .delivered b _ _ _ _ _ _ :: .wire x :: evs =>
+    (∀ (skB : OpenPGP.SecretKeyBlock) (X : Model.Msg), w.secretKey b = some skB →
+      readWire (readingAt w (.wire x :: evs)) skB x = .ok X →
+      X ∈ Model.synth (Model.analz (Model.spies (badAgents w)
+        (gens (CEvent.wire x :: evs).length ++ abstract (.wire x :: evs))))) ∧
+    NoForgery w (.wire x :: evs)
+  | .adopted _ a a' :: evs =>
+    Model.rotSig (agentOf a) (agentOf a') ∈
+      Model.synth (Model.analz (Model.spies (badAgents w) (abstract evs))) ∧
+    NoForgery w evs
+  | _ :: evs => NoForgery w evs
 
 end DolevYao
 
 /-- **The assumptions of the concrete security theorems**, for a deployment `w` and a run `evs`. -/
 structure Assumptions (w : World) (evs : List CEvent) : Prop where
-  readDerivable : DolevYao.ReadDerivable w
-  rotationDerivable : DolevYao.RotationDerivable w
+  noForgery : DolevYao.NoForgery w evs
   keyBinding : Environment.keyBinding w
   localSecrecy : Environment.localSecrecy w
   signatureDomain : Environment.signatureDomain evs

@@ -599,7 +599,8 @@ inductive Exec (w : World) : List CEvent → Prop
       seq = sentCount evs A B →
       Concrete.compose skA pkB id seq time rnd body = .ok x →
       Exec w (.wire x :: .sent A B id seq time body :: evs)
-  | recv : Exec w evs → w.honest B → w.secretKey B = some skB →
+  | recv : Exec w evs → evs.head? = some (.wire x) →   -- the bytes, handed over (Stage 53)
+      w.honest B → w.secretKey B = some skB →
       (∀ A, next A = nextOf evs B A) →
       Concrete.receive skB (pinsOf w evs B) now next x = .ok e →
       Exec w (.delivered B e.fromFpr e.msgId e.seq e.timestamp e.body now :: evs)
@@ -687,16 +688,18 @@ sequenceDiagram
     B->>D: show the message, then each released one, or the reason it was rejected (D27)
 ```
 
-`Security.accept_exec` proves that a delivery by `Client.accept` is an `Exec.recv` step, from a
-state whose counters are the run's (`localStateIntegrity`), and that the new state's counters are
-again the run's. A released held message goes through `Client.accept` again, so it is one more
-`recv` step: the Spy could have delivered those bytes at that moment. A held message that has gone
+`Security.accept_exec` proves that a delivery by `Client.accept` is a `net` step (the Spy hands over
+the bytes) followed by an `Exec.recv` step, from a state whose counters are the run's
+(`localStateIntegrity`), and that the new state's counters are again the run's. Since Stage 53
+`recv` takes the bytes from the `wire` event just before it, so the run records what each client
+accepted, which `NoForgery` is about. A released held message goes through `Client.accept` again,
+so it is one more `net` and `recv`: the Spy could have delivered those bytes at that moment. A held message that has gone
 stale by its turn is refused by check 7 and reported (D27, `Client.release_accounted`).
 
 **Several keys** (Stage 47). A profile that rotated runs this step with its current key and with
 each former key, on one state: the inbox counts per stream, a sender and one of our keys, as
 `nextOf evs B A` does. `Security.receiveOne_exec` proves that the whole step (accept, then
-release), with any of the profile's keys, extends the run by one `recv` per message shown, in the
+release), with any of the profile's keys, extends the run by its bytes and one `recv` per message shown, in the
 order shown, and keeps `localStateIntegrity` for every key of the profile; a message held for one
 key is never retried with another (`Client.release_other_key`).
 
@@ -815,20 +818,21 @@ needed.
 
 ### 6.7 The bridge: `DolevYaoSound`
 
-> **Known problem (red-team round 2, S1).** As stated, `ReadDerivable` and `RotationDerivable` are
-> false whenever two honest users talk: they claim, for every run, that what a client accepts is
-> derivable, and a run accepting an uncomputable but existing forgery is a run of `Exec`. The
-> theorems below that take them are vacuous until Stage 53 (`docs/PLAN.md` §10.6), which replaces
-> them with a per-run assumption, `NoForgery w evs`. See `docs/SECURITY_PROOF.md`.
+> **Stage 53 (red-team round 2, S1).** Until Stage 52 the assumption here was stated of every run
+> (`ReadDerivable`, `RotationDerivable`), which is false whenever two honest users talk: a run
+> accepting an uncomputable but existing forgery is a run of `Exec`. It is now `NoForgery w evs`, a
+> property of the run at hand, which can hold (`assumptions_satisfiable`) and fails exactly for a
+> forgery (`noForgery_excludes_forgery`); `dolevYaoSound` takes it as a hypothesis and needs no
+> assumption.
 
 ```mermaid
 flowchart LR
     E["Exec w evs<br/>(the concrete code on bytes)"]
-    T["∃ γ sevs, Model.Trace (γ.bad w) sevs<br/>∧ evs.filterMap CEvent.obs = sevs.filterMap γ.obs<br/>(sent, delivered and skipped events)"]
+    T["∃ γ sevs, Model.Trace (γ.bad w) sevs<br/>∧ evs.filterMap CEvent.obs = sevs.filterMap γ.obs<br/>(sent, delivered, skipped, rotated, adopted)"]
     SY["symbolic theorems<br/>about sevs"]
     C["authenticity, delivered_only_to,<br/>confidentiality on evs"]
     O["delivered_prefix,<br/>delivered_except_skips on evs"]
-    E -- "dolevYaoSound (proved, Stages 37–40)<br/>from ReadDerivable w, under keyBinding w,<br/>localSecrecy w, signatureDomain evs" --> T
+    E -- "dolevYaoSound (proved, no assumption)<br/>for a run with NoForgery w evs, under<br/>localSecrecy w, signatureDomain evs" --> T
     T --> SY
     SY -- "transport along obs and γ<br/>(and rngFresh for delivered_only_to)" --> C
     C -- "authenticity, with the numbering<br/>of Exec.send and check 6" --> O
@@ -851,7 +855,7 @@ it), and messages are read as terms by decrypting them with the recipient's key 
 flowchart TB
     subgraph run["a step of Exec, at position L"]
       S["send: Concrete.compose"]
-      R["recv: Concrete.receive accepts x"]
+      R["recv: Concrete.receive accepts x<br/>(the wire event just before)"]
       O["outside, skip, net"]
     end
     subgraph abs["abstract evs (Model.Trace)"]
@@ -864,7 +868,7 @@ flowchart TB
     O --> OO
     R -- "readWire (readingAt w evs) skB x = X" --> X["X: the term x reads as"]
     X -- "receive_read (proved):<br/>Core.receive Symbolic accepts X" --> RR
-    X -- "ReadDerivable (assumed):<br/>X ∈ synth (analz (spies …))" --> RR
+    X -- "NoForgery w evs (assumed, of this run):<br/>X ∈ synth (analz (spies …))" --> RR
     X -. "proved cases: replay (compose_read),<br/>leaked sender" .-> RR
 ```
 
@@ -1195,36 +1199,30 @@ def Environment.wellFormedKeys (w : World) : Prop :=   -- only for the proved ca
   ∀ f sk, w.honest f → w.secretKey f = some sk →
     Protocol.Concrete.SenderOk sk ∧ ∃ k, Protocol.Concrete.RecipientOk sk k
 
-def DolevYao.RotationDerivable (w : World) : Prop :=   -- Stage 44
-  ∀ (evs : List CEvent), Environment.keyBinding w → Environment.localSecrecy w →
-    Environment.signatureDomain evs → Exec w evs →
-    ∀ B A A' kA skA' m r, w.honest B → (pinsOf w evs B).lookup A = some kA →
-      w.secretKey A' = some skA' → A' ≠ A → verifyRotation kA skA'.pub m = .ok r →
-      Model.rotSig (agentOf A) (agentOf A') ∈
-        Model.synth (Model.analz (Model.spies (badAgents w) (abstract evs)))
-
-def DolevYao.ReadDerivable (w : World) : Prop :=
-  ∀ (evs : List CEvent),
-    Environment.keyBinding w → Environment.localSecrecy w → Environment.signatureDomain evs →
-    Exec w evs →
-    ∀ (B : Fpr) (skB : SecretKeyBlock) (now : Nat) (next : Fpr → Nat) (x : List UInt8)
-      (e : ByteEnvelope) (X : Model.Msg),
-      w.honest B → w.secretKey B = some skB → (∀ A, next A = nextOf evs B A) →
-      Protocol.Concrete.receive skB (w.contacts B) now next x = .ok e →
-      readWire (readingAt w evs) skB x = .ok X →
-      X ∈ Model.synth (Model.analz (Model.spies (badAgents w) (gens evs.length ++ abstract evs)))
+-- Stage 53: a property of the run (Stages 39–52 stated it of every run, which was false)
+def DolevYao.NoForgery (w : World) : List CEvent → Prop
+  | [] => True
+  | .delivered b _ _ _ _ _ _ :: .wire x :: evs =>
+    (∀ skB X, w.secretKey b = some skB → readWire (readingAt w (.wire x :: evs)) skB x = .ok X →
+      X ∈ Model.synth (Model.analz (Model.spies (badAgents w)
+        (gens (CEvent.wire x :: evs).length ++ abstract (.wire x :: evs))))) ∧
+    NoForgery w (.wire x :: evs)
+  | .adopted _ a a' :: evs =>
+    Model.rotSig (agentOf a) (agentOf a') ∈
+      Model.synth (Model.analz (Model.spies (badAgents w) (abstract evs))) ∧ NoForgery w evs
+  | _ :: evs => NoForgery w evs
 
 structure Assumptions (w : World) (evs : List CEvent) : Prop where
-  readDerivable : DolevYao.ReadDerivable w
-  rotationDerivable : DolevYao.RotationDerivable w
+  noForgery : DolevYao.NoForgery w evs
   keyBinding : Environment.keyBinding w
   localSecrecy : Environment.localSecrecy w
   signatureDomain : Environment.signatureDomain evs
   rngFresh : Environment.rngFresh evs
 ```
 
-`ReadDerivable` is the computational-soundness step, and it cannot be proved in Lean. Its
-justification is:
+`NoForgery` is the computational-soundness step, and it cannot be proved in Lean. It claims that the
+run at hand is one in which nothing was forged; for an efficient attacker the run that happens is
+such a run with overwhelming probability. That rests on:
 
 * EUF-CMA security of Ed25519;
 * IND-CCA security of ECDH-Cv25519 with AES key wrap, and of SEIPDv1 with a strict MDC check,
@@ -1232,7 +1230,36 @@ justification is:
 * fresh, unpredictable randomness for session keys;
 * soundness results for Dolev–Yao models.
 
-From it, `DolevYaoSound` is proved (§7.14), and so are its cases that need no cryptography.
+Given it, the run has a symbolic counterpart (`dolevYaoSound`, §7.14), and its cases that need no
+cryptography are proved. It can hold, together with the other assumptions, in a run with an honest
+delivery and an honest rotation; and it fails for the run where a client accepts a message its
+sender never sent (`Security.Witness`, Stage 53):
+
+```lean
+theorem assumptions_satisfiable (hP : Trust.Contracts.Primitives)
+    (haA : SenderOk skA) (hrA : RecipientOk skA kA) (haB : SenderOk skB) (hrB : RecipientOk skB kB)
+    (haA' : SenderOk skA') (hrA' : RecipientOk skA' kA')
+    (hAB : fingerprint skA.pub ≠ fingerprint skB.pub) (hA'A : …) (hA'B : …)
+    (hx : compose skA skB.pub id 0 time rnd body = .ok x) (hm : skA.rotateTo skA'.pub t = .ok m) :
+    ∃ (w : World) (evs : List CEvent), Exec w evs ∧ Assumptions w evs ∧
+      Environment.keyBinding w ∧ Environment.localSecrecy w ∧ Environment.wellFormedKeys w ∧
+      Environment.signatureDomain evs ∧ Environment.rngFresh evs ∧ DolevYao.NoForgery w evs ∧
+      w.honest (fingerprint skA.pub) ∧ w.honest (fingerprint skB.pub) ∧
+      CEvent.sent (fingerprint skA.pub) (fingerprint skB.pub) id 0 time body ∈ evs ∧
+      CEvent.delivered (fingerprint skB.pub) (fingerprint skA.pub) id 0 time body time ∈ evs ∧
+      CEvent.rotated (fingerprint skA.pub) (fingerprint skA'.pub) ∈ evs ∧
+      CEvent.adopted (fingerprint skB.pub) (fingerprint skA.pub) (fingerprint skA'.pub) ∈ evs
+theorem noForgery_excludes_forgery (hP : Trust.Contracts.Primitives) (ls : Environment.localSecrecy w)
+    (hA : w.honest A) (hB : w.honest B) (hskA : w.secretKey A = some skA)
+    (hskB : w.secretKey B = some skB) (hpin : (w.contacts B).lookup A = some skA.pub)
+    (ha : SenderOk skA) (hb : RecipientOk skB k)
+    (hx : compose skA skB.pub id 0 time rnd body = .ok x) :
+    Exec w [.delivered B A id 0 time body time, .wire x] ∧
+      ¬ DolevYao.NoForgery w [.delivered B A id 0 time body time, .wire x]
+```
+
+`trust-report` requires a witness like `assumptions_satisfiable` for every assumption a theorem of
+`LeanChat.Security` takes, except the primitive contracts (`Audit.Witnesses`).
 Clocks are not an assumption of any theorem.
 
 ### 7.12a Pins and persons (`LeanChat.Security`, Stages 44–45)
@@ -1311,10 +1338,9 @@ theorem Exec.delivered_or_skipped (h : Exec w evs) (hi : i < nextOf evs B A) :
 theorem accept_exec (h : Exec w evs) (hB : w.honest B) (hsk : w.secretKey B = some skB)
     (hc : Client.pinned contacts = w.contacts B) (hint : Environment.localStateIntegrity evs B st)
     (hacc : (Client.accept skB contacts now st x).2 = .delivered d) :
-    Exec w (.delivered B d.env.fromFpr d.env.msgId d.env.seq d.env.timestamp d.env.body now :: evs) ∧
-      Environment.localStateIntegrity
-        (.delivered B d.env.fromFpr d.env.msgId d.env.seq d.env.timestamp d.env.body now :: evs) B
-        (Client.accept skB contacts now st x).1
+    -- recvEvents B now x d = [deliveredEvent B now d, .wire x]: the bytes, then the delivery
+    Exec w (recvEvents B now x d ++ evs) ∧
+      Environment.localStateIntegrity (recvEvents B now x d ++ evs) B (Client.accept skB contacts now st x).1
 theorem skip_exec (h : Exec w evs) (hB : w.honest B) (hint : Environment.localStateIntegrity evs B st)
     (hs : st.skipGap contacts B f = some (st', a, j)) :
     Exec w (.skipped B f j :: evs) ∧ Environment.localStateIntegrity (.skipped B f j :: evs) B st'
@@ -1322,9 +1348,8 @@ theorem skip_exec (h : Exec w evs) (hB : w.honest B) (hint : Environment.localSt
 theorem receiveOne_exec (h : Exec w evs) (hBk : B ∈ keys) (hB : w.honest B)
     (hsk : w.secretKey B = some skB) (hc : Client.pinned contacts = pinsOf w evs B)
     (hint : ∀ B' ∈ keys, Environment.localStateIntegrity evs B' st) :
-    Exec w (((Client.receiveOne skB contacts now st x).2.1.shown ++
-        Client.deliveredOf (Client.receiveOne skB contacts now st x).2.2).reverse.map
-          (deliveredEvent B now) ++ evs) ∧
+    Exec w (releasedEvents B now (Client.receiveOne skB contacts now st x).2.2 ++
+        ((Client.receiveOne skB contacts now st x).2.1.shown.reverse.flatMap (recvEvents B now x)) ++ evs) ∧
       ∀ B' ∈ keys, Environment.localStateIntegrity (…the same events… ++ evs) B'
         (Client.receiveOne skB contacts now st x).1
 theorem send_exec (h : Exec w evs) (hA : w.honest A) (hsk : w.secretKey A = some skA)
@@ -1341,8 +1366,10 @@ Notes on the statements:
 
 * Concrete `delivered_only_to` identifies a message by sender and id, not by body as in §7.8,
   because bodies on bytes can repeat. Uniqueness of `(A, id)` is `rngFresh`.
-* Concrete confidentiality is stated of the symbolic counterpart. What derivability of `text t'`
-  means for bytes is exactly what `ReadDerivable` asserts, and nothing more is claimed.
+* Concrete confidentiality is stated of the symbolic counterpart, and nothing is claimed about the
+  bytes. `NoForgery` is about what clients accept, not what the attacker learns; that the bytes
+  reveal nothing is IND-CCA, a probabilistic claim this model cannot state (red-team round 2, S2;
+  `docs/ASSUMPTIONS.md`, last section).
 * The ordering theorems on bytes are proved on `Exec` directly: the numbering comes from
   `Exec.send`'s premise and check 6, and only "a delivery is one of the sends" uses `authenticity`.
 
@@ -1373,11 +1400,11 @@ theorem nextIn_abstract (b a : Fpr) (evs : List CEvent) :
 theorem sentCount_abstract (a b : Fpr) (evs : List CEvent) :
     (Model.sentSeq (abstract evs) (agentOf a) (agentOf b)).length = sentCount evs a b
 
--- the bridge (Stage 39)
-theorem trace_abstract (hrd : DolevYao.ReadDerivable w) (kb : Environment.keyBinding w)
-    (ls : Environment.localSecrecy w) (h : Exec w evs) (sd : Environment.signatureDomain evs) :
+-- the bridge (Stages 39, 53), no assumption
+theorem trace_abstract (ls : Environment.localSecrecy w) (h : Exec w evs)
+    (sd : Environment.signatureDomain evs) (nf : DolevYao.NoForgery w evs) :
     Model.Trace (badAgents w) (abstract evs)
-theorem dolevYaoSound (hrd : ∀ w, DolevYao.ReadDerivable w) : DolevYaoSound
+theorem dolevYaoSound : DolevYaoSound
 
 -- what the assumption still says (Stage 40)
 theorem readDerivable_leaked (ls : Environment.localSecrecy w) (hx : Exec w evs)
@@ -1391,13 +1418,16 @@ theorem readDerivable_replay (hp : Trust.Contracts.Primitives) (hk : Environment
     (hw : evs.reverse[j + 1]? = some (.wire x))
     (hX : readWire (readingAt w evs) skB x = .ok X) :
     X ∈ Model.synth (Model.analz (Model.spies (badAgents w) (gens evs.length ++ abstract evs)))
-theorem readDerivable_of_rest (hp : Trust.Contracts.Primitives)
-    (hk : Environment.wellFormedKeys w) (hr : ReadDerivableRest w) : DolevYao.ReadDerivable w
+theorem noForgery_of_rest (hp : Trust.Contracts.Primitives) (hk : Environment.wellFormedKeys w)
+    (kb : Environment.keyBinding w) (ls : Environment.localSecrecy w) (h : Exec w evs)
+    (hr : NoForgeryRest w evs) : DolevYao.NoForgery w evs
 ```
 
-`DolevYaoSound` is the statement Stages 30–38 assumed; it is now a definition in `Security.Simulation`
-with the same body. `ReadDerivableRest` is `ReadDerivable` with two more hypotheses: the sender is
-not leaked, and the bytes are not those of an honest send to the receiver.
+`DolevYaoSound` is the statement Stages 30–38 assumed, now with `NoForgery w evs` as a hypothesis
+(Stage 53); it is a definition in `Security.Simulation`, and `dolevYaoSound` proves it.
+`NoForgeryRest` is `NoForgery` with more hypotheses at each step: at a delivery, the sender is not
+leaked and the bytes are not those of an honest send to the receiver; at an adoption, the key is
+not leaked and never named that successor.
 
 ### 7.15 How the results depend on each other
 
@@ -1435,7 +1465,7 @@ flowchart TD
     AUTH --> PRE
     DOS["delivered_or_skipped"] --> DES["delivered_except_skips"]
     AUTH --> DES
-    DYS["dolevYaoSound (from ReadDerivable) + Assumptions"] --> CAUTH["Security.authenticity"]
+    DYS["dolevYaoSound + NoForgery, in Assumptions"] --> CAUTH["Security.authenticity"]
     AUTH --> CAUTH
     CAUTH --> CDOT["Security.delivered_only_to"]
     RF["sent_unique (rngFresh)"] --> CDOT

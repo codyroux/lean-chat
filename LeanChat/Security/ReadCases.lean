@@ -1,11 +1,13 @@
 import LeanChat.Security
 
 /-!
-# What `ReadDerivable` still says (`docs/PLAN.md` §10.3, Stage 40)
+# What `NoForgery` still says (`docs/PLAN.md` §10.3, Stage 40; §10.6, Stage 53)
 
-`Trust.DolevYao.ReadDerivable` is the one cryptographic assumption left (Stage 39): a message an
-honest client accepts reads as a term the attacker can build. This module proves the cases of it
-that need no cryptography, and names what is left.
+`Trust.DolevYao.NoForgery` is the one cryptographic assumption (Stage 53; Stages 39–52 stated it, as
+`ReadDerivable` and `RotationDerivable`, of every run, which was false): in a run, each message an
+honest client accepted reads as a term the attacker can build, and each notice it adopted is one the
+attacker can build. This module proves the cases of it that need no cryptography, at each step, and
+names what is left.
 
 Proved:
 * `readDerivable_leaked`, with no assumption beyond `localSecrecy`: if the sender an accepted
@@ -18,10 +20,14 @@ Proved:
   network (`compose_read`), which the attacker has seen. This uses that each `sent` event occurs
   once in a run (`Exec.count_sent_le_one`, from the numbering), so the reading finds that send, and
   that the reading gives a session key its send's index together with its send's envelope.
-* `readDerivable_of_rest`: these two cases and `ReadDerivableRest` give `ReadDerivable`.
+* `rotationDerivable_leaked`, `rotationDerivable_honest`: a notice from a leaked key, or one an
+  honest key made, is one the attacker can build.
+* `noForgery_of_rest`: these cases and `NoForgeryRest` of a run give `NoForgery` of it.
 
-`ReadDerivableRest` is what remains: an accepted message whose sender is not leaked and whose bytes
-are not those of an honest send to the receiver reads as a term the attacker can build. In a
+`NoForgeryRest` is what remains, at each step of the run: an accepted message whose sender is not
+leaked and whose bytes are not those of an honest send to the receiver reads as a term the attacker
+can build; a notice adopted from an unleaked key, naming a successor that key never named, is one
+the attacker can build. In a run where neither kind of step happens, it holds trivially. In a
 deployment where every user is honest or leaked, the sender is honest, and the claim is:
 * if the honest sender never composed the envelope, the message cannot be accepted at all (no term
   with a chat signature by an honest agent on a new envelope is derivable): **unforgeability** of
@@ -131,7 +137,7 @@ theorem Exec.count_sent_le_one {evs : List CEvent} (h : Exec w evs) (A B : Fpr) 
           omega
       omega
     · simp only [he, ↓reduceIte]; simpa using ih
-  | net _ ih | recv _ _ _ _ _ ih | outside _ _ _ _ _ ih | rotate _ _ _ _ _ _ _ _ ih | adopt _ _ _ _ _ _ ih | unpin _ _ ih | skip _ _ _ ih =>
+  | net _ ih | recv _ _ _ _ _ _ ih | outside _ _ _ _ _ ih | rotate _ _ _ _ _ _ _ _ ih | adopt _ _ _ _ _ _ ih | unpin _ _ ih | skip _ _ _ ih =>
     simpa [List.count_cons] using ih
 
 /-- **The send at a position**: an honest user composed its bytes, which are the next event, with
@@ -160,7 +166,7 @@ theorem Exec.send_at (kb : Environment.keyBinding w) {evs : List CEvent} (h : Ex
         exact ⟨skA, pkB, rnd, x, h1, h2, h3, getElem?_reverse_cons_of (getElem?_reverse_cons_of h4), h5⟩
       · cases he
     · cases he
-  | net _ ih | recv _ _ _ _ _ ih | outside _ _ _ _ _ ih | adopt _ _ _ _ _ _ ih | unpin _ _ ih | skip _ _ _ ih =>
+  | net _ ih | recv _ _ _ _ _ _ ih | outside _ _ _ _ _ ih | adopt _ _ _ _ _ _ ih | unpin _ _ ih | skip _ _ _ ih =>
     rcases getElem?_reverse_cons hj with ⟨_, hj'⟩ | ⟨_, he⟩
     · obtain ⟨skA, pkB, rnd, x, h1, h2, h3, h4, h5⟩ := ih hj'
       exact ⟨skA, pkB, rnd, x, h1, h2, h3, getElem?_reverse_cons_of h4, h5⟩
@@ -253,40 +259,6 @@ theorem readDerivable_replay (hp : Trust.Contracts.Primitives) (hk : Environment
   exact Model.synth.inj (Model.analz.inj (mem_spies_gens (Model.mem_spies_of_says
     (says_mem_abstract hj))))
 
-/-! ## What is left -/
-
-/-- **What `ReadDerivable` still claims**, beyond the cases proved here: an accepted message whose
-    sender is not leaked, and whose bytes are not those of an honest send to the receiver, reads as
-    a term the attacker can build. (Not an assumption of any theorem: `readDerivable_of_rest` shows
-    it suffices.) -/
-def ReadDerivableRest (w : World) : Prop :=
-  ∀ (evs : List CEvent),
-    Environment.keyBinding w → Environment.localSecrecy w → Environment.signatureDomain evs →
-    Exec w evs →
-    ∀ (B : Fpr) (skB : SecretKeyBlock) (now : Nat) (next : Fpr → Nat) (x : List UInt8)
-      (e : ByteEnvelope) (X : Model.Msg),
-      w.honest B → w.secretKey B = some skB → (∀ A, next A = nextOf evs B A) →
-      Concrete.receive skB (pinsOf w evs B) now next x = .ok e →
-      readWire (readingAt w evs) skB x = .ok X →
-      ¬ w.leaked e.fromFpr →
-      (∀ j A id q time body, evs.reverse[j]? = some (.sent A B id q time body) →
-        evs.reverse[j + 1]? ≠ some (.wire x)) →
-      X ∈ Model.synth (Model.analz (Model.spies (badAgents w) (gens evs.length ++ abstract evs)))
-
-/-- **`ReadDerivable` is its proved cases and the rest**: under the primitive contracts, for keys as
-    lean-chat makes them, `ReadDerivableRest` gives `ReadDerivable`. -/
-theorem readDerivable_of_rest (hp : Trust.Contracts.Primitives) (hk : Environment.wellFormedKeys w)
-    (hr : ReadDerivableRest w) : DolevYao.ReadDerivable w := by
-  intro evs kb ls sd hx B skB now next x e X hB hsk hnext hrecv hX
-  by_cases hl : w.leaked e.fromFpr
-  · exact readDerivable_leaked ls hx hrecv hX hl
-  by_cases hrep : ∃ j A id q time body, evs.reverse[j]? = some (.sent A B id q time body) ∧
-      evs.reverse[j + 1]? = some (.wire x)
-  · obtain ⟨j, A, id, q, time, body, hj, hw⟩ := hrep
-    exact readDerivable_replay hp hk kb hx hB hsk hj hw hX
-  · exact hr evs kb ls sd hx B skB now next x e X hB hsk hnext hrecv hX hl
-      fun j A id q time body hj hw => hrep ⟨j, A, id, q, time, body, hj, hw⟩
-
 /-! ## Rotation notices (Stage 44) -/
 
 /-- The abstraction says the notice of every honest rotation. -/
@@ -313,26 +285,83 @@ theorem rotationDerivable_honest {evs : List CEvent} {A A' : Fpr} (hr : CEvent.r
       Model.synth (Model.analz (Model.spies (badAgents w) (abstract evs))) :=
   .inj (.inj (Model.mem_spies_of_says (rotated_says_mem_abstract hr)))
 
-/-- **What `RotationDerivable` still claims**: a notice adopted from a key that is not leaked, naming
-    a successor that key never named, is one the attacker can build. That is unforgeability: such a
-    notice is never adopted. (Not an assumption of any theorem.) -/
-def RotationDerivableRest (w : World) : Prop :=
-  ∀ (evs : List CEvent),
-    Environment.keyBinding w → Environment.localSecrecy w → Environment.signatureDomain evs →
-    Exec w evs →
-    ∀ (B A A' : Fpr) (kA : KeyBlock) (skA' : SecretKeyBlock) (m : SignedMessage) (r : Rotation),
-      w.honest B → (pinsOf w evs B).lookup A = some kA → w.secretKey A' = some skA' → A' ≠ A →
-      verifyRotation kA skA'.pub m = .ok r → ¬ w.leaked A → CEvent.rotated A A' ∉ evs →
-      Model.rotSig (agentOf A) (agentOf A') ∈
-        Model.synth (Model.analz (Model.spies (badAgents w) (abstract evs)))
+/-! ## What is left (Stage 53: per run) -/
 
-/-- **`RotationDerivable` is its proved cases and the rest**, with no other assumption. -/
-theorem rotationDerivable_of_rest (hr : RotationDerivableRest w) : DolevYao.RotationDerivable w := by
-  intro evs kb ls sd hx B A A' kA skA' m r hB hpin hsk' hne hv
-  by_cases hl : w.leaked A
-  · exact rotationDerivable_leaked hl
-  by_cases hrot : CEvent.rotated A A' ∈ evs
-  · exact rotationDerivable_honest hrot
-  · exact hr evs kb ls sd hx B A A' kA skA' m r hB hpin hsk' hne hv hl hrot
+/-- **What `NoForgery` still claims**, beyond the cases proved here, at each step of the run:
+    * a delivery whose sender is not leaked, of bytes that are not those of an honest send to the
+      receiver: the bytes read as a term the attacker can build;
+    * an adoption of a notice from a key that is not leaked, naming a successor that key never
+      named: the notice is one the attacker can build.
+
+    In a run where neither happens (every message delivered from an unleaked sender is an honest
+    send's bytes, every notice adopted from an unleaked key is one it made), it holds trivially. What
+    it excludes is exactly a forgery (unforgeability of Ed25519, with the chat and rotation tags) or a
+    re-encryption the attacker could not have made (IND-CCA). (Not an assumption of any theorem:
+    `noForgery_of_rest` shows it suffices.) -/
+def NoForgeryRest (w : World) : List CEvent → Prop
+  | [] => True
+  | .delivered b a _ _ _ _ _ :: .wire x :: evs =>
+    (¬ w.leaked a →
+      (∀ j A id q time body, (CEvent.wire x :: evs).reverse[j]? = some (.sent A b id q time body) →
+        (CEvent.wire x :: evs).reverse[j + 1]? ≠ some (.wire x)) →
+      ∀ (skB : SecretKeyBlock) (X : Model.Msg), w.secretKey b = some skB →
+        readWire (readingAt w (.wire x :: evs)) skB x = .ok X →
+        X ∈ Model.synth (Model.analz (Model.spies (badAgents w)
+          (gens (CEvent.wire x :: evs).length ++ abstract (.wire x :: evs))))) ∧
+    NoForgeryRest w (.wire x :: evs)
+  | .adopted _ a a' :: evs =>
+    (¬ w.leaked a → CEvent.rotated a a' ∉ evs →
+      Model.rotSig (agentOf a) (agentOf a') ∈
+        Model.synth (Model.analz (Model.spies (badAgents w) (abstract evs)))) ∧
+    NoForgeryRest w evs
+  | _ :: evs => NoForgeryRest w evs
+
+theorem noForgeryRest_tail {ev : CEvent} {evs : List CEvent} (h : NoForgeryRest w (ev :: evs)) :
+    NoForgeryRest w evs := by
+  cases ev with
+  | delivered =>
+    cases evs with
+    | nil => trivial
+    | cons ev' evs' => cases ev' <;> first | exact h.2 | exact h
+  | adopted => exact h.2
+  | _ => exact h
+
+/-- **`NoForgery` is its proved cases and the rest**: under the primitive contracts, for keys as
+    lean-chat makes them and genuine pins, `NoForgeryRest` of a run gives `NoForgery` of it. -/
+theorem noForgery_of_rest (hp : Trust.Contracts.Primitives) (hk : Environment.wellFormedKeys w)
+    (kb : Environment.keyBinding w) (ls : Environment.localSecrecy w) {evs : List CEvent}
+    (h : Exec w evs) (hr : NoForgeryRest w evs) : DolevYao.NoForgery w evs := by
+  induction h with
+  | nil => trivial
+  | net _ ih => exact ih (noForgeryRest_tail hr)
+  | send _ _ _ _ _ _ ih => exact ih (noForgeryRest_tail (noForgeryRest_tail hr))
+  | @recv evs B skB next x e now hx hw hB hsk hnext hrecv ih =>
+    cases evs with
+    | nil => cases hw
+    | cons ev evs' =>
+      simp only [List.head?_cons, Option.some.injEq] at hw
+      subst hw
+      refine ⟨fun skB' X hsk' hX => ?_, ih (noForgeryRest_tail hr)⟩
+      rw [hsk] at hsk'
+      cases hsk'
+      by_cases hl : w.leaked e.fromFpr
+      · exact readDerivable_leaked ls hx hrecv hX hl
+      by_cases hrep : ∃ j A id q time body,
+          (CEvent.wire x :: evs').reverse[j]? = some (.sent A B id q time body) ∧
+          (CEvent.wire x :: evs').reverse[j + 1]? = some (.wire x)
+      · obtain ⟨j, A, id, q, time, body, hj, hw⟩ := hrep
+        exact readDerivable_replay hp hk kb hx hB hsk hj hw hX
+      · exact hr.1 hl (fun j A id q time body hj hw => hrep ⟨j, A, id, q, time, body, hj, hw⟩) skB X hsk hX
+  | outside _ _ _ _ _ ih => exact ih (noForgeryRest_tail hr)
+  | skip _ _ _ ih => exact ih (noForgeryRest_tail hr)
+  | rotate _ _ _ _ _ _ _ _ ih => exact ih (noForgeryRest_tail (noForgeryRest_tail hr))
+  | @adopt evs B A A' kA skA' m r _ _ _ _ _ _ ih =>
+    refine ⟨?_, ih (noForgeryRest_tail hr)⟩
+    by_cases hl : w.leaked A
+    · exact rotationDerivable_leaked hl
+    by_cases hrot : CEvent.rotated A A' ∈ evs
+    · exact rotationDerivable_honest hrot
+    · exact hr.1 hl hrot
+  | unpin _ _ ih => exact ih (noForgeryRest_tail hr)
 
 end LeanChat.Security
