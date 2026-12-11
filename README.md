@@ -36,7 +36,8 @@ deployed code was false whenever two honest users talk, so those theorems said n
 fixes it: the assumption is now about the run at hand, that nothing in it was forged (`NoForgery`).
 It is proved that it can hold, in a run with an honest delivery and rotation, and that it fails
 exactly when a forgery is accepted. `trust-report` now fails if a theorem takes an assumption that
-no theorem shows can hold. The second round also found that the signature that opens a mailbox
+no theorem shows can hold. Stage 54 states confidentiality precisely: on bytes it is the security of
+the encryption (IND-CCA), which the docs name and Lean does not prove (see below). The second round also found that the signature that opens a mailbox
 names no server. So a hostile server you also use, or anyone on a plain `http://` connection, could
 use your signatures to read and empty your mailbox on another server. Stage 55 fixes it: each
 signature names its server, and a server accepts only its own (proved); your client deletes only
@@ -51,7 +52,8 @@ the client prints, so a name or an error cannot hide characters or break a line.
 - **OpenPGP in Lean.** Keys, signatures, encryption and the strict lean-chat message format,
   interoperating with gpg in every direction. C is used only for the primitives (Monocypher, BearSSL),
   which are tested against official vectors and have stated contracts.
-- **Chat.** Offline by exchanging files, or through a relay server over HTTP or HTTPS. Contacts are
+- **Chat.** Offline by exchanging files, or through a relay server over HTTPS (or plain HTTP to a
+  server on your own machine). Contacts are
   pinned by fingerprint. Messages are numbered: each contact's are shown in the order they were
   written, and one that has not arrived holds back the later ones until it does, or until you skip
   it. Messages are kept in an outbox until the server has them. A message signed more than 30 days
@@ -105,7 +107,8 @@ lake exe lean-chat seal bob 'hello Bob' -p alice -o m.asc         # Alice writes
 lake exe lean-chat open m.asc -p bob                              # Bob reads it; opening it again: replay
 ```
 
-Chat through the relay server (two terminals, or two machines; the server is not trusted: keys are
+Chat through the relay server (two terminals on one machine: plain HTTP is allowed only to a server
+on your own machine, so across machines use HTTPS, below; the server is not trusted: keys are
 pinned by the fingerprint a contact gives you, and every message is checked by the client):
 
 ```bash
@@ -127,6 +130,7 @@ bash scripts/gen-dev-cert.sh ./dev-tls                              # self-signe
 lake exe lean-chat-server serve --port 8443 --tls-cert ./dev-tls/cert.pem --tls-key ./dev-tls/key.pem
 #   lean-chat-server listening on https://127.0.0.1:8443
 #   TLS key pin (clients use: --server-pin 'sha256//…')
+#   mailbox access accepted for: https://127.0.0.1:8443, https://localhost:8443
 lake exe lean-chat register alice --server https://127.0.0.1:8443 --server-pin 'sha256//…' -p alice
 ```
 
