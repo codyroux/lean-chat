@@ -83,6 +83,24 @@ def unitSuite : Suite := .mk "safe-output" do
   check "its last group, in any case: matches" (Commands.lastGroupMatches f " 00ab ")
   check "yes: does not match" (!Commands.lastGroupMatches f "yes")
   check "nothing: does not match" (!Commands.lastGroupMatches f "")
+  -- Stage 57 (red-team round 2, S5b): format characters, line and paragraph separators.
+  let esc (n : Nat) : Bool := unsafeChar (Char.ofNat n)
+  let inRanges (n : Nat) : Bool := formatRanges.any fun r => r.1 ≤ n && n ≤ r.2
+  check "every range of formatRanges: both ends escaped"
+    (formatRanges.all fun r => esc r.1 && esc r.2)
+  check "the code points just outside each range: not escaped"
+    ((formatRanges.flatMap fun r => [r.1 - 1, r.2 + 1]).filter (!inRanges ·) |>.all (!esc ·))
+  check "the report's examples, escaped: U+2028, U+2029, U+200B–U+200D, U+2060, U+FEFF, U+FFF9–U+FFFB, tags, soft hyphen"
+    ([0x2028, 0x2029, 0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF, 0xFFF9, 0xFFFB, 0xE0001, 0xE0020, 0xE0041,
+      0xE007F, 0x00AD].all esc)
+  check "not escaped: letters, CJK, emoji, a variation selector, a hair space, U+2065, U+E0080"
+    ([0x61, 0xE9, 0x4E2D, 0x1F600, 0xFE0F, 0x200A, 0x2065, 0xE0080].all (!esc ·))
+  checkEq "the escapes: \\x below U+0100, \\u below U+10000, \\U above"
+    [clean "\x1b", clean "\u2028", clean (String.singleton (Char.ofNat 0xE0041))]
+    ["\\x1b", "\\u2028", "\\U0e0041"]
+  checkEq "quote: a zero-width space escaped" (quote "a\u200bb") "\"a\\u200bb\""
+  checkEq "displayLines: a line separator is not a line break, and is escaped"
+    (displayLines "x\u2028From alice") ["x\\u2028From alice"]
 
 def serverSuite : Suite := .mk "safe-output-server" do
   let (evil, server, url) ← LeanChat.Test.E2E.Evil.start

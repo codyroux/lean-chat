@@ -73,7 +73,7 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S54 Confidentiality, stated precisely | ✅ done | §10.6, red-team round 2 S2, D36–D38. Byte-level secrecy is probabilistic (IND-CCA) and this model cannot state it: the docs present concrete confidentiality as symbolic, and the register names IND-CCA as a claim with no Lean counterpart. `confidentiality` is stated of the run's own abstraction. Proved on bytes: `compose_bytes`, `sent_bytes_sealed` (an honest send's bytes: one PKESK for the recipient's genuine encryption subkey, then the SEIPD encryption of the signed envelope). The limit as a theorem: `secrecy_ignores_wire` |
 | S55 Access bound to a server | ✅ done | §10.6, red-team round 2 S3, D39–D41. An access statement names the server's URL (`"LCa2"`, the SHA-256 of the canonical URL), and the server accepts only its own URLs (`--public-url`), so a signature made for one server cannot be used at another (`authorize_other_server`). The client's cursor, and what it deletes, come from the ids it received, not from the server's `next` (`pageCursor_received`). Plain HTTP only on loopback, in the client and the server |
 | S56 Contacts in the run | ✅ done | §10.6, red-team round 2 S4, D42–D46. The client's contacts agree with the run's pins by lookup (`ContactsAgree`; as list equality, the hypothesis was false after a contact's rotation). `Exec.pin` (an out-of-band pin during a run) with `keyBinding` over the run; a user's own rotation carries its pins. Each contact operation is proved to be `pin`, `adopt` or `unpin` steps, and `contactsIntegrity` is registered, with a witness. Per person: the hypothesis is about the chain of the sender's pin, so a re-pin after D23 restores the guarantee |
-| S57 Escaping | ⏳ planned | §10.6, red-team round 2 S5, D47–D49. `unsafeChar` also escapes the Unicode line and paragraph separators and the invisible format characters (categories Zl, Zp, Cf, as explicit ranges of Unicode 16.0), and code points above U+FFFF escape correctly. Line wrapping by the terminal (S5a) is a stated caveat, and F1 is "Mitigated"; S5c is not planned |
+| S57 Escaping | ✅ done | §10.6, red-team round 2 S5, D47–D49. `unsafeChar` also escapes the Unicode line and paragraph separators and the invisible format characters (categories Zl, Zp, Cf, as explicit ranges of Unicode 16.0), and code points above U+FFFF escape correctly. Line wrapping by the terminal (S5a) is a stated caveat, and F1 is "Mitigated"; S5c is not planned |
 
 ---
 
@@ -2722,3 +2722,15 @@ The model also lacks three things:
 - **The table's accuracy.** It is written by hand from the Unicode 16.0 data; the tests pin each
   range, and the docs say which version.
 - **Display of emoji sequences**, as said in D47.
+
+*As built (S57):* as planned, with these choices.
+- **The table from the data.** `formatRanges` was generated from Python's `unicodedata` (Unicode
+  16.0.0, the code points of categories Cf, Zl and Zp, merged into ranges): it matches the planned
+  list, U+2028–U+202E being one range (Zl, Zp and the bidi embeddings and overrides are adjacent).
+- **Escapes by width.** `escapeChar` writes `\xHH` below U+0100, `\uHHHH` below U+10000 and
+  `\UHHHHHH` above, through `hexDigits`; what it printed before is unchanged.
+- **The proofs needed nothing new** beyond `hexDigits_safe` and `escapeChar_safe` for the longer
+  escape: every theorem about printed lines is about `unsafeChar`, whatever it holds.
+- **A doc fix.** The module doc of `Client.Display` held a literal U+202E (a right-to-left
+  override) where it meant to show its escape, `‮`; it now shows the escape.
+- Suites: `safe-output` 26 checks (was 19); `red-team` 27 (was 25).

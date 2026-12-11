@@ -384,6 +384,7 @@ learn who talks to whom and when.
 | `the name '…' is already taken` | choose another name |
 | `too many registrations from your address …` | the server limits registrations per address; try again later |
 | `plain http:// is allowed only to this machine …` | use the server's `https://` address, with `--server-pin` or `--server-ca` |
+| `‍`, `​`, `﻿` or similar in a message or a name | an invisible character, shown as an escape so that nothing is hidden (Stage 57); `‍` joins emoji into one (a family, some flags), which lean-chat shows as separate emoji |
 | `access: the signature is for another server (this one is …)` | you reached the server under an address it does not list: use one it names, or ask the operator to add yours with `--public-url` |
 | `… an access statement from before lean-chat Stage 55 …` | your lean-chat is older than the server's: upgrade |
 | `no contact named '…'` | `lean-chat contact list`; add the contact first |

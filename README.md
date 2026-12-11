@@ -45,7 +45,8 @@ that "the client is a run of the model" assumed, without saying so, that the cli
 the model's pins, and that this stopped holding once a contact rotated. Stage 56 fixes it: the
 model can pin a key during a run, the assumption is registered, and every contact operation is
 proved to keep it; and a key you pin again after checking its fingerprint has the per-person
-guarantee again.
+guarantee again. Stage 57 escapes invisible characters and Unicode line separators in everything
+the client prints, so a name or an error cannot hide characters or break a line.
 
 - **OpenPGP in Lean.** Keys, signatures, encryption and the strict lean-chat message format,
   interoperating with gpg in every direction. C is used only for the primitives (Monocypher, BearSSL),

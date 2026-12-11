@@ -21,9 +21,10 @@ list of **events** (`Event`), each shown as lines (`Event.lines`):
   line cleaned and guarded (armor is never changed by either).
 
 Proved, for any list of events, so for anything the client prints in any order:
-* `Event.lines_safe`: no printed line holds an unsafe character: no control character, no line
-  break, no bidirectional control. A string from outside lean-chat can neither end a line nor
-  control the terminal.
+* `Event.lines_safe`: no printed line holds an unsafe character (`unsafeChar`): no control
+  character, no line break (the Unicode line and paragraph separators included), no bidirectional
+  control or other invisible format character (Stage 57). A string from outside lean-chat can
+  neither end a line, control the terminal, nor hide characters in it.
 * `Event.provenance`: a printed line that starts like a message (`From `, `[`, or a space) is a line
   of a `shown` message, of a fingerprint, or of a usage text. No other line can: a server's error,
   a user ID, a revocation's reason, a rejection, a note, is shown after `! ` if it would.

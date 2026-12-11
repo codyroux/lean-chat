@@ -448,8 +448,13 @@ The red-team findings (F1–F7), and what remains of each, are in [RED_TEAM.md](
   padded to look like a new line, and so could a long line of a contact's message: a contact can
   make what looks like another contact's message heading appear (red-team round 2, S5a). The client
   does not wrap lines itself (D48). The output of the developer tools (`lean-chat dev`), which
-  dump packets as they are, is not covered. Until Stage 57, the Unicode line and paragraph
-  separators and the invisible format characters (U+200B, U+FEFF, …) are printed as they are (S5b).
+  dump packets as they are, is not covered. What is escaped (Stage 57, red-team round 2, S5b): the
+  C0 controls but tab, DEL, the C1 controls, and the Unicode characters of categories Cf (format:
+  bidirectional controls, zero-width spaces and joiners, the byte order mark, the tag characters,
+  …), Zl and Zp (the line and paragraph separators), as of Unicode 16.0 (`Display.formatRanges`).
+  Emoji joined by a zero-width joiner therefore show with `‍` between them. Lookalike letters
+  (a Cyrillic `а` for a Latin `a`) are not escaped: a contact's name is a label the user chose, and
+  the fingerprint is what identifies a key.
 - **A rotation is only as good as the key that made it.** If a contact's key was already
   compromised when the client adopted a rotation from it, the attacker could have named its own
   key; the theorems then say nothing about that contact (`pins_owned` assumes the keys on the pin's

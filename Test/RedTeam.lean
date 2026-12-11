@@ -184,6 +184,19 @@ def suite : Suite := .mk "red-team" do
   let unsent ← orThrow "compose" (compose a b.pub (idOf 50) 0 created (← rnd) (text "never sent"))
   check "S1 (round 2): Bob's client accepts a message Alice composed but never sent, at the start of a run"
     ((receive b [pin a.pub] created z unsent) matches .ok _)
+  -- Round 2, S5b: the line and paragraph separators and the invisible format characters are escaped
+  -- (Stage 57), in a contact's name and in a server's error.
+  let hidden := String.ofList ['a', Char.ofNat 0x2028, 'F', 'r', 'o', 'm', ' ', Char.ofNat 0x200B, 'b',
+    Char.ofNat 0xFEFF, Char.ofNat 0xE0041]
+  let nameLine := s!"added contact '{hidden}'"
+  check "S5b (round 2): a contact name with U+2028, U+200B, U+FEFF and a tag character prints them escaped"
+    (oneSafeLine nameLine && (printed nameLine).all fun l =>
+      contains l "\\u2028" && contains l "\\u200b" && contains l "\\ufeff" && contains l "\\U0e0041")
+    (String.intercalate " / " (printed nameLine))
+  let hiddenRefusal := toString (Remote.refusal 500 (Lean.Json.mkObj [("error", hidden)]))
+  check "S5b (round 2): a server's error holding them: one line, each escaped"
+    (oneSafeLine s!"lean-chat bob: {hiddenRefusal}" && contains hiddenRefusal "\\u2028" &&
+      contains hiddenRefusal "\\U0e0041") hiddenRefusal
   -- Round 2, S2: confidentiality is proved of the run's symbolic counterpart, not of the bytes
   -- (`secrecy_ignores_wire`). What is proved on bytes is that honest code seals the plaintext to the
   -- recipient only (`compose_bytes`, `sent_bytes_sealed`); here, on one message, as the code makes it.
