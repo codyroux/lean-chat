@@ -815,6 +815,12 @@ needed.
 
 ### 6.7 The bridge: `DolevYaoSound`
 
+> **Known problem (red-team round 2, S1).** As stated, `ReadDerivable` and `RotationDerivable` are
+> false whenever two honest users talk: they claim, for every run, that what a client accepts is
+> derivable, and a run accepting an uncomputable but existing forgery is a run of `Exec`. The
+> theorems below that take them are vacuous until Stage 53 (`docs/PLAN.md` §10.6), which replaces
+> them with a per-run assumption, `NoForgery w evs`. See `docs/SECURITY_PROOF.md`.
+
 ```mermaid
 flowchart LR
     E["Exec w evs<br/>(the concrete code on bytes)"]

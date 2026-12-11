@@ -69,6 +69,7 @@ place** (`LeanChat/Trust/`), and a tool checks this mechanically.
 | S50 Server resources | ✅ done | §10.5, red-team F4c/d. Each request is read and checked (JSON, armor, packets, a new key's checks) by `prepare`, outside the lock; only `commit` runs under it, and `commit_prepare` proves the two are `handle`. Limits: bytes per mailbox (507), registrations per client address per hour (429), open challenges per mailbox, all flags of `serve`. F4d: names are first come, first served; pinning by fingerprint (D25) is the mitigation, in the user guide |
 | S51 Rotation hygiene | ✅ done | §10.5, red-team F5/F6, D31, D32. An honest key names one successor (premise of both `rotate` rules); `two_successors_leaked`, symbolic and concrete. A notice from a key a contact moved away from, naming another key, suspends the contact (`applyRotation_conflict`). `rotate` keeps its notice until the server has it, `rotate --republish` brings the server to the profile's key (signing a lost chain again), retry hints per command; former keys deleted 30 days after the rotation (`--keep-former`). `lean-chat-server rebind` (operator, offline, logged); `keygen` says what the certificate locks |
 | S52 Re-test and close | ✅ done | §10.5. Every reproduction in the red-team report is a regression test (`red-team`, `red-team-live`: 36 checks, named by finding); `docs/RED_TEAM.md` has the resolution table (finding, stage, outcome, theorems and rules, tests, what remains); SECURITY_PROOF §5 names what remains (availability, timing, squatting, a stolen retired key) |
+| S53 Assumptions that can hold | ⏳ planned | §10.6, red-team round 2 S1, D33–D35. The cryptographic assumption becomes a property of the run (`DolevYao.NoForgery w evs`: each message accepted and each notice adopted in this run is one the attacker could build), not of every run; `recv` records the accepted bytes (`CEvent.accepted`). `dolevYaoSound` then needs no assumption. Proved non-vacuity (`assumptions_satisfiable`) and sharpness (`noForgery_excludes_forgery`); `trust-report` requires a witness for every assumption a theorem takes. Docs restated |
 
 ---
 
@@ -2192,3 +2193,120 @@ user after Stage 48 (a full mailbox refuses new posts; old messages are never dr
   message saying to upgrade.
 - If AES-256-only (D29) refuses messages that gpg encrypts to lean-chat keys, the interop rows will
   show it. lean-chat keys prefer AES-256, so gpg should pick it.
+
+### 10.6 Red-team round 2 (S53–)
+
+**Source.** `red-team-report/` round 2 (audit of `498d2f3`, 2026-12-10): five findings about the
+specification, S1–S5. This section plans S1. S2–S5 are planned after it.
+
+**S1, checked.** The report's `proofs/Vacuity.lean` compiles against `498d2f3`, with standard
+axioms only. In any deployment where honest `B` has pinned honest `A`, and `A`'s client can compose a
+message to `B`:
+- `ReadDerivable w` is false;
+- so is `RotationDerivable w`, if the deployment holds another key;
+- so is `Assumptions w evs`, for every run `evs`.
+
+So the 11 theorems of `Security` that take `Assumptions` are vacuous for every deployment that
+matters, as is `dolevYaoSound`:
+- `authenticity`, `authenticity_person`, `confidentiality`, `delivered_only_to`;
+- `delivered_prefix`, `delivered_except_skips`, `delivered_mem_sent`, `delivered_within`;
+- `pins_owned`, `rotation_authentic`, `two_successors_leaked`.
+
+The symbolic theorems, those with no assumption or only environment assumptions, and the honest
+server's theorems are unaffected.
+
+**Root cause.** `ReadDerivable` quantifies over every run of `Exec`. `Exec.recv` lets a client
+receive any bytes, and nothing bounds the attacker. A valid message from Alice that she never sent
+is a byte string, so "Bob accepts it at step 0" is a run, and there the assumption says the
+attacker could build her signature. Cryptography says such a run happens only with negligible
+probability; the assumption said it never happens, which is false. The register's justification
+named the gap ("a plain implication where cryptography gives 'except with negligible
+probability'") but not its consequence. Two checks could have caught it, and neither existed:
+- `trust-report` checks that assumptions are hypotheses, not that they can hold;
+- the non-vacuity guard (`Model.honest_run_possible`) is symbolic only.
+
+**Decisions.**
+
+| # | Decision | Alternative | Why |
+|---|---|---|---|
+| D33 | **The cryptographic assumption is a property of the run.** `DolevYao.NoForgery w evs`: each message an honest client accepted in `evs`, and each notice it adopted, reads as a term the attacker could build from the run before that step. It replaces `ReadDerivable` and `RotationDerivable` in `Assumptions`. The theorems then say "in every run in which nothing was forged". | Bound the attacker inside `Exec` (the report's fix 1): `recv` takes only bytes a byte-level Dolev–Yao attacker produces | This is what computational soundness gives: for an efficient attacker, with overwhelming probability, the run that happens is one where nothing was forged. A property of one run can hold. Bounding the attacker means formalizing a Dolev–Yao attacker over OpenPGP bytes, and the attacker must still send bytes it chose, which include forgeries. Excluding those puts back a condition on the run. |
+| D34 | **`recv` records the bytes it accepted**, as a separate event: `CEvent.accepted b x`, under the `delivered` event. `obs`, `nextOf`, `sentCount`, `pinsOf` and `abstract` ignore it. | A bytes field on `delivered` | `NoForgery` needs the bytes, but no theorem about deliveries does. A separate event keeps `delivered` and the observed events as they are. |
+| D35 | **Every assumption a theorem takes must be shown satisfiable.** Each has a witness theorem: a deployment and a run where it holds, with an honest delivery. `trust-report` fails if a theorem of `Security` takes a stated assumption no registered witness covers. The primitive contracts are exempt: they are statements about foreign functions, which Lean cannot evaluate, and test vectors check them. | A witness theorem without the rule | The rule makes the next vacuous assumption a build failure, as the reference rules did for output and signing. |
+
+**S53 · Assumptions that can hold** (S1)
+- **The run records what was accepted.**
+  - `CEvent.accepted (b : Fpr) (x : List UInt8)`. `Exec.recv` now gives
+    `.delivered … :: .accepted B x :: evs`.
+  - Every function by cases on `CEvent` ignores it.
+  - Every induction on `Exec` gets the new shape of the `recv` case, as with S51's premise.
+- **The assumption.**
+  - `DolevYao.NoForgery (w) : List CEvent → Prop`, by recursion on the run, closed under tails:
+    - at `.accepted B x :: evs`: for `B`'s key, `readWire (readingAt w evs) skB x = .ok X` gives
+      `X ∈ synth (analz (spies (badAgents w) (gens … ++ abstract evs)))`, with the reading and fresh
+      values of that step;
+    - at `.adopted B A A' :: evs`: `rotSig (agentOf A) (agentOf A')` is derivable from
+      `abstract evs`.
+  - `Assumptions w evs` gets the field `noForgery`, which replaces `readDerivable` and
+    `rotationDerivable`. `ReadDerivable`, `RotationDerivable` and their `…Rest` forms are deleted.
+- **The bridge needs no assumption.**
+  - `trace_abstract` and `counterpart` take `NoForgery w evs`.
+  - `DolevYaoSound` is restated, with `NoForgery w evs` as a hypothesis.
+  - `dolevYaoSound : DolevYaoSound` is proved, with no assumption.
+  - The 11 theorems keep their statements: they take `Assumptions`, and only the bundle changes.
+- **The proved cases, now per step.**
+  - `noForgery_of_rest`: `NoForgeryRest w evs` gives `NoForgery w evs` (under the primitive
+    contracts, `wellFormedKeys` and `keyBinding`, for a run of `Exec`).
+  - `NoForgeryRest` asks only about steps the proved cases leave:
+    - an accepted message whose sender is not leaked and that is not a replay of an honest send;
+    - an adopted notice from an unleaked key that never named that successor.
+  - The proved cases are `readDerivable_leaked`, `readDerivable_replay`, `rotationDerivable_leaked`
+    and `rotationDerivable_honest`, restated per step.
+- **Non-vacuity** (`Security/Witness.lean`), proved.
+  - `assumptions_satisfiable`. Under the primitive contracts, take:
+    - keys `skA`, `skB` as `keygen` makes them (`SenderOk`, `RecipientOk`), with different
+      fingerprints;
+    - any message `compose` makes from `A` to `B`.
+
+    Then there is a deployment where `A` and `B` are honest, not leaked, and have pinned each
+    other, with a run of `Exec` in which:
+    - `A` sends, `B` delivers, `A` rotates to a third key and `B` adopts it;
+    - `Assumptions` holds, with `keyBinding`, `localSecrecy`, `signatureDomain`, `rngFresh` and
+      `NoForgery`. The accepted message is a replay of the send, and the notice is honest.
+
+    These are the hypotheses the report's counterexample uses. The `protocol-honest` suite checks
+    them on real keys (`meetsTheorem`).
+  - Witnesses for the other stated assumptions: `localStateIntegrity` and `sendStateIntegrity`
+    (the client state computed from the run), `wellFormedKeys`.
+- **Sharpness**, proved: `noForgery_excludes_forgery`. The report's run is a run of `Exec`:
+  `B` accepts a message `A` could compose but never sent, with nothing on the wire. `NoForgery`
+  fails for it. So the assumption excludes exactly the forgery, and the report's proof becomes a
+  theorem of the project.
+- **Audit:** `Audit/Witnesses.lean`, run by `trust-report`.
+  - A list of registered witness theorems.
+  - For every theorem of `LeanChat.Security`, each stated assumption it takes, other than
+    `Trust.Contracts.*`, must occur in the conclusion of some witness.
+  - A witness takes no stated assumption except the contracts.
+  - A fixture breaks the rule; the `trust-boundary` tests run it.
+- **Docs.**
+  - **SECURITY_PROOF:**
+    - restate "In one paragraph", §3 (the bridge), §4 (the table) and §5 (what is not claimed);
+    - the theorems are about runs in which nothing was forged;
+    - the step from there to "with overwhelming probability, for an efficient attacker" is the
+      computational-soundness claim, not proved in Lean;
+    - say plainly that under `NoForgery`, authenticity is mostly the symbolic theorem plus the
+      bridge.
+  - **The other docs:** ASSUMPTIONS (the register), PROTOCOL_MODEL (§6.7, §7.14 and the listings),
+    TESTING, README, and RED_TEAM (a round 2 table).
+- **Tests.**
+  - `simulation-abstract` and `simulation-pins` are updated for `accepted` events.
+  - `protocol-honest` also checks the witness's hypotheses on the test keys.
+  - A `red-team` check: the hypotheses of the report's counterexample still hold for the test keys.
+    This shows the counterexample's run is real, and that `NoForgery` is what now excludes it.
+
+**Risks.**
+- **Shifted indices in `abstract`.** Its indices (`gens`, `used_abstract_below`, `readingAt`) are
+  by position in the run, and the new event moves them. The lemmas about the `recv` step change
+  more than the others.
+- **The strength of the statements.** Under `NoForgery`, much of authenticity's content sits in the
+  assumption. That is the usual shape of a computational-soundness result, and the docs must say
+  so rather than call it "carried over".

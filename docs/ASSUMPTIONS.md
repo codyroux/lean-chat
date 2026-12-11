@@ -79,6 +79,14 @@ assumption). These are the assumptions they take. `Assumptions` bundles those th
 | `DolevYao.RotationDerivable` | In deployment `w`, in every run of the concrete code (with `keyBinding`, `localSecrecy`, `signatureDomain`), a rotation notice an honest client adopts, moving its pin of `A` to `A'`, has a term the attacker can build from the run's abstraction: `rotSig A A'` (Stage 44) | **Cryptographic**, like `ReadDerivable`: the unforgeability of Ed25519, the rotation tag keeping notices apart from chat messages and from what keys sign elsewhere. Proved for a key that is leaked (`rotationDerivable_leaked`) and for a notice the key's owner made (`rotationDerivable_honest`); `rotationDerivable_of_rest` shows that what remains, `RotationDerivableRest`, suffices: a notice from a key that is not leaked, naming a successor it never named, is never adopted |
 | `Assumptions` | The bundle: `ReadDerivable`, `RotationDerivable`, `keyBinding`, `localSecrecy`, `signatureDomain`, `rngFresh` | — |
 
+**Known problem (red-team round 2, S1).** `ReadDerivable` and `RotationDerivable`, as stated, are
+false in every deployment where two honest users talk. Each claims, for every run of the concrete
+code, that what a client accepts is something the attacker could build. But `Exec` lets a client
+receive any bytes, and a valid forgery exists as a byte string even though no one can compute it.
+Cryptography says such a run occurs with negligible probability; these statements say it never
+occurs. So `Assumptions` cannot hold, and the theorems that take it are vacuous. Stage 53 (PLAN
+§10.6) replaces both with `NoForgery w evs`, a property of one run, and proves it can hold.
+
 **Clocks** (Stage 36) are not an assumption of any theorem. `delivered_fresh` and
 `delivered_within` are about the clock readings the run records: the receiver's at delivery, and
 the time the sender signed. That a message is refused when it is more than 30 days old *in real time*

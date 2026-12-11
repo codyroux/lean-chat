@@ -27,6 +27,26 @@ are then carried over to the deployed code on bytes, under a short list of named
 main one (`ReadDerivable`) says the cryptography behaves like its symbolic model: whatever an
 honest client accepts, the symbolic attacker could have built.
 
+> **Known problem (red-team round 2, S1, 2026-12-10).** As stated, `ReadDerivable` and
+> `RotationDerivable` are false in every deployment where two honest users talk. Each quantifies
+> over every run of the concrete code. Nothing bounds that code's attacker, and a valid forgery
+> exists as a byte string even though no one can compute it. So **the theorems that take
+> `Assumptions` are currently vacuous**:
+> - `authenticity`, `authenticity_person`, `confidentiality`, `delivered_only_to`;
+> - `delivered_prefix`, `delivered_except_skips`, `delivered_mem_sent`, `delivered_within`;
+> - `pins_owned`, `rotation_authentic`, `two_successors_leaked`.
+>
+> `dolevYaoSound` is vacuous too. What still holds:
+> - the symbolic theorems (§2);
+> - the concrete theorems with no assumption, or only environment assumptions (`no_replay`,
+>   `Exec.delivered_increasing`, `Exec.delivered_fresh`, `no_delivery_after_unpin`, `accept_exec`,
+>   `receiveOne_exec`, …);
+> - the honest server's theorems (§4b).
+>
+> Until the fix lands, read "carried over to the deployed code" below as not yet true for the
+> theorems under `Assumptions`. The fix, planned as Stage 53 (PLAN §10.6), makes the assumption a
+> property of one run ("nothing was forged in this run"), which can hold, and proves that it can.
+
 ## 1. The symbolic model (`LeanChat/Model/`)
 
 **Messages** are terms (`Model.Msg`): agent names, ids (nonces), texts, numbers, keys, tags, pairs,
@@ -175,7 +195,8 @@ This model contains no assumption.
 - `Security.archive_integrity`: archiving old messages (`lean-chat archive`) changes no counter, so
   it needs no step at all.
 
-**The bridge** is `DolevYaoSound`. Every run of the deployed code has a symbolic run
+**The bridge** is `DolevYaoSound` (vacuous as currently stated: see the known problem at the top).
+Every run of the deployed code has a symbolic run
 with the same sends, deliveries and skips, in the same order, in which the attacker holds exactly the
 compromised keys. The symbolic run's ids and texts stand for byte strings. Two messages that both
 say "hello" are still two different symbolic texts.
@@ -268,8 +289,8 @@ register, with justifications, is [ASSUMPTIONS.md](ASSUMPTIONS.md). In short:
 | `localStateIntegrity` | A client's inbox is never rolled back, and a key receives in one profile only. |
 | `sendStateIntegrity` | A client's sent counters are never rolled back, and a key sends from one profile only. |
 | `wellFormedKeys` | Honest keys are as `lean-chat keygen` makes them (one encryption subkey). Used only to prove the replay case of `ReadDerivable`. |
-| `RotationDerivable` | A rotation notice an honest client adopts could have been built by the symbolic attacker: an unrevoked key's notices cannot be forged (Ed25519). |
-| `ReadDerivable` | The cryptography (Ed25519, X25519/ECDH with AES key wrap, OpenPGP's SEIPD with MDC) behaves like its symbolic model, given fresh randomness: a message an honest client accepts could have been built by the symbolic attacker. |
+| `RotationDerivable` | A rotation notice an honest client adopts could have been built by the symbolic attacker: an unrevoked key's notices cannot be forged (Ed25519). **False as stated** (red-team S1, see the top); to be replaced in Stage 53. |
+| `ReadDerivable` | The cryptography (Ed25519, X25519/ECDH with AES key wrap, OpenPGP's SEIPD with MDC) behaves like its symbolic model, given fresh randomness: a message an honest client accepts could have been built by the symbolic attacker. **False as stated** (red-team S1, see the top): it claims this for every run, including one where a forgery is accepted; to be replaced in Stage 53. |
 | `Contracts.*` | The C primitives compute the right functions. These are used by the correctness proofs of the codecs and of encryption, not by the security theorems above. |
 
 Clocks are not an assumption of any theorem. The freshness theorems are about the clock readings the
@@ -345,8 +366,10 @@ The red-team findings (F1–F7), and what remains of each, are in [RED_TEAM.md](
   and `Core.receive`, and the bridge to the OpenPGP code is proved, except for `ReadDerivable`: that
   the attacker cannot make an honest client accept anything it could not build symbolically. That
   part (unforgeability and IND-CCA, beyond the replay and leaked-key cases that are proved) is not
-  proved in Lean. It is a plain implication where cryptography gives "except with negligible
-  probability", and it covers neither side channels (timing, power) nor bugs in the C libraries.
+  proved in Lean. Cryptography gives "except with negligible probability". The assumption, as
+  stated, says "never", over all runs of an unbounded attacker, and that is false (red-team S1, see
+  the top): the theorems under it are vacuous until Stage 53. It covers neither side channels
+  (timing, power) nor bugs in the C libraries.
 - **Pinning must be done right.** If you accept a key without checking its fingerprint with the
   contact (`keyBinding` fails), the server can impersonate the contact. So can anyone who registered
   the contact's name first: names are first come, first served (red-team F4d). `contact fetch`
