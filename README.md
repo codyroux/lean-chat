@@ -3,78 +3,6 @@
 An end-to-end-encrypted chat server and client, written in Lean 4. It uses OpenPGP keys to sign and encrypt
 messages over HTTP/HTTPS, and comes with a machine-checked Dolev–Yao proof of confidentiality and authenticity.
 
-Status: all 30 stages of [docs/PLAN.md](docs/PLAN.md) are done, and three stretch goals: ordered
-delivery (stages 31–34, PLAN §10.1), the bounded cutoff (stages 35–36, §10.2), and the simulation half
-of the cryptographic assumption (stages 37–40, §10.3). What is still assumed about the cryptography
-is that the attacker cannot make a client accept a message it could not build symbolically, which
-comes down to unforgeability and IND-CCA. A fourth is done too: key rotation and revocation
-(stages 41–45, §10.4). `lean-chat rotate`, `revoke` and `contact import` work, with the server and with
-gpg; it is proved that nothing is delivered from a key a client has given up, and that a key pinned
-by rotation belongs to the person first pinned, unless a key it was rotated from was compromised.
-A red-team audit of that version found seven problems outside what the proofs covered; their fixes
-are stages 46–52 (§10.5). Stage 46 is done: no line the client prints from what the server or a
-contact sends can pass for a message (proved, and checked by `trust-report`; a line wider than the
-terminal is still wrapped by it, and the wrapped part is not covered). So is stage 47: after you
-rotate, your contacts' messages to your old and new keys are numbered and checked apart, so none is
-lost or taken for a replay, and a held message that fails in its turn is reported (proved: the
-client with all its keys is a run of the model). And stage 48: only the protocol makes lean-chat
-signatures (`dev pgp-sign` and `dev seal` no longer tag what they sign, unless asked, and never an
-envelope), chat and rotation signatures must be binary, and messages must use AES-256. And stage
-49: only a mailbox's owner can read or empty it, and a full mailbox refuses new messages instead of
-dropping old ones (proved on the server's code). And stage 50: the server reads and checks each
-request before taking its lock (proved to answer exactly as before), and limits what one party can
-make it hold (bytes per mailbox, registrations per address). And stage 51: a key names one
-successor, so a client that sees a key name two suspends the contact (proved: two successors mean a
-stolen key); a rotation whose notice did not reach the server is kept and republished
-(`rotate --republish`); old keys are deleted 30 days after a rotation; and a server's operator can
-give a name locked by a revocation a new key (`lean-chat-server rebind`). Stage 52 closes the audit:
-every reproduction in the report is a regression test (`lake test -- red-team`), and
-[docs/RED_TEAM.md](docs/RED_TEAM.md) says how each finding was resolved and what remains of it.
-
-A second round of the audit found that the cryptographic assumption of the theorems about the
-deployed code was false whenever two honest users talk, so those theorems said nothing. Stage 53
-fixes it: the assumption is now about the run at hand, that nothing in it was forged (`NoForgery`).
-It is proved that it can hold, in a run with an honest delivery and rotation, and that it fails
-exactly when a forgery is accepted. `trust-report` now fails if a theorem takes an assumption that
-no theorem shows can hold. Stage 54 states confidentiality precisely: on bytes it is the security of
-the encryption (IND-CCA), which the docs name and Lean does not prove (see below). The second round also found that the signature that opens a mailbox
-names no server. So a hostile server you also use, or anyone on a plain `http://` connection, could
-use your signatures to read and empty your mailbox on another server. Stage 55 fixes it: each
-signature names its server, and a server accepts only its own (proved); your client deletes only
-messages it received; and plain HTTP is allowed only to a server on your own machine. It also found
-that "the client is a run of the model" assumed, without saying so, that the client's contacts are
-the model's pins, and that this stopped holding once a contact rotated. Stage 56 fixes it: the
-model can pin a key during a run, the assumption is registered, and every contact operation is
-proved to keep it; and a key you pin again after checking its fingerprint has the per-person
-guarantee again. Stage 57 escapes invisible characters and Unicode line separators in everything
-the client prints, so a name or an error cannot hide characters or break a line.
-
-- **OpenPGP in Lean.** Keys, signatures, encryption and the strict lean-chat message format,
-  interoperating with gpg in every direction. C is used only for the primitives (Monocypher, BearSSL),
-  which are tested against official vectors and have stated contracts.
-- **Chat.** Offline by exchanging files, or through a relay server over HTTPS (or plain HTTP to a
-  server on your own machine). Contacts are
-  pinned by fingerprint. Messages are numbered: each contact's are shown in the order they were
-  written, and one that has not arrived holds back the later ones until it does, or until you skip
-  it. Messages are kept in an outbox until the server has them. A message signed more than 30 days
-  ago is refused, so a server cannot hold one back for months and deliver it later. Replay
-  protection survives crashes. There is an interactive chat.
-- **A machine-checked security proof.** The client's own protocol code runs in a Dolev–Yao model
-  where the attacker controls the network and the server, and also gets honest keys to sign anything
-  outside chat. In that model, five things are proved:
-  - *confidentiality*: a message to an honest recipient is read by no one else;
-  - *authenticity*: a message accepted as from an honest sender was sent by that sender, exactly
-    so, to that recipient;
-  - *no replay*: no message is accepted twice;
-  - *ordered delivery*: an honest contact's messages are shown in the order they were written, with
-    none missing in between, except gaps you chose to skip;
-  - *freshness*: no message is shown more than 30 days after it was signed (by your clock).
-
-  These carry over to the deployed code under named, audited assumptions. Confidentiality carries
-  over only symbolically: that the bytes reveal nothing about a message is the security of the
-  encryption (IND-CCA), a claim named in the docs but not proved in Lean. What is proved on bytes
-  is that the client seals each message to its recipient's key alone and never puts the plaintext
-  on the network.
 
 ## Security
 
@@ -159,3 +87,77 @@ bash scripts/interop-gpg.sh                                     # every directio
 The secret key file is not passphrase-protected (passphrases are a stretch goal); keep it private.
 Contacts identify each other by the *lean-chat fingerprint*, a SHA-256 value printed by `keygen`
 (`docs/PLAN.md`, decision D7).
+
+
+Status: all 30 stages of [docs/PLAN.md](docs/PLAN.md) are done, and three stretch goals: ordered
+delivery (stages 31–34, PLAN §10.1), the bounded cutoff (stages 35–36, §10.2), and the simulation half
+of the cryptographic assumption (stages 37–40, §10.3). What is still assumed about the cryptography
+is that the attacker cannot make a client accept a message it could not build symbolically, which
+comes down to unforgeability and IND-CCA. A fourth is done too: key rotation and revocation
+(stages 41–45, §10.4). `lean-chat rotate`, `revoke` and `contact import` work, with the server and with
+gpg; it is proved that nothing is delivered from a key a client has given up, and that a key pinned
+by rotation belongs to the person first pinned, unless a key it was rotated from was compromised.
+A red-team audit of that version found seven problems outside what the proofs covered; their fixes
+are stages 46–52 (§10.5). Stage 46 is done: no line the client prints from what the server or a
+contact sends can pass for a message (proved, and checked by `trust-report`; a line wider than the
+terminal is still wrapped by it, and the wrapped part is not covered). So is stage 47: after you
+rotate, your contacts' messages to your old and new keys are numbered and checked apart, so none is
+lost or taken for a replay, and a held message that fails in its turn is reported (proved: the
+client with all its keys is a run of the model). And stage 48: only the protocol makes lean-chat
+signatures (`dev pgp-sign` and `dev seal` no longer tag what they sign, unless asked, and never an
+envelope), chat and rotation signatures must be binary, and messages must use AES-256. And stage
+49: only a mailbox's owner can read or empty it, and a full mailbox refuses new messages instead of
+dropping old ones (proved on the server's code). And stage 50: the server reads and checks each
+request before taking its lock (proved to answer exactly as before), and limits what one party can
+make it hold (bytes per mailbox, registrations per address). And stage 51: a key names one
+successor, so a client that sees a key name two suspends the contact (proved: two successors mean a
+stolen key); a rotation whose notice did not reach the server is kept and republished
+(`rotate --republish`); old keys are deleted 30 days after a rotation; and a server's operator can
+give a name locked by a revocation a new key (`lean-chat-server rebind`). Stage 52 closes the audit:
+every reproduction in the report is a regression test (`lake test -- red-team`), and
+[docs/RED_TEAM.md](docs/RED_TEAM.md) says how each finding was resolved and what remains of it.
+
+A second round of the audit found that the cryptographic assumption of the theorems about the
+deployed code was false whenever two honest users talk, so those theorems said nothing. Stage 53
+fixes it: the assumption is now about the run at hand, that nothing in it was forged (`NoForgery`).
+It is proved that it can hold, in a run with an honest delivery and rotation, and that it fails
+exactly when a forgery is accepted. `trust-report` now fails if a theorem takes an assumption that
+no theorem shows can hold. Stage 54 states confidentiality precisely: on bytes it is the security of
+the encryption (IND-CCA), which the docs name and Lean does not prove (see below). The second round also found that the signature that opens a mailbox
+names no server. So a hostile server you also use, or anyone on a plain `http://` connection, could
+use your signatures to read and empty your mailbox on another server. Stage 55 fixes it: each
+signature names its server, and a server accepts only its own (proved); your client deletes only
+messages it received; and plain HTTP is allowed only to a server on your own machine. It also found
+that "the client is a run of the model" assumed, without saying so, that the client's contacts are
+the model's pins, and that this stopped holding once a contact rotated. Stage 56 fixes it: the
+model can pin a key during a run, the assumption is registered, and every contact operation is
+proved to keep it; and a key you pin again after checking its fingerprint has the per-person
+guarantee again. Stage 57 escapes invisible characters and Unicode line separators in everything
+the client prints, so a name or an error cannot hide characters or break a line.
+
+- **OpenPGP in Lean.** Keys, signatures, encryption and the strict lean-chat message format,
+  interoperating with gpg in every direction. C is used only for the primitives (Monocypher, BearSSL),
+  which are tested against official vectors and have stated contracts.
+- **Chat.** Offline by exchanging files, or through a relay server over HTTPS (or plain HTTP to a
+  server on your own machine). Contacts are
+  pinned by fingerprint. Messages are numbered: each contact's are shown in the order they were
+  written, and one that has not arrived holds back the later ones until it does, or until you skip
+  it. Messages are kept in an outbox until the server has them. A message signed more than 30 days
+  ago is refused, so a server cannot hold one back for months and deliver it later. Replay
+  protection survives crashes. There is an interactive chat.
+- **A machine-checked security proof.** The client's own protocol code runs in a Dolev–Yao model
+  where the attacker controls the network and the server, and also gets honest keys to sign anything
+  outside chat. In that model, five things are proved:
+  - *confidentiality*: a message to an honest recipient is read by no one else;
+  - *authenticity*: a message accepted as from an honest sender was sent by that sender, exactly
+    so, to that recipient;
+  - *no replay*: no message is accepted twice;
+  - *ordered delivery*: an honest contact's messages are shown in the order they were written, with
+    none missing in between, except gaps you chose to skip;
+  - *freshness*: no message is shown more than 30 days after it was signed (by your clock).
+
+  These carry over to the deployed code under named, audited assumptions. Confidentiality carries
+  over only symbolically: that the bytes reveal nothing about a message is the security of the
+  encryption (IND-CCA), a claim named in the docs but not proved in Lean. What is proved on bytes
+  is that the client seals each message to its recipient's key alone and never puts the plaintext
+  on the network.
